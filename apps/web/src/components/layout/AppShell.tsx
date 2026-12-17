@@ -5,6 +5,7 @@ import { isAuthenticated, getDevContext, getToken } from '@/lib/api';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
+import { PeriodContext, periodValue } from './PeriodContext';
 
 const PUBLIC = ['/login'];
 
@@ -45,13 +46,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ToastProvider>
-      <div className="min-h-screen flex">
-        <Sidebar />
-        <div className="flex-1 flex flex-col min-w-0">
-          <TopBar tenantName={tenantName} userName={userName} period={period} onPeriodChange={setPeriod} />
-          <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
+      <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+        <div className="min-h-screen flex">
+          <Sidebar />
+          <div className="flex-1 flex flex-col min-w-0">
+            <TopBar tenantName={tenantName} userName={userName} period={period} onPeriodChange={setPeriod} />
+            <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
+          </div>
         </div>
-      </div>
+      </PeriodContext.Provider>
     </ToastProvider>
   );
 }

@@ -44,6 +44,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
           : error.message ?? 'request could not be processed',
       code: codeFor(error, status),
     };
+    if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
+      // A 500 nobody can see is a bug nobody can fix. Log it server-side with
+      // the stack, never the response body.
+      console.error(
+        '[api] unhandled error:',
+        exception instanceof Error ? (exception.stack ?? exception.message) : exception,
+      );
+    }
     response.status(status).json(body);
   }
 }

@@ -1,194 +1,55 @@
 {
   "pages": {
-    "/_not-found/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/app/_not-found/page-3bec5a6949296fe8.js"
-    ],
     "/layout": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/css/2b544c1881cf289f.css",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/app/layout-faaa59ad95f443d0.js"
-    ],
-    "/attendance/[employeeId]/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/app/attendance/[employeeId]/page-16f4a5fa6f59dffe.js"
-    ],
-    "/attendance/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/863-74c947e9761362d5.js",
-      "static/chunks/app/attendance/page-06aa6760b7ed830f.js"
-    ],
-    "/attendance/lock/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/863-74c947e9761362d5.js",
-      "static/chunks/app/attendance/lock/page-7d7c4080ac9cc1a7.js"
-    ],
-    "/employees/[id]/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/147-68f68a42a66406b4.js",
-      "static/chunks/120-cc98b40d3f383b2a.js",
-      "static/chunks/app/employees/[id]/page-5360d9e0fd620b68.js"
-    ],
-    "/attendance/punches/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/863-74c947e9761362d5.js",
-      "static/chunks/app/attendance/punches/page-cfe4fd6eb60ec48d.js"
-    ],
-    "/attendance/import/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/app/attendance/import/page-9e23667cf498ee62.js"
-    ],
-    "/employees/[id]/tds/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/147-68f68a42a66406b4.js",
-      "static/chunks/app/employees/[id]/tds/page-86f249d038ad4ac7.js"
-    ],
-    "/employees/[id]/salary/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/147-68f68a42a66406b4.js",
-      "static/chunks/app/employees/[id]/salary/page-8700debde2f80f02.js"
-    ],
-    "/employees/new/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/147-68f68a42a66406b4.js",
-      "static/chunks/120-cc98b40d3f383b2a.js",
-      "static/chunks/app/employees/new/page-4d97c0487a259f1d.js"
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/css/app/layout.css",
+      "static/chunks/app/layout.js"
     ],
     "/login/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/app/login/page-c7da2ddea4915f42.js"
-    ],
-    "/payroll/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/app/payroll/page-91adaf74b823517c.js"
-    ],
-    "/employees/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/147-68f68a42a66406b4.js",
-      "static/chunks/app/employees/page-cf9defa4627a87e4.js"
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/login/page.js"
     ],
     "/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/app/page-930263d890cfc754.js"
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/page.js"
     ],
-    "/payroll/preview/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/615-a8031201c43e5f7f.js",
-      "static/chunks/app/payroll/preview/page-3395f2a313a5b722.js"
+    "/employees/new/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/employees/new/page.js"
     ],
     "/setup/departments/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/947-0ec3db5038908fd3.js",
-      "static/chunks/app/setup/departments/page-bc2d2685db6719e3.js"
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/setup/departments/page.js"
     ],
-    "/setup/designations/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/947-0ec3db5038908fd3.js",
-      "static/chunks/app/setup/designations/page-7f8abe30ce126fdf.js"
+    "/attendance/[employeeId]/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/attendance/[employeeId]/page.js"
     ],
-    "/setup/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/664-6d821dc1aacb6b48.js",
-      "static/chunks/app/setup/page-1e9a9e6ed8d71467.js"
+    "/employees/[id]/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/employees/[id]/page.js"
     ],
-    "/setup/entities/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/947-0ec3db5038908fd3.js",
-      "static/chunks/app/setup/entities/page-367c774e0f9bd6df.js"
+    "/employees/[id]/salary/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/employees/[id]/salary/page.js"
     ],
-    "/setup/locations/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/947-0ec3db5038908fd3.js",
-      "static/chunks/app/setup/locations/page-6fdef908f4020087.js"
+    "/payroll/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/payroll/page.js"
     ],
     "/payroll/runs/[id]/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/615-a8031201c43e5f7f.js",
-      "static/chunks/app/payroll/runs/[id]/page-60cb8a376fddd352.js"
-    ],
-    "/setup/shifts/page": [
-      "static/chunks/webpack-6ff49d767a2f7b4b.js",
-      "static/chunks/87c73c54-24122e7b92478d00.js",
-      "static/chunks/18-82ef1e77762519df.js",
-      "static/chunks/main-app-576332d2067f6770.js",
-      "static/chunks/947-0ec3db5038908fd3.js",
-      "static/chunks/app/setup/shifts/page-dcc64ca47b47712c.js"
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/payroll/runs/[id]/page.js"
     ]
   }
 }

@@ -21,6 +21,7 @@ import {
   type RunResult,
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
+import { createRunRow, persistRunOutput } from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -100,81 +101,28 @@ export class PayrollService {
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
       const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
 
-      const { rows } = await client.query<{ id: string }>(
-        `INSERT INTO payroll_runs
-           (tenant_id, period_id, entity_id, status, run_kind, engine_version, created_by)
-         VALUES ($1, $2, $3, 'COMPUTING', 'REGULAR', '0.2.0', $4)
-         RETURNING id`,
-        [context.tenantId, periodId, entityId, context.userId],
-      );
-      const runId = rows[0]!.id;
+      const runId = await createRunRow({
+        client,
+        tenantId: context.tenantId,
+        periodId,
+        entityId,
+        userId: context.userId,
+        engineVersion: '0.2.0',
+      });
 
       const result = computePayrollRun(inputs, packs);
 
-      for (const input of inputs) {
-        const employeeResult = result.results.find(
-          (entry) => entry.employeeId === input.snapshot.employeeId,
-        );
-        if (!employeeResult) continue;
-        await client.query(
-          `INSERT INTO payroll_inputs_snapshot
-             (tenant_id, run_id, employee_id, input_rev, payload, hash)
-           VALUES ($1, $2, $3, 1, $4::jsonb, $5)`,
-          [
-            context.tenantId,
-            runId,
-            input.snapshot.employeeId,
-            JSON.stringify(input.snapshot, (_, value) =>
-              typeof value === 'bigint' ? value.toString() : value,
-            ),
-            employeeResult.inputHash,
-          ],
-        );
-
-        let seq = 0;
-        for (const line of employeeResult.lines) {
-          await client.query(
-            `INSERT INTO payroll_lines
-               (tenant_id, run_id, employee_id, component_code, kind, amount_paisa, qty,
-                rate_paisa, formula_ref, trace, rule_pack_versions, seq)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)`,
-            [
-              context.tenantId,
-              runId,
-              input.snapshot.employeeId,
-              line.code,
-              line.kind === 'INFORMATIONAL' ? 'INFO' : line.kind,
-              line.amountPaise.toString(),
-              line.quantity ?? null,
-              line.rate?.toString() ?? null,
-              line.trace?.formula ?? null,
-              JSON.stringify(line.trace ?? {}, (_, value) =>
-                typeof value === 'bigint' ? value.toString() : value,
-              ),
-              JSON.stringify(employeeResult.rulePackVersions),
-              seq++,
-            ],
-          );
-        }
-
-        await client.query(
-          `INSERT INTO payroll_statements
-             (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
-              employer_cost_paisa, output_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            context.tenantId,
-            runId,
-            input.snapshot.employeeId,
-            employeeResult.grossPaise.toString(),
-            employeeResult.employeeDeductionsPaise.toString(),
-            employeeResult.netPaise.toString(),
-            employeeResult.employerContributionsPaise.toString(),
-            employeeResult.outputHash,
-          ],
-        );
-      }
-
+      // One implementation of "how a run is written" ? the same code the worker
+      // uses. It writes the frozen inputs, the money lines, the statements and
+      // the stored engine result, in this one transaction.
+      await persistRunOutput({
+        client,
+        tenantId: context.tenantId,
+        runId,
+        engineVersion: '0.2.0',
+        inputs,
+        result,
+      });
       await client.query(
         `UPDATE payroll_runs
             SET status = 'COMPUTED', snapshot_hash = $2
@@ -282,18 +230,121 @@ export class PayrollService {
     });
   }
 
-  /** Read a run with its lines — always inside the tenant context. */
+  /**
+   * List the tenant's runs, newest first, with their totals.
+   *
+   * The totals come from the statements (the money rows), never from a cached
+   * column ? a run's numbers are whatever its statements say.
+   */
+  async listRuns(
+    context: TenantContext,
+    filters: { year?: number; month?: number; status?: string } = {},
+  ): Promise<RunSummary[]> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const conditions: string[] = ['r.tenant_id = $1'];
+      const params: unknown[] = [context.tenantId];
+      if (filters.year !== undefined) {
+        params.push(filters.year);
+        conditions.push(`p.year = $${params.length}`);
+      }
+      if (filters.month !== undefined) {
+        params.push(filters.month);
+        conditions.push(`p.month = $${params.length}`);
+      }
+      if (filters.status !== undefined) {
+        params.push(filters.status);
+        conditions.push(`r.status = $${params.length}`);
+      }
+      const { rows } = await client.query<{
+        id: string;
+        status: string;
+        engine_version: string;
+        snapshot_hash: string | null;
+        created_at: Date;
+        year: number;
+        month: number;
+        gross: string;
+        deductions: string;
+        net: string;
+        employer: string;
+        count: string;
+      }>(
+        `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_at,
+                p.year, p.month,
+                coalesce(sum(s.gross_paisa), 0) AS gross,
+                coalesce(sum(s.deductions_paisa), 0) AS deductions,
+                coalesce(sum(s.net_paisa), 0) AS net,
+                coalesce(sum(s.employer_cost_paisa), 0) AS employer,
+                count(s.id) AS count
+           FROM payroll_runs r
+           JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+           LEFT JOIN payroll_statements s ON s.tenant_id = r.tenant_id AND s.run_id = r.id
+          WHERE ${conditions.join(' AND ')}
+          GROUP BY r.id, r.status, r.engine_version, r.snapshot_hash, r.created_at, p.year, p.month
+          ORDER BY r.created_at DESC
+          LIMIT 200`,
+        params,
+      );
+      return rows.map((row) => ({
+        runId: row.id,
+        status: row.status,
+        engineVersion: row.engine_version,
+        runHash: row.snapshot_hash ?? '',
+        totalGrossPaise: String(row.gross),
+        totalDeductionsPaise: String(row.deductions),
+        totalNetPaise: String(row.net),
+        totalEmployerPaise: String(row.employer),
+        employeeCount: Number(row.count),
+        blockers: [],
+        warnings: [],
+      }));
+    });
+  }
+
+  /**
+   * Read a run with its money lines and per-employee results.
+   *
+   * The run header comes back in the SAME shape as the run list (runId,
+   * engineVersion, totals), because a screen must not have to translate
+   * between two versions of the same thing. The per-employee results are
+   * rebuilt from the stored engine result, so what a manager sees is exactly
+   * what was computed — including the trace behind every line.
+   */
   async getRun(
     context: TenantContext,
     runId: string,
-  ): Promise<{ run: unknown; lines: unknown[]; statements: unknown[] }> {
+  ): Promise<{ run: unknown; results: unknown[]; lines: unknown[]; statements: unknown[] }> {
     return this.db.withTenant(context.tenantId, async (client) => {
-      const run = await client.query(
-        `SELECT id, status, engine_version, snapshot_hash, created_by, approved_by, created_at
+      const run = await client.query<{
+        id: string;
+        status: string;
+        engine_version: string;
+        snapshot_hash: string | null;
+        created_by: string | null;
+        created_at: Date;
+      }>(
+        `SELECT id, status, engine_version, snapshot_hash, created_by, created_at
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
       if (run.rows.length === 0) throw new NotFoundException('payroll run not found');
+
+      const statements = await client.query<{
+        employee_id: string;
+        gross_paisa: string;
+        deductions_paisa: string;
+        net_paisa: string;
+        employer_cost_paisa: string;
+        output_hash: string;
+        result: Record<string, unknown> | null;
+      }>(
+        `SELECT employee_id, gross_paisa, deductions_paisa, net_paisa, employer_cost_paisa,
+                output_hash, result
+           FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2
+          ORDER BY employee_id`,
+        [context.tenantId, runId],
+      );
+
       const lines = await client.query(
         `SELECT employee_id, component_code,
                 CASE kind WHEN 'INFO' THEN 'INFORMATIONAL' ELSE kind END AS kind,
@@ -302,12 +353,77 @@ export class PayrollService {
           ORDER BY employee_id, seq`,
         [context.tenantId, runId],
       );
-      const statements = await client.query(
-        `SELECT employee_id, gross_paisa, deductions_paisa, net_paisa, output_hash
-           FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
-        [context.tenantId, runId],
-      );
-      return { run: run.rows[0], lines: lines.rows, statements: statements.rows };
+
+      const results = statements.rows.map((row) => {
+        // The stored result is the engine's own output (bigints serialised as
+        // strings). Older rows may predate it — fall back to the statement.
+        const stored = (row.result ?? {}) as Record<string, unknown>;
+        const storedLines = Array.isArray(stored['lines']) ? (stored['lines'] as unknown[]) : [];
+        return {
+          employeeId: row.employee_id,
+          employeeCode: (stored['employeeCode'] as string) ?? '',
+          lines: storedLines,
+          grossPaise: String(stored['grossPaise'] ?? row.gross_paisa),
+          employeeDeductionsPaise: String(
+            stored['employeeDeductionsPaise'] ?? row.deductions_paisa,
+          ),
+          netPaise: String(stored['netPaise'] ?? row.net_paisa),
+          employerContributionsPaise: String(
+            stored['employerContributionsPaise'] ?? row.employer_cost_paisa,
+          ),
+          lopImpactPaise: String(stored['lopImpactPaise'] ?? '0'),
+          payableDays: String(stored['payableDays'] ?? ''),
+          lopDays: String(stored['lopDays'] ?? ''),
+          factor: String(stored['factor'] ?? ''),
+          statutoryWagesPaise: String(stored['statutoryWagesPaise'] ?? '0'),
+          paymentWagesPaise: String(stored['paymentWagesPaise'] ?? '0'),
+          wageAddBackPaise: String(stored['wageAddBackPaise'] ?? '0'),
+          rulePackVersions: stored['rulePackVersions'] ?? {},
+          engineVersion: (stored['engineVersion'] as string) ?? run.rows[0]!.engine_version,
+          inputHash: String(stored['inputHash'] ?? ''),
+          outputHash: String(stored['outputHash'] ?? row.output_hash),
+          exceptions: stored['exceptions'] ?? [],
+        };
+      });
+
+      const summary: RunSummary = {
+        runId: run.rows[0]!.id,
+        status: run.rows[0]!.status,
+        engineVersion: run.rows[0]!.engine_version,
+        runHash: run.rows[0]!.snapshot_hash ?? '',
+        totalGrossPaise: statements.rows.reduce(
+          (total, row) => (total + BigInt(row.gross_paisa)) as bigint,
+          0n,
+        ).toString(),
+        totalDeductionsPaise: statements.rows.reduce(
+          (total, row) => (total + BigInt(row.deductions_paisa)) as bigint,
+          0n,
+        ).toString(),
+        totalNetPaise: statements.rows.reduce(
+          (total, row) => (total + BigInt(row.net_paisa)) as bigint,
+          0n,
+        ).toString(),
+        totalEmployerPaise: statements.rows.reduce(
+          (total, row) => (total + BigInt(row.employer_cost_paisa)) as bigint,
+          0n,
+        ).toString(),
+        employeeCount: statements.rows.length,
+        blockers: [],
+        warnings: [],
+      };
+
+      return {
+        run: summary,
+        results,
+        lines: lines.rows,
+        statements: statements.rows.map((row) => ({
+          employee_id: row.employee_id,
+          gross_paisa: row.gross_paisa,
+          deductions_paisa: row.deductions_paisa,
+          net_paisa: row.net_paisa,
+          output_hash: row.output_hash,
+        })),
+      };
     });
   }
 
@@ -346,9 +462,8 @@ export class PayrollService {
           }
         }
       }
-      if (request.employeeIds === undefined && request.snapshots === undefined) {
-        throw new ValidationError('provide employeeIds or snapshots');
-      }
+      // Neither employeeIds nor snapshots means "everyone on the payroll for
+      // this period" — the run resolves the active employees itself.
     } catch (error) {
       if (error instanceof ValidationError) {
         throw new BadRequestException(error.message);
@@ -368,6 +483,20 @@ export class PayrollService {
     return loadConfig().authMode === 'dev';
   }
 
+  /**
+   * Everyone who is on the payroll for this tenant: active employees, plus
+   * those in their notice period (they are still paid for the month).
+   */
+  private async allActiveEmployeeIds(tenantId: string): Promise<string[]> {
+    const rows = await this.db.withTenant(tenantId, async (client) => {
+      const { rows: employees } = await client.query<{ id: string }>(
+        `SELECT id FROM employees WHERE status IN ('ACTIVE', 'NOTICE') ORDER BY employee_code`,
+      );
+      return employees;
+    });
+    return rows.map((row) => row.id);
+  }
+
   private async buildInputs(
     context: TenantContext,
     request: PayrollRequest,
@@ -381,15 +510,21 @@ export class PayrollService {
     const snapshots: EmployeeSnapshot[] = [];
     if (request.snapshots && request.snapshots.length > 0) {
       snapshots.push(...request.snapshots);
-    } else if (request.employeeIds && request.employeeIds.length > 0) {
-      const assembled = await this.assembler.assemble(
-        context.tenantId,
-        request.employeeIds,
-        request.period,
-      );
-      snapshots.push(...assembled.map((entry) => entry.snapshot));
     } else {
-      throw new BadRequestException('provide employeeIds or snapshots');
+      // No explicit selection means "everyone on the payroll for this period" —
+      // the same rule the worker applies. A payroll manager should not have to
+      // tick 200 boxes to run the month.
+      const ids =
+        request.employeeIds && request.employeeIds.length > 0
+          ? request.employeeIds
+          : await this.allActiveEmployeeIds(context.tenantId);
+      if (ids.length === 0) {
+        throw new BadRequestException(
+          'no employees to pay — add employees for this tenant first',
+        );
+      }
+      const assembled = await this.assembler.assemble(context.tenantId, ids, request.period);
+      snapshots.push(...assembled.map((entry) => entry.snapshot));
     }
 
     return snapshots.map((snapshot) => ({

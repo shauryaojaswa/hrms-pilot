@@ -175,6 +175,17 @@ export default function RunDetailPage() {
     else { setSortKey(k); setSortDir('asc'); }
   };
 
+  // Nothing to show until the run has loaded: rendering the header against an
+  // empty run used to crash the page on first paint.
+  if (!run) {
+    return (
+      <div className="p-4 space-y-4">
+        {error && <ErrorBanner message={error} />}
+        {loading ? <Skeleton /> : <EmptyState title="Run not found" hint="This payroll run does not exist for this tenant." />}
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 space-y-4">
       <div className="row">

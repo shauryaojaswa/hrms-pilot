@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ECR_HEADER,
   EMPLOYEE_REGISTER_HEADER,
   ESI_HEADER,
   FORM_24Q_HEADER,
@@ -119,20 +118,22 @@ describe('paise → whole rupees', () => {
 });
 
 describe('ECR export', () => {
-  it('writes one rupee-denominated pipe line per PF member plus establishment totals', () => {
+  it('writes one rupee-denominated member line per PF member, in the official layout', () => {
     const file = buildEcrExport(run);
     expect(file.filename).toBe('ecr_2026-06.txt');
     expect(file.contentType).toBe('text/plain; charset=utf-8');
     expect(lines(file.content)).toEqual([
-      ECR_HEADER,
-      // EMP001: 2000000 paise = ₹20,000; EPS/EDLI wages capped at the ₹25,000 ceiling.
-      '100000000001|Aarav Sharma|20000|20000|20000|20000|1200|833|367|2|0',
-      '100000000002|Bhavna Rao|30000|25000|25000|25000|1800|1250|550|0|0',
-      'TOTAL|2|50000|45000|45000|45000|3000|2083|917|2|0',
+      // The official ECR layout: `#~#` separated, NO header row and NO total
+      // row — the portal reads every line as a member.
+      '100000000001#~#Aarav Sharma#~#20000#~#20000#~#20000#~#20000#~#1200#~#833#~#367#~#2#~#0',
+      '100000000002#~#Bhavna Rao#~#30000#~#25000#~#25000#~#25000#~#1800#~#1250#~#550#~#0#~#0',
       '',
     ]);
     // Rupee file: no decimal point can appear in a money column.
     expect(file.content).not.toMatch(/\d\.\d/);
+    // No header or trailer may leak into the upload.
+    expect(file.content).not.toContain('TOTAL');
+    expect(file.content).not.toContain('|');
   });
 });
 

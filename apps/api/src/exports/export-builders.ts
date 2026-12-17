@@ -61,36 +61,28 @@ function csvFile(filename: string, lines: readonly string[]): ExportFile {
 
 // ───────────────────────────── EPFO ECR ─────────────────────────────
 
-export const ECR_HEADER =
-  'UAN|MEMBER NAME|GROSS WAGES|EPF WAGES|EPS WAGES|EDLI WAGES|EPF CONTRIBUTION|EPS CONTRIBUTION|EPF-EPS DIFF|NCP DAYS|REFUND OF ADVANCES';
+export const ECR_DELIMITER = '#~#';
 
 /**
- * EPFO ECR text file (legacy pipe-delimited layout).
+ * EPFO ECR text file.
  *
- * EVERY MONEY COLUMN IS WHOLE RUPEES, NOT PAISE — ECR is a rupee file. The
- * conversion is HALF-UP (see export-money.ts). The final line is the
- * establishment total:
- *   TOTAL|<members>|<gross>|<epf wages>|<eps wages>|<edli wages>|<epf>|<eps>|<diff>|<ncp days>|<refund>
+ * Official format (EPFO "ECR File Format (For Employers)" help file):
+ *   - eleven fields per member, separated by `#~#`;
+ *   - NO header row and NO total/trailer row — the portal reads every line as
+ *     a member, so an extra line is a rejected upload;
+ *   - EVERY MONEY FIELD IS WHOLE RUPEES, not paise; the conversion is HALF-UP
+ *     (see export-money.ts);
+ *   - the fields, in order: UAN, member name, gross wages, EPF wages, EPS
+ *     wages, EDLI wages, employee PF contribution (plus VPF — the layout has no
+ *     separate VPF column), employer EPS contribution, employer PF contribution
+ *     (the EPF−EPS difference), NCP days, refund of advances.
  *
- * EPF CONTRIBUTION is the employee share (12%, plus VPF because the ECR layout
- * has no separate VPF column); EPS CONTRIBUTION is the employer's pension share;
- * EPF-EPS DIFF is the employer's remaining PF share. There is no advance ledger
- * in a payroll run yet, so REFUND OF ADVANCES is always 0.
+ * There is no advance ledger in a payroll run yet, so REFUND OF ADVANCES is 0.
  */
 export function buildEcrExport(run: ExportRun): ExportFile {
   const members = sorted(run.employees).filter(
     (employee) => employee.pf !== null || hasLine(employee, 'PF_EMPLOYEE'),
   );
-
-  let totGross = 0n;
-  let totEpfWages = 0n;
-  let totEpsWages = 0n;
-  let totEdliWages = 0n;
-  let totEpf = 0n;
-  let totEps = 0n;
-  let totDiff = 0n;
-  let totNcp = 0n;
-  let totRefund = 0n;
 
   const lines = members.map((employee) => {
     const grossPaise = BigInt(employee.grossPaise);
@@ -112,16 +104,6 @@ export function buildEcrExport(run: ExportRun): ExportFile {
     const epfEpsDiffPaise = amount(employee, 'PF_EMPLOYER_EPF');
     const refundPaise = 0n;
 
-    totGross += grossPaise;
-    totEpfWages += epfWagesPaise;
-    totEpsWages += epsWagesPaise;
-    totEdliWages += edliWagesPaise;
-    totEpf += epfContributionPaise;
-    totEps += epsPaise;
-    totDiff += epfEpsDiffPaise;
-    totNcp += BigInt(employee.ncpDays);
-    totRefund += refundPaise;
-
     return [
       employee.uan ?? '',
       employee.fullName,
@@ -134,24 +116,11 @@ export function buildEcrExport(run: ExportRun): ExportFile {
       rupees(epfEpsDiffPaise),
       String(employee.ncpDays),
       rupees(refundPaise),
-    ].join('|');
+    ].join(ECR_DELIMITER);
   });
 
-  const footer = [
-    'TOTAL',
-    String(members.length),
-    rupees(totGross),
-    rupees(totEpfWages),
-    rupees(totEpsWages),
-    rupees(totEdliWages),
-    rupees(totEpf),
-    rupees(totEps),
-    rupees(totDiff),
-    totNcp.toString(),
-    rupees(totRefund),
-  ].join('|');
-
-  return textFile(`ecr_${periodLabel(run)}.txt`, [ECR_HEADER, ...lines, footer]);
+  // No header row and no total row: the portal reads every line as a member.
+  return textFile(`ecr_${periodLabel(run)}.txt`, lines);
 }
 
 // ───────────────────────────── ESIC ─────────────────────────────

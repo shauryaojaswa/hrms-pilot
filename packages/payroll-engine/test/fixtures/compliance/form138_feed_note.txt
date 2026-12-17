@@ -1,0 +1,5 @@
+Form 138 (renamed from 24Q) for TY 2026-27+ is a fixed-width ASCII text file
+prepared via NSDL/Protean RPU and validated by FVU into a .fvu file. It is NOT a
+CSV. Q1-Q3 require Annexure I; Q4 additionally requires Annexure II (annual
+salary details). Amounts use 2 decimals; dates ddmmyyyy. Our current 24Q builder
+emits a CSV data feed only and cannot be uploaded as a return.

@@ -6,7 +6,7 @@
  * plain link. Printing to PDF from the browser is the download: the document is
  * already print-ready A4 with inline styles.
  */
-import { API_BASE, getToken } from '@/lib/api';
+import { API_BASE, getDevContext, getToken } from '@/lib/api';
 
 export async function openPayslip(
   employeeId: string,
@@ -16,16 +16,12 @@ export async function openPayslip(
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers['authorization'] = `Bearer ${token}`;
-  const dev = typeof window !== 'undefined' ? window.localStorage.getItem('hrms.dev') : null;
-  if (!token && dev) {
-    try {
-      const ctx = JSON.parse(dev) as { tenantId?: string; userId?: string; roles?: string[] };
-      if (ctx.tenantId) headers['x-tenant-id'] = ctx.tenantId;
-      if (ctx.userId) headers['x-user-id'] = ctx.userId;
-      if (ctx.roles) headers['x-roles'] = ctx.roles.join(',');
-    } catch {
-      /* ignore a malformed dev context */
-    }
+  if (!token) {
+    // Dev mode: the same headers the API client sends.
+    const dev = getDevContext();
+    if (dev?.tenantId) headers['x-tenant-id'] = dev.tenantId;
+    if (dev?.userId) headers['x-user-id'] = dev.userId;
+    if (dev?.roles) headers['x-roles'] = dev.roles.join(',');
   }
 
   const response = await fetch(

@@ -1,0 +1,3 @@
+# runtime state and results produced by the load harness
+.load-state.json
+artifacts/

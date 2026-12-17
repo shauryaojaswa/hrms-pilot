@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -40,6 +40,23 @@ export class PayrollController {
   ): Promise<unknown> {
     requireRoles(context, 'payroll.approve');
     return toJsonSafe(await this.payroll.approve(context, runId));
+  }
+
+  /** The tenant's runs, newest first ? the payroll history screen. */
+  @Get('runs')
+  async listRuns(
+    @Tenant() context: TenantContext,
+    @Query('year') year: string | undefined,
+    @Query('month') month: string | undefined,
+    @Query('status') status: string | undefined,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
+    const runs = await this.payroll.listRuns(context, {
+      year: year === undefined ? undefined : Number(year),
+      month: month === undefined ? undefined : Number(month),
+      status,
+    });
+    return toJsonSafe({ items: runs, total: runs.length, page: 1, pageSize: runs.length });
   }
 
   /** The run, its money lines and its statements. */

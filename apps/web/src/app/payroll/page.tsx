@@ -5,21 +5,30 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
 import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
+import { usePeriod } from '@/components/layout/PeriodContext';
 import type { RunSummary } from './_components/types';
 
-const STATUSES = ['', 'DRAFT', 'PREVIEW', 'APPROVED', 'LOCKED', 'PAID'];
+// The run lifecycle the API actually uses (payroll_runs.status CHECK).
+const STATUSES = ['', 'DRAFT', 'COMPUTING', 'COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'VOIDED'];
 
 export default function PayrollRunsPage() {
   const router = useRouter();
+  const period = usePeriod();
   const [items, setItems] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [year, setYear] = useState('');
-  const [month, setMonth] = useState('');
+  const [year, setYear] = useState(String(period.year));
+  const [month, setMonth] = useState(String(period.month));
   const [status, setStatus] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ periodStart: '', periodEnd: '', financialYear: '', entityId: '' });
+
+  // The top bar's period is the period of the month: follow it.
+  useEffect(() => {
+    setYear(String(period.year));
+    setMonth(String(period.month));
+  }, [period.year, period.month]);
 
   const load = async () => {
     setLoading(true);
@@ -62,7 +71,16 @@ export default function PayrollRunsPage() {
       <div className="row">
         <h1 className="text-xl font-semibold">Payroll runs</h1>
         <div className="spacer" />
-        <Button variant="primary" onClick={() => setNewOpen(true)}>New run</Button>
+        <Button variant="primary" onClick={() => {
+          // The new run follows the selected period unless the manager changes it.
+          setForm({
+            periodStart: period.periodStart,
+            periodEnd: period.periodEnd,
+            financialYear: period.financialYear,
+            entityId: form.entityId,
+          });
+          setNewOpen(true);
+        }}>New run</Button>
       </div>
 
       <Card>

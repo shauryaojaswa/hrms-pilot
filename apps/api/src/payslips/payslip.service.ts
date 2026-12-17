@@ -6,7 +6,7 @@
  * my professional tax ₹200?". The engine result is stored on the statement for
  * this reason (migration 0011); this module turns it back into a payslip.
  */
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Inject } from '@nestjs/common';
 import type pg from 'pg';
 import type { PayrollResult } from '@hrms/payroll-engine';
 import {
@@ -48,7 +48,7 @@ const MONTHS = [
 export class PayslipService {
   constructor(
     // Explicit @Inject: esbuild does not emit design:paramtypes metadata.
-    private readonly db: DatabaseService,
+    @Inject(DatabaseService) private readonly db: DatabaseService,
   ) {}
 
   async build(
