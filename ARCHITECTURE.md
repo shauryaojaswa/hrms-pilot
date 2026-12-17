@@ -702,9 +702,13 @@ Correctness is an engineered pipeline, not a QA phase:
 
 ---
 
-## 17. 24-week implementation roadmap
+## 17. Delivery phases and reference team roadmap
 
-**Team:** 2 backend + 1 frontend (+0.5 mobile from week 18) + 1 QA/automation + payroll domain expert (part-time, owns the golden dataset and rule-packs). 
+**Active delivery plan:** [docs/DELIVERY-PLAN.md](docs/DELIVERY-PLAN.md) — 5 phases (engine → DB/API →
+web → biometric attendance → parallel-run go-live). The table below is the reference roadmap for a
+5-person team if we scale headcount later.
+
+**Reference team:** 2 backend + 1 frontend (+0.5 mobile from week 18) + 1 QA/automation + payroll domain expert (part-time, owns the golden dataset and rule-packs). 
 
 ### First commit checklist (day 1 — the playbook's non-negotiable start)
 Monorepo scaffolding · tenancy middleware (`SET LOCAL app.tenant_id`) · RLS migration harness + first policies · `packages/money` Paise type + lint rule · audit log + idempotency primitives · health endpoints · CI with cross-tenant test skeleton · ADR-001..005 written.
