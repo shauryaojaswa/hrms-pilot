@@ -221,7 +221,7 @@ jobs:
     name: Deploy (OIDC) - build & push all images
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [verify, web, containers, terraform]
+    needs: [verify, web, db-verify, containers, terraform]
     permissions:
       id-token: write
       contents: read
