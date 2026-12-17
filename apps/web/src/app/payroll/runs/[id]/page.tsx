@@ -123,10 +123,10 @@ export default function RunDetailPage() {
 
   useEffect(() => { load(); }, [id]);
 
-  const approve = async () => {
+  const approve = async (acknowledgedWarnings: string[] = []) => {
     setApproving(true);
     try {
-      await api.post(`/v1/payroll/runs/${id}/approve`);
+      await api.post(`/v1/payroll/runs/${id}/approve`, { acknowledgedWarnings });
       setApproveOpen(false);
       setToast('Approved');
       load();
@@ -283,7 +283,7 @@ export default function RunDetailPage() {
         </div>
       </div>
 
-      <ApproveDialog open={approveOpen} loading={approving} onConfirm={approve} onCancel={() => setApproveOpen(false)} />
+      <ApproveDialog open={approveOpen} loading={approving} warnings={warnings} onConfirm={approve} onCancel={() => setApproveOpen(false)} />
       <ConfirmDialog open={lockOpen} title="Lock run" message="Locking freezes the run. Continue?" confirmLabel="Lock" loading={locking} onConfirm={lock} onCancel={() => setLockOpen(false)} />
       {toast && <div className="fixed bottom-4 right-4 card p-3 text-sm">{toast}</div>}
     </div>

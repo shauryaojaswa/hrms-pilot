@@ -372,6 +372,19 @@ export class PayrollService {
           `run has ${blockers.length} blocker exception(s); resolve before approval`,
         );
       }
+      // A warning does not stop the payroll, but the approver has to have SEEN
+      // it: the acknowledgement is what the audit log keeps.
+      if (warnings.length > 0) {
+        const acknowledged = new Set((acknowledgedWarnings ?? []).map((code) => String(code)));
+        const missing = [...new Set(warnings.map((w) => w.code))].filter(
+          (code) => !acknowledged.has(code),
+        );
+        if (missing.length > 0) {
+          throw new BadRequestException(
+            `run has ${missing.length} warning(s) to acknowledge before approval: ${missing.join(', ')}`,
+          );
+        }
+      }
       if (totalNet < 0n) {
         throw new BadRequestException('run has a negative net pay and cannot be approved');
       }
@@ -602,8 +615,11 @@ export class PayrollService {
           0n,
         ).toString(),
         employeeCount: statements.rows.length,
-        blockers: [],
-        warnings: [],
+        // The summary must carry the same exceptions the approval gate reads.
+        // An empty list here would tell the approver "no warnings" while the
+        // server refuses the approval for exactly that warning.
+        blockers: this.collectExceptions(statements.rows, 'BLOCKER'),
+        warnings: this.collectExceptions(statements.rows, 'WARNING'),
       };
 
       return {
@@ -622,6 +638,35 @@ export class PayrollService {
   }
 
   // ── internals ───────────────────────────────────────────────────────────
+
+  /**
+   * The exceptions of a set of statements, split by severity.
+   *
+   * The run summary and the approval gate must agree on this list, so both
+   * read it from here: a summary that says "no warnings" while the server
+   * refuses the approval for exactly that warning is a lie to the approver.
+   */
+  private collectExceptions(
+    rows: { result: Record<string, unknown> | null }[],
+    severity: 'BLOCKER' | 'WARNING',
+  ): { employeeCode: string; code: string; message: string }[] {
+    const found: { employeeCode: string; code: string; message: string }[] = [];
+    for (const row of rows) {
+      const result = (row.result ?? {}) as Record<string, unknown>;
+      const exceptions = Array.isArray(result['exceptions'])
+        ? (result['exceptions'] as Array<Record<string, unknown>>)
+        : [];
+      for (const ex of exceptions) {
+        if (ex['severity'] !== severity) continue;
+        found.push({
+          employeeCode: String(result['employeeCode'] ?? ''),
+          code: String(ex['code'] ?? ''),
+          message: String(ex['message'] ?? ''),
+        });
+      }
+    }
+    return found;
+  }
 
   /**
    * Everything that reaches SQL is validated here. A bad UUID or date must be

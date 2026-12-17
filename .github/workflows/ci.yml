@@ -84,6 +84,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The migrations create the app role as NOLOGIN; the integration tests
+      # and the RLS verifier both run AS that role, so it needs a login here.
+      - name: Create the runtime app role
+        run: npm run db:ensure-role
+
       - name: Run migrations
         run: npm run db:migrate
 
@@ -91,7 +96,7 @@ jobs:
         run: npm run db:verify
 
       - name: API integration tests (app role login)
-        run: npx vitest run apps/api/test/api.integration.test.ts
+        run: npx vitest run apps/api/test/api.integration.test.ts apps/api/test/session.integration.test.ts
 
   containers:
     name: Container build (${{ matrix.app }})

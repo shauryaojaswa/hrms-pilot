@@ -19,6 +19,7 @@
     "db:up": "docker compose -f db/docker-compose.yml up -d",
     "db:down": "docker compose -f db/docker-compose.yml down -v",
     "db:migrate": "node db/scripts/migrate.mjs",
+    "db:ensure-role": "node db/scripts/ensure-app-role.mjs",
     "db:verify": "node db/scripts/verify-rls.mjs",
     "db:seed:demo": "node db/scripts/seed-demo.mjs",
     "db:seed:demo:reset": "node db/scripts/seed-demo.mjs --reset"

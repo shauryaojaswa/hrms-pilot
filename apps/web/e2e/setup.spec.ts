@@ -7,7 +7,9 @@ test('create department and designation through UI', async ({ page }) => {
 
   const deptName = `E2E Dept ${Date.now()}`;
   await page.goto('/setup/departments');
-  await page.getByRole('button', { name: /New department/i }).click();
+  // The page header and the empty state both carry the button; the header one
+  // is the first in the DOM.
+  await page.getByRole('button', { name: /New department/i }).first().click();
   const deptDialog = page.getByRole('dialog');
   await deptDialog.getByLabel('Name').fill(deptName);
   await saveInDialog(page);
@@ -16,7 +18,7 @@ test('create department and designation through UI', async ({ page }) => {
 
   const desigName = `E2E Desig ${Date.now()}`;
   await page.goto('/setup/designations');
-  await page.getByRole('button', { name: /New designation/i }).click();
+  await page.getByRole('button', { name: /New designation/i }).first().click();
   const desigDialog = page.getByRole('dialog');
   await desigDialog.getByLabel('Name').fill(desigName);
   await saveInDialog(page);

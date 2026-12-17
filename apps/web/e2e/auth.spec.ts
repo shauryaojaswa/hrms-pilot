@@ -16,7 +16,13 @@ test('dev sign-in works', async ({ page }) => {
 test('sign-out returns to /login', async ({ page }) => {
   const ctx = loadContext();
   await login(page, ctx);
-  await page.evaluate(() => localStorage.clear());
+
+  // The sign-out button clears the identity the browser holds.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login/);
+
+  // And the app is closed again: without an identity the API refuses the
+  // request, so the app sends the user back to the sign-in page.
   await page.goto('/');
   await expect(page).toHaveURL(/\/login/);
 });

@@ -77,6 +77,21 @@ async function call(
   return { status: response.status, json: text.length > 0 ? JSON.parse(text) : null };
 }
 
+/**
+ * The warning codes a run carries. Every one of them has to be acknowledged
+ * before the run can be approved: the server refuses an approval that does
+ * not carry the acknowledgement.
+ */
+async function warningCodesFor(runId: string): Promise<string[]> {
+  const detail = await call(`/v1/payroll/runs/${runId}`, {
+    tenantId: tenantA,
+    userId: USER_1,
+    roles: ['payroll.view'],
+  });
+  const list = detail.json?.run?.warnings ?? detail.json?.warnings ?? [];
+  return [...new Set(list.map((w: any) => String(w.code)))] as string[];
+}
+
 async function cleanupTenant(tenantId: string): Promise<void> {
   // Append-only tables reject plain DELETEs. purge_tenant() is the sanctioned
   // path and only accepts test-prefixed tenants.
@@ -264,14 +279,29 @@ describe('payroll API', () => {
     });
     expect(selfApprove.status).toBe(400);
 
+    // Warnings have to be acknowledged: an approval that does not carry the
+    // acknowledgement is refused, whatever the approver's role.
+    const warningCodes = await warningCodesFor(runId);
+    if (warningCodes.length > 0) {
+      const unacknowledged = await call(`/v1/payroll/runs/${runId}/approve`, {
+        method: 'POST',
+        tenantId: tenantA,
+        userId: USER_2,
+        roles: ['payroll.approve'],
+      });
+      expect(unacknowledged.status).toBe(400);
+      expect(String(unacknowledged.json?.message ?? '')).toMatch(/acknowledge/i);
+    }
+
     // A second user can.
     const approve = await call(`/v1/payroll/runs/${runId}/approve`, {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_2,
       roles: ['payroll.approve'],
+      body: { acknowledgedWarnings: warningCodes },
     });
-    expect(approve.status).toBe(201);
+    expect(approve.status, JSON.stringify(approve.json)).toBe(201);
     expect(approve.json.status).toBe('APPROVED');
 
     // And the approval is in the audit trail.
@@ -323,11 +353,13 @@ describe('payroll API', () => {
     expect(earlyLock.status).toBe(400);
 
     // A second user approves it, then it locks.
+    const warningCodes = await warningCodesFor(runId);
     const approved = await call(`/v1/payroll/runs/${runId}/approve`, {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_2,
       roles: ['payroll.approve'],
+      body: { acknowledgedWarnings: warningCodes },
     });
     expect(approved.status, JSON.stringify(approved.json)).toBe(201);
     expect(approved.json.status).toBe('APPROVED');
