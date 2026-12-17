@@ -74,6 +74,27 @@ export interface PersistArgs {
 export async function persistRunOutput(args: PersistArgs): Promise<void> {
   const { client, tenantId, runId } = args;
 
+  // Retry safety: if lines already exist, never overwrite the header from new
+  // data. Verify the frozen result hash matches before doing anything.
+  const existing = await client.query<{ snapshot_hash: string | null }>(
+    `SELECT snapshot_hash FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+    [tenantId, runId],
+  );
+  const existingHash = existing.rows[0]?.snapshot_hash ?? null;
+  if (existingHash !== null && existingHash !== args.result.runHash) {
+    throw new Error(
+      `retry hash mismatch for run ${runId}: expected ${existingHash}, got ${args.result.runHash}`,
+    );
+  }
+  const lineCount = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+    [tenantId, runId],
+  );
+  if (Number(lineCount.rows[0]?.n ?? 0) > 0) {
+    // Already persisted: do not re-write or update header.
+    return;
+  }
+
   for (const input of args.inputs) {
     const employeeResult: PayrollResult | undefined = args.result.results.find(
       (entry) => entry.employeeId === input.snapshot.employeeId,

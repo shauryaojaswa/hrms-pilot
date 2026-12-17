@@ -26,6 +26,7 @@ import { DatabaseService } from '../db/database.service.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { loadConfig } from '../config.js';
+import { createHash } from 'node:crypto';
 import {
   ValidationError,
   isUuid,
@@ -95,7 +96,49 @@ export class PayrollService {
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
 
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds: request.employeeIds ?? null, policy: request.policy ?? null, packs: packs.map((p) => p.version) }))
+      .digest('hex');
+
     return this.db.withTenant(context.tenantId, async (client) => {
+      // Idempotency: same request returns the existing run.
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
+        [context.tenantId, requestHash],
+      );
+      if (existing.rows.length > 0) {
+        const existingId = existing.rows[0]!.id;
+        const totals = await client.query<{
+          gross: string; deductions: string; net: string; employer: string; count: string; status: string; engine_version: string; snapshot_hash: string | null;
+        }>(
+          `SELECT r.status, r.engine_version, r.snapshot_hash,
+                  coalesce(sum(s.gross_paisa),0) AS gross,
+                  coalesce(sum(s.deductions_paisa),0) AS deductions,
+                  coalesce(sum(s.net_paisa),0) AS net,
+                  coalesce(sum(s.employer_cost_paisa),0) AS employer,
+                  count(s.id) AS count
+             FROM payroll_runs r
+             LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
+            WHERE r.tenant_id=$1 AND r.id=$2
+            GROUP BY r.status, r.engine_version, r.snapshot_hash`,
+          [context.tenantId, existingId],
+        );
+        const t = totals.rows[0]!;
+        return {
+          runId: existingId,
+          status: t.status,
+          engineVersion: t.engine_version,
+          runHash: t.snapshot_hash ?? '',
+          totalGrossPaise: String(t.gross),
+          totalDeductionsPaise: String(t.deductions),
+          totalNetPaise: String(t.net),
+          totalEmployerPaise: String(t.employer),
+          employeeCount: Number(t.count),
+          blockers: [],
+          warnings: [],
+        };
+      }
+
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
       const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
 
@@ -110,9 +153,6 @@ export class PayrollService {
 
       const result = computePayrollRun(inputs, packs);
 
-      // One implementation of "how a run is written" ? the same code the worker
-      // uses. It writes the frozen inputs, the money lines, the statements and
-      // the stored engine result, in this one transaction.
       await persistRunOutput({
         client,
         tenantId: context.tenantId,
@@ -121,12 +161,41 @@ export class PayrollService {
         inputs,
         result,
       });
+
+      const manifest = {
+        period: request.period,
+        entityId,
+        policy: request.policy ?? null,
+        rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
+        engineVersion: '0.2.0',
+        inputHash: result.runHash,
+        resultHash: result.runHash,
+      };
       await client.query(
         `UPDATE payroll_runs
-            SET status = 'COMPUTED', snapshot_hash = $2
+            SET status = 'COMPUTED', snapshot_hash = $2, manifest = $4::jsonb,
+                input_hash = $5, result_hash = $6, request_hash = $7
           WHERE tenant_id = $1 AND id = $3`,
-        [context.tenantId, result.runHash, runId],
+        [
+          context.tenantId,
+          result.runHash,
+          runId,
+          JSON.stringify(manifest),
+          result.runHash,
+          result.runHash,
+          requestHash,
+        ],
       );
+
+      // Payment obligation ledger (per employee).
+      for (const r of result.results) {
+        await client.query(
+          `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
+           VALUES ($1, $2, $3, $4, 'OPEN')
+           ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+          [context.tenantId, runId, r.employeeId, r.netPaise.toString()],
+        );
+      }
 
       await client.query(
         `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
@@ -161,6 +230,87 @@ export class PayrollService {
   }
 
   /** Maker-checker approval. The approver must differ from the creator. */
+  /**
+   * Lock a run: the month's numbers are final.
+   *
+   * A lock follows approval and re-checks the financial gates ? a locked run is
+   * what the bank file and the statutory exports are built from, so it must be
+   * clean at the moment it is locked, not merely at the moment it was approved.
+   * Locking is one-way: a locked run is never edited, only superseded by a new
+   * run (see the supersession status).
+   */
+  async lock(context: TenantContext, runId: string): Promise<RunSummary> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const { rows } = await client.query<{ id: string; status: string }>(
+        `SELECT id, status FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, runId],
+      );
+      const run = rows[0];
+      if (!run) throw new NotFoundException('payroll run not found');
+      if (run.status !== 'APPROVED') {
+        throw new BadRequestException(`run is ${run.status}; only an APPROVED run can be locked`);
+      }
+
+      const statements = await client.query<{ net_paisa: string; result: Record<string, unknown> | null }>(
+        `SELECT net_paisa, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+        [context.tenantId, runId],
+      );
+      let totalNet = 0n;
+      let blockers = 0;
+      for (const row of statements.rows) {
+        totalNet += BigInt(row.net_paisa);
+        const exceptions = Array.isArray((row.result ?? {})['exceptions'])
+          ? ((row.result ?? {})['exceptions'] as Array<Record<string, unknown>>)
+          : [];
+        blockers += exceptions.filter((e) => e['severity'] === 'BLOCKER').length;
+      }
+      if (blockers > 0) {
+        throw new BadRequestException(
+          `run has ${blockers} blocker exception(s); a run with blockers cannot be locked`,
+        );
+      }
+      if (totalNet < 0n) {
+        throw new BadRequestException('run has a negative net pay and cannot be locked');
+      }
+
+      await client.query(
+        `UPDATE payroll_runs
+            SET status = 'LOCKED', locked_at = now()
+          WHERE tenant_id = $1 AND id = $2 AND status = 'APPROVED'`,
+        [context.tenantId, runId],
+      );
+      await client.query(
+        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id)
+          VALUES ($1, $2, 'payroll.run.locked', 'payroll_run', $3)`,
+        [context.tenantId, context.userId, runId],
+      );
+
+      const totals = await client.query<{ gross: string; deductions: string; net: string; employer: string; count: string }>(
+        `SELECT coalesce(sum(gross_paisa), 0) AS gross,
+                coalesce(sum(deductions_paisa), 0) AS deductions,
+                coalesce(sum(net_paisa), 0) AS net,
+                coalesce(sum(employer_cost_paisa), 0) AS employer,
+                count(*) AS count
+           FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+        [context.tenantId, runId],
+      );
+      const totalsRow = totals.rows[0]!;
+      return {
+        runId,
+        status: 'LOCKED',
+        engineVersion: '0.2.0',
+        runHash: '',
+        totalGrossPaise: String(totalsRow.gross),
+        totalDeductionsPaise: String(totalsRow.deductions),
+        totalNetPaise: String(totalsRow.net),
+        totalEmployerPaise: String(totalsRow.employer),
+        employeeCount: Number(totalsRow.count),
+        blockers: [],
+        warnings: [],
+      };
+    });
+  }
+
   async approve(
     context: TenantContext,
     runId: string,

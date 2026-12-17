@@ -61,6 +61,13 @@ export class PayrollController {
     return toJsonSafe({ items: runs, total: runs.length, page: 1, pageSize: runs.length });
   }
 
+  /** Lock an approved run: the month's numbers become final. */
+  @Post('runs/:id/lock')
+  async lock(@Tenant() context: TenantContext, @Param('id') runId: string): Promise<unknown> {
+    requireRoles(context, 'payroll.approve');
+    return toJsonSafe(await this.payroll.lock(context, runId));
+  }
+
   /** The run, its money lines and its statements. */
   @Get('runs/:id')
   async getRun(

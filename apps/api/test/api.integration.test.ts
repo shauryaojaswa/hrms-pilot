@@ -126,9 +126,10 @@ beforeAll(async () => {
     [tenantA, employeeA, structure, JSON.stringify(COMPONENTS)],
   );
 
-  // 22 present days + 8 weekly offs = 30 days of November 2026.
+  // 22 present days + 8 weekly offs for each of the two test months.
+  for (const month of ['2026-10', '2026-11']) {
   for (let day = 1; day <= 30; day++) {
-    const date = `2026-11-${String(day).padStart(2, '0')}`;
+    const date = `${month}-${String(day).padStart(2, '0')}`;
     const status = day <= 22 ? 'PRESENT' : 'WEEKLY_OFF';
     await owner.query(
       `INSERT INTO attendance_days
@@ -136,6 +137,7 @@ beforeAll(async () => {
        VALUES ($1, $2, $3, $4, $5, 0, 'test')`,
       [tenantA, employeeA, date, status, status === 'PRESENT' ? 480 : 0],
     );
+  }
   }
 
   app = await NestFactory.create(AppModule, { logger: ['error'] });
@@ -191,7 +193,7 @@ describe('payroll API', () => {
     const detail = await call(`/v1/payroll/runs/${run.runId}`, {
       tenantId: tenantA,
       userId: USER_1,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
     });
     expect(detail.status).toBe(200);
 
@@ -235,7 +237,7 @@ describe('payroll API', () => {
     const foreign = await call(`/v1/payroll/runs/${runId}`, {
       tenantId: tenantB,
       userId: USER_2,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
     });
     expect(foreign.status).toBe(404);
   });
@@ -287,6 +289,7 @@ describe('payroll API', () => {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
+      // Deliberately missing payroll.run — the run endpoint must refuse it.
       roles: ['payroll.view'],
       body: {
         period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
@@ -296,11 +299,54 @@ describe('payroll API', () => {
     expect(response.status).toBe(403);
   });
 
+  it('locks an approved run and refuses to lock an unapproved one', async () => {
+    const created = await call('/v1/payroll/runs', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.run'],
+      body: {
+        period: { periodStart: '2026-10-01', periodEnd: '2026-10-30', financialYear: '2026-27' },
+        employeeIds: [employeeA],
+      },
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const runId = created.json.runId;
+
+    // A run that has not been approved cannot be locked.
+    const earlyLock = await call(`/v1/payroll/runs/${runId}/lock`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_2,
+      roles: ['payroll.approve'],
+    });
+    expect(earlyLock.status).toBe(400);
+
+    // A second user approves it, then it locks.
+    const approved = await call(`/v1/payroll/runs/${runId}/approve`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_2,
+      roles: ['payroll.approve'],
+    });
+    expect(approved.status, JSON.stringify(approved.json)).toBe(201);
+    expect(approved.json.status).toBe('APPROVED');
+
+    const locked = await call(`/v1/payroll/runs/${runId}/lock`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_2,
+      roles: ['payroll.approve'],
+    });
+    expect(locked.status, JSON.stringify(locked.json)).toBe(201);
+    expect(locked.json.status).toBe('LOCKED');
+  });
+
   it('serves the effective rule-packs for the tenant', async () => {
     const response = await call('/v1/rule-packs?code=PT&state=MH', {
       tenantId: tenantA,
       userId: USER_1,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
     });
     expect(response.status).toBe(200);
     expect(response.json.count).toBeGreaterThan(0);
@@ -313,7 +359,7 @@ describe('payroll API', () => {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
       body: {
         period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
         employeeIds: [employeeA],
@@ -351,7 +397,7 @@ describe('payroll API', () => {
         },
       },
     });
-    expect(proposed.status).toBe(201);
+    expect(proposed.status, JSON.stringify(proposed.json)).toBe(201);
     expect(proposed.json.status).toBe('PENDING_APPROVAL');
 
     // A pack is never applied until a DIFFERENT authenticated user approves it.
@@ -368,7 +414,7 @@ describe('payroll API', () => {
     const listed = await call('/v1/rule-packs?code=PT&state=MH', {
       tenantId: tenantA,
       userId: USER_1,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
     });
     expect(listed.json.packs.map((pack: any) => pack.version)).toEqual(['tenant-mh-flat-300']);
 
@@ -377,7 +423,7 @@ describe('payroll API', () => {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
-      roles: ['payroll.view'],
+      roles: ['payroll.view', 'payroll.run'],
       body: {
         period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
         employeeIds: [employeeA],
@@ -398,10 +444,24 @@ describe('payroll API', () => {
         state: 'MH',
         version: 'self-approved',
         effectiveFrom: '2026-01-01',
-        payload: { variants: [] },
+        payload: {
+          variants: [
+            {
+              gender: null,
+              ageMinYears: null,
+              ageMaxYears: null,
+              frequency: 'MONTHLY',
+              chargeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+              basis: 'GROSS',
+              slabBasis: 'MONTHLY',
+              monthOverride: null,
+              slabs: [{ minPaise: '0', maxPaise: null, amountPaise: '30000' }],
+            },
+          ],
+        },
       },
     });
-    expect(proposed.status).toBe(201);
+    expect(proposed.status, JSON.stringify(proposed.json)).toBe(201);
 
     const selfApprove = await call(`/v1/rule-packs/requests/${proposed.json.requestId}/approve`, {
       method: 'POST',

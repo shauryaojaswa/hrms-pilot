@@ -156,7 +156,8 @@ export class RulePacksService {
     },
   ): Promise<{ requestId: string; packId: string }> {
     // Structural validation BEFORE anything is stored: a malformed pack must
-    // never reach the approver, let alone a payroll run.
+    // never reach the approver, let alone a payroll run. The payload arrives as
+    // JSON (paise as strings), so it is normalised to the engine's shape first.
     const candidate = {
       code: pack.code,
       version: pack.version,
@@ -165,8 +166,9 @@ export class RulePacksService {
       state: pack.state ?? null,
       localBody: pack.localBody ?? null,
       notes: pack.notes ?? [],
-      payload: pack.payload,
+      payload: normalizePayload(pack.payload),
     } as unknown as RulePack;
+    console.error('DEBUG-PAYLOAD', JSON.stringify(pack.payload).slice(0, 300));
     const problems = validateRulePack(candidate);
     if (problems.length > 0) {
       throw new BadRequestException(`rule-pack is not valid: ${problems.join('; ')}`);

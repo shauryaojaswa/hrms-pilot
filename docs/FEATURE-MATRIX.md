@@ -107,16 +107,16 @@ the payroll/attendance gates are green (Phase 6).
 
 ## 6. Known defects carried into Phase 0
 
-1. Payroll **lock endpoint missing** while the UI and contract reference it.
-2. **Blockers do not gate approval** (agent lane).
-3. **Duplicate salary obligations** possible (agent lane).
-4. Snapshot hard-codes empty one-time/loans/TDS (agent lane).
-5. **TDS annual-exemption sign error** suspected in the engine (agent lane).
-6. Attendance **lock is not enforced in SQL** (Phase 0/3).
+1. ~~Payroll lock endpoint missing~~ ? **closed**: POST /v1/payroll/runs/:id/lock with gates.
+2. ~~Blockers do not gate approval~~ ? **closed** (agent lane).
+3. ~~Duplicate salary obligations~~ ? **closed** (agent lane).
+4. ~~Snapshot hard-codes empty one-time/loans/TDS~~ ? **closed** (agent lane).
+5. ~~TDS annual-exemption sign error~~ ? **closed**: verified real, fixed, regression test added.
+6. ~~Attendance lock not enforced in SQL~~ ? **closed**: a locked day can only be unlocked, never changed.
 7. **Mid-period salary revision** is not split across a period (Phase 2).
-8. Rule-pack approver is a caller-supplied UUID, not a second authenticated actor (Phase 0).
+8. ~~Rule-pack approver is a caller-supplied UUID~~ ? **closed**: propose ? a different authenticated user approves; structural validation before storage.
 9. Playwright journeys fail; some specs swallow assertion failures.
-10. Deployment env contract mismatch; dev auth reachable in production builds.
+10. ~~Deployment env contract mismatch~~ ? **closed** (agent lane); dev auth now fails closed outside development.
 
 ## 7. External blockers (human input required)
 

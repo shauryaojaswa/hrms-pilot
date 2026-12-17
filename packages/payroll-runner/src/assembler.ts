@@ -196,9 +196,9 @@ export async function assembleSnapshots(
        FROM tds_declarations
       WHERE employee_id = ANY($1::uuid[])
         AND recorded_until IS NULL
-        AND valid_from <= $3::date
+        AND valid_from <= $2::date
       ORDER BY employee_id, valid_from DESC`,
-    [ids, period.periodStart, period.periodEnd],
+    [ids, period.periodEnd],
   );
 
   const oneTimeEntries = await client.query<OneTimeRow>(

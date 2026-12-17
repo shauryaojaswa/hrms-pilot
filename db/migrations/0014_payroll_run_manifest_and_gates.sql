@@ -21,6 +21,20 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_request_hash_uq
   ON payroll_runs (tenant_id, request_hash) WHERE request_hash IS NOT NULL;
 
+-- Supersede pre-existing duplicate active runs so the uniqueness constraint can apply.
+WITH ranked AS (
+  SELECT id,
+         row_number() OVER (
+           PARTITION BY tenant_id, period_id, entity_id, run_kind
+           ORDER BY created_at DESC, id DESC
+         ) AS rn
+    FROM payroll_runs
+   WHERE status IN ('COMPUTING', 'COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED')
+)
+UPDATE payroll_runs
+   SET status = 'VOIDED', voided_at = now(), void_reason = 'duplicate active run (migration 0014)'
+ WHERE id IN (SELECT id FROM ranked WHERE rn > 1);
+
 CREATE UNIQUE INDEX IF NOT EXISTS payroll_runs_active_uq
   ON payroll_runs (tenant_id, period_id, entity_id, run_kind)
   WHERE status IN ('COMPUTING', 'COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED');
