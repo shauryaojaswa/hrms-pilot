@@ -1,65 +1,65 @@
 {
   "attendance": {
-    "tenantId": "4922f77c-132e-42e1-9610-07e64cbacda0",
-    "userId": "9f8ff6c6-4af4-4182-ade5-37755259c326",
+    "tenantId": "97a0047e-019d-467d-baa7-c80ba0388a60",
+    "userId": "56ddd402-daae-4c28-8c21-0487210b9fdf",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "bd240f15-b33f-474e-913c-0ff9ef5477f1",
-    "locationId": "2ad5bcb1-af6c-4165-b3b3-e893677d4034"
+    "legalEntityId": "14d2a3c9-1ae0-430b-a818-ac3839b6fb8d",
+    "locationId": "bf44372f-72d8-4547-b351-f4612868fd16"
   },
   "auth": {
-    "tenantId": "f8f1c641-31c5-45f0-b5d1-b0a6183026f8",
-    "userId": "1ed174fb-aabd-4c39-a91d-674facf6b0cf",
+    "tenantId": "8d06134f-d2bf-4897-abd5-d7bb0a52878f",
+    "userId": "15817897-7edd-4ccf-b382-5c819e884647",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "657e43f0-fc22-4422-b251-1e59e9b46a5e",
-    "locationId": "e973aa5b-5ce2-4935-a834-d3e4615bd7a2"
+    "legalEntityId": "4e96ba01-6c87-4278-8c18-aabe57c10ea9",
+    "locationId": "9b378209-64bf-4401-8d4a-b1284f4c1ca0"
   },
   "devices": {
-    "tenantId": "012aaef9-c474-417b-a775-718f79982a37",
-    "userId": "aa92df99-6a40-40aa-8a9b-91318acf2d4e",
+    "tenantId": "b9eddd56-02ad-42f3-b4b1-12c755422cfa",
+    "userId": "ce08f3fb-68fb-4937-9397-1bd8081233f0",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "9ff3be61-ebba-4289-bb28-9fda59773274",
-    "locationId": "cce3989e-8d4f-409e-befe-59d695111c0a"
+    "legalEntityId": "920e4715-fce9-451c-ab3b-b28eac916451",
+    "locationId": "d9fe98fd-8ea4-4c73-a01e-7c3b9d7ff493"
   },
   "employees": {
-    "tenantId": "ecb0ddfc-05a0-42f7-ac09-dcae318dec69",
-    "userId": "83a5283c-a4c0-433e-9aef-8c7ba7b550c9",
+    "tenantId": "13d2700d-7835-4bbf-8ad1-e8b42b982e4f",
+    "userId": "bc683f7c-4d20-4f72-9ab4-ef5ed828e7f9",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "0e574390-8d7e-4f52-a9de-d5b009efdd44",
-    "locationId": "e6bcb8b1-0e5c-4af4-a145-f1a329b5bce5"
+    "legalEntityId": "4c7c8b8c-047b-4609-9235-b2a27a2a55f7",
+    "locationId": "6f4b6287-86d5-4a02-ac4f-ceb0befebeb4"
   },
   "import": {
-    "tenantId": "a620c5fe-3f13-4dac-b1a4-89b8a17a1235",
-    "userId": "6dd2a1d0-359f-482d-87b8-d21e97c214d9",
+    "tenantId": "2ffe1962-d4c4-4d99-ae11-4d30a9eb3bc0",
+    "userId": "525882c9-d096-46fb-bf7c-7ee0aeeb88eb",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "078794be-893f-44c2-8751-a75a5a13734e",
-    "locationId": "49fa9456-1533-46fb-925e-624525b04170"
+    "legalEntityId": "c5a020b9-d28c-4901-a66e-6a8514b15332",
+    "locationId": "ef7c7ad1-a98b-467c-89c5-dae7d184cd2c"
   },
   "payroll": {
-    "tenantId": "389e53b9-53d5-4fe1-985d-f9c3beacaddf",
-    "userId": "beba6817-9383-4f3b-abb5-79b66a739e9a",
+    "tenantId": "57c89dd6-7762-4381-b4f5-1d8b78a57002",
+    "userId": "2faf4a14-130e-454c-96a4-d20dbacb50b9",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "44bde7be-8c81-4f20-9fcc-eb8b2689df6d",
-    "locationId": "367361c7-7895-4597-8ed3-c202ebe5304f"
+    "legalEntityId": "1017aa78-ddf5-4550-8c45-fbbe163d95a2",
+    "locationId": "2ff3eb26-a144-4e12-8dd7-e00634c79bde"
   },
   "payslip": {
-    "tenantId": "f7b4859e-7fcf-4840-9544-96c6e0c47215",
-    "userId": "c1a415d9-bf6d-4fa7-b385-93adcc212af1",
+    "tenantId": "3129abb9-8eb1-4e19-ab27-cb46aa2ad91d",
+    "userId": "33b86456-783c-4dd3-9d17-2c5c77ed82a9",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "6adc24bc-bf8b-4cdc-a1bf-332b2fa25eb1",
-    "locationId": "6405d1be-20e5-4371-a07a-aeee349ca67f"
+    "legalEntityId": "a536ca7d-3ff4-45ed-8817-fb7843f2c8ff",
+    "locationId": "ae0ea817-32e3-4293-9b60-e6327b63c353"
   },
   "salary": {
-    "tenantId": "29f32559-a649-4c4c-90e0-a5f20e941423",
-    "userId": "f805d9e2-3f0e-423e-95b6-dc8d75150b91",
+    "tenantId": "ba604bba-dd75-45fa-9edb-f76f392efb84",
+    "userId": "ea941cfa-3d61-4777-892f-26d494e6eb59",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "9647ff6c-8733-443c-8eaf-6b3b701aec9b",
-    "locationId": "38e8cabc-9173-4433-bbaa-e5ff620bc553"
+    "legalEntityId": "5ae9cab5-5937-471a-a8e9-0e14e0139fa0",
+    "locationId": "e9bf16ff-9500-4525-b5b2-118af7b9f7ad"
   },
   "setup": {
-    "tenantId": "b3bfdabc-3306-4021-b0d3-5f818a74fb87",
-    "userId": "0e859d23-d1e1-428f-8942-fed6b24f1ede",
+    "tenantId": "732f8e1c-ccf9-4282-8783-5e5bc17622a9",
+    "userId": "ea3a537d-93b5-4350-8cd1-db94baf68183",
     "roles": "hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.rules.publish,payroll.export,payroll.bank",
-    "legalEntityId": "82d8500c-f07e-4485-b734-3a425cca7546",
-    "locationId": "7a94db13-b9ad-4845-b4aa-61fbc9588491"
+    "legalEntityId": "fbb1f9c6-e16b-4dd1-b74f-8ac3b0ac7e0f",
+    "locationId": "d55d64ed-1a36-4766-9f09-2fcaf0f9169d"
   }
 }

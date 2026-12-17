@@ -37,7 +37,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a loan has an exact EMI schedule and its instalment is deducted once, committed by the approval; a full-and-final settlement is a distinct run kind with terminal dues from the last drawn wages; an off-cycle run uses the law of ITS period; **FBP is a per-day allowance** paid for the days in service and reduced by a LOP day; a reimbursement is a one-time earning OUTSIDE the wages add-back and outside the TDS projection; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed | the leave balance and the notice period |
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
-| Payslip PDF / bulk release / S3 artifacts | yes | n/a | yes | yes | - | yes | - | **PARTIAL** | the payslip renders as HTML/text/JSON and a deterministic PDF is generated worker-side; the artifacts go to the S3 bucket; the release that publishes a run to the employees is being built | the release and the delivery status |
+| Payslip PDF / bulk release / S3 artifacts | yes | n/a | yes | yes | - | yes | - | **DONE** | the payslip renders as HTML/text/JSON and a deterministic PDF is generated worker-side; the artifacts go to the S3 bucket; **releasing a LOCKED run** generates a payslip per employee, queues it for delivery (SMTP, file or no-op) and records the delivery status, so a failure on one employee never stops the rest and nothing is sent twice | the SMTP server itself |
 | Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED, gated** | the layouts are coded but no bank has confirmed them: every export says so in its response, and sending a file is switched off for a tenant until the bank_payment feature is on | a bank template and a validation contact |
 | Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
 | Statutory exports (ECR/ESI/PT/LWF/24Q/register) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED** | ECR is in the published `#~#` layout; ESI must be an `.xls` with 6 columns and 24Q is fixed-width + FVU (Form 138) - every export response says its layout is unvalidated | portal logins and the exact templates |
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **112 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **115 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

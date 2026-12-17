@@ -87,16 +87,38 @@ export async function createEmployee(
  * add up to the CTC. The version is effective from the start of the period
  * the payroll will run for.
  */
+/**
+ * Fills a field and checks the value took.
+ *
+ * A page that re-mounts under load (the browser is busy, the route
+ * re-renders) silently discards what was typed - and the journey then fails
+ * for a reason that has nothing to do with the product. So: fill, check, and
+ * fill again if the value did not stick. If it never sticks, the journey
+ * fails loudly.
+ */
+async function fillAndCheck(
+  page: Page,
+  locator: ReturnType<Page['getByLabel']>,
+  value: string,
+  what: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await locator.fill(value);
+    if ((await locator.inputValue()) === value) return;
+  }
+  throw new Error(`the "${what}" field did not keep the value "${value}"`);
+}
+
 export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Promise<void> {
   await page.getByRole('button', { name: 'Salary' }).click();
   await expect(page).toHaveURL(/\/salary/);
-  await page.getByLabel('Valid from').fill(validFrom);
-  await page.getByLabel(/^CTC/).fill('240000');
+  await fillAndCheck(page, page.getByLabel('Valid from'), validFrom, 'Valid from');
+  await fillAndCheck(page, page.getByLabel(/^CTC/), '240000', 'CTC');
   const monthly = page.getByLabel(/^Monthly amount/);
   const count = await monthly.count();
   const amounts = ['120000', '40000', '80000'];
   for (let i = 0; i < count; i++) {
-    await monthly.nth(i).fill(amounts[i] ?? '10000');
+    await fillAndCheck(page, monthly.nth(i), amounts[i] ?? '10000', `Monthly amount ${i + 1}`);
   }
   await page.getByRole('button', { name: 'Save salary version' }).first().click();
   // The OUTCOME, not the toast: the toast disappears after four seconds and a
