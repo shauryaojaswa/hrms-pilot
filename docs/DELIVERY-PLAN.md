@@ -117,7 +117,7 @@ client's payroll data + SME time).
 
 ---
 
-## Phase 3 — Web application
+## Phase 3 - Attendance, leave, and real biometric automation (the gateway and leave are built; the device itself is not)
 
 **Goal:** everything a 200-person payroll team actually touches daily, fast, on desktop and mobile
 browser.
@@ -139,7 +139,7 @@ core screens; zero critical/high findings in an internal security review. **Appr
 
 ---
 
-## Phase 4 — Attendance & biometric integration
+## Phase 4 - Core HR, ESS, manager workflows, and operational reporting (the privacy workflows are built; the rest is not started)
 
 **Goal:** replace manual attendance data with automated biometric-driven attendance feeding the
 engine.
@@ -161,7 +161,7 @@ golden output on the same data. **Approx. 3–4 weeks** (device access is the sc
 
 ---
 
-## Phase 5 — Parallel run, go-live, and multi-tenant onboarding
+## Phase 5 - Parallel run, go-live, and multi-tenant onboarding (the reconciliation workspace is built and rehearsed; the client's own file is the gate)
 
 **Goal:** zero-diff cutover for client #1 and a repeatable onboarding playbook for clients #2..N.
 
