@@ -80,9 +80,19 @@ export interface ComputeInput {
   policy: PayrollPolicy;
   rulePacks: readonly RulePack[];
   engineVersion?: string;
+  /** Run kind �?" drives full-and-final settlement terminal dues. */
+  runKind?: string;
+  settlement?: boolean;
 }
 
 const ZERO = paise(0);
+
+function isSettlementRun(input: ComputeInput): boolean {
+  const kind = (input.runKind ?? input.snapshot.runKind ?? '').toString();
+  if (kind && /settle|final|fnf/i.test(kind)) return true;
+  if (input.settlement || input.snapshot.settlement || input.snapshot.finalSettlement || input.snapshot.isFinalSettlement) return true;
+  return false;
+}
 
 function applyRounding(value: Decimal, policy: RoundingPolicy): Paise {
   switch (policy) {
@@ -882,8 +892,15 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   const bonusEligibleByWages =
     wages.statutoryWagesPaise <= bonusPack.payload.eligibilityWageCeilingPaise;
+  // Bonus eligibility is tested on days WORKED in the accounting year. A
+  // mid-month joiner contributes only the days they were actually in service
+  // this period, so add the period's service days to the year-to-date figure.
+  const bonusDaysWorkedInYear =
+    snapshot.bonus.daysWorkedInYear === null
+      ? null
+      : snapshot.bonus.daysWorkedInYear + math.serviceDays;
   const bonusEligibleByDays =
-    snapshot.bonus.daysWorkedInYear === null || snapshot.bonus.daysWorkedInYear >= bonusPack.payload.eligibilityDays;
+    bonusDaysWorkedInYear === null || bonusDaysWorkedInYear >= bonusPack.payload.eligibilityDays;
   if (snapshot.bonus.daysWorkedInYear === null) {
     exceptions.push({
       code: 'BONUS_DAYS_UNKNOWN',
@@ -908,6 +925,124 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
 
   // ── 13. LOP impact (explainability, not a deduction) ────────────────────
+  let lastDrawnWages = wages.statutoryWagesPaise;
+  if (isSettlementRun(input)) {
+    const lastDrawnItems: WageItem[] = earnings.map(({ def }) => ({
+      code: def.code,
+      character: def.character,
+      amountPaise: fromDecimal(scope[def.code]!, RoundingMode.HALF_UP),
+    }));
+    lastDrawnWages = computeStatutoryWages(lastDrawnItems, wagesPack).statutoryWagesPaise;
+    if (snapshot.gratuity.eligible) {
+      const years = Number(snapshot.gratuity.yearsOfService);
+      if (Number.isFinite(years) && years >= gratuityPack.payload.eligibilityYears) {
+        let completedYears = Math.floor(years);
+        const fraction = years - completedYears;
+        if (fraction >= 0.5) completedYears += 1;
+        const gratuityPayout = fromDecimal(
+          toDecimal(lastDrawnWages)
+            .mul(gratuityPack.payload.numeratorDays)
+            .mul(completedYears)
+            .div(gratuityPack.payload.daysInMonth),
+          RoundingMode.HALF_UP,
+        );
+        lines.push({
+          code: 'GRATUITY',
+          name: 'Gratuity (full and final)',
+          kind: 'EARNING',
+          amountPaise: gratuityPayout,
+          trace: {
+            rule: 'GRATUITY.payout',
+            rulePack: { code: gratuityPack.code, version: gratuityPack.version },
+            formula: 'wages x ' + gratuityPack.payload.numeratorDays + ' / ' + gratuityPack.payload.daysInMonth + ' x completedYears',
+            inputs: {
+              lastDrawnWagesPaise: lastDrawnWages.toString(),
+              yearsOfService: snapshot.gratuity.yearsOfService,
+              completedYears,
+              eligibilityYears: gratuityPack.payload.eligibilityYears,
+            },
+            notes: ['Terminal gratuity payout at separation - not a monthly provision.'],
+          },
+        });
+      } else {
+        exceptions.push({
+          code: 'GRATUITY_NOT_ELIGIBLE',
+          severity: 'WARNING',
+          message:
+            'Settlement run: gratuity not payable (years of service ' +
+            snapshot.gratuity.yearsOfService +
+            ' is below the ' +
+            gratuityPack.payload.eligibilityYears +
+            '-year eligibility).',
+        });
+      }
+    }
+
+    const leaveDays = snapshot.leaveEncashmentDays ?? snapshot.leaveBalanceDays ?? null;
+    if (leaveDays !== null && leaveDays !== undefined && Number(leaveDays) > 0) {
+      const leavePayout = applyRounding(
+        toDecimal(lastDrawnWages).mul(Number(leaveDays)).div(policy.lopDivisor),
+        'PAISE_HALF_UP',
+      );
+      lines.push({
+        code: 'LEAVE_ENCASHMENT',
+        name: 'Leave Encashment (full and final)',
+        kind: 'EARNING',
+        amountPaise: leavePayout,
+        trace: {
+          rule: 'SETTLEMENT.leaveEncashment',
+          formula: 'wages / ' + policy.lopDivisor + ' x leaveDays',
+          inputs: {
+            lastDrawnWagesPaise: wages.statutoryWagesPaise.toString(),
+            leaveDays: Number(leaveDays),
+            divisor: policy.lopDivisor,
+          },
+          notes: ['Terminal leave encashment on separation.'],
+        },
+      });
+    } else if (leaveDays === null || leaveDays === undefined) {
+      exceptions.push({
+        code: 'LEAVE_ENCASHMENT_DATA_MISSING',
+        severity: 'WARNING',
+        message:
+          'Settlement run: leave-balance days not supplied - leave encashment was not computed. ' +
+          'Supply leaveEncashmentDays on the snapshot before approving.',
+      });
+    }
+
+    const noticeDays = snapshot.noticePayDays ?? snapshot.noticePeriodDays ?? null;
+    if (noticeDays !== null && noticeDays !== undefined && Number(noticeDays) > 0) {
+      const noticePayout = applyRounding(
+        toDecimal(lastDrawnWages).mul(Number(noticeDays)).div(policy.lopDivisor),
+        'PAISE_HALF_UP',
+      );
+      lines.push({
+        code: 'NOTICE_PAY',
+        name: 'Notice Pay (full and final)',
+        kind: 'EARNING',
+        amountPaise: noticePayout,
+        trace: {
+          rule: 'SETTLEMENT.noticePay',
+          formula: 'wages / ' + policy.lopDivisor + ' x noticeDays',
+          inputs: {
+            lastDrawnWagesPaise: wages.statutoryWagesPaise.toString(),
+            noticeDays: Number(noticeDays),
+            divisor: policy.lopDivisor,
+          },
+          notes: ['Notice pay in lieu of notice period.'],
+        },
+      });
+    } else if (noticeDays === null || noticeDays === undefined) {
+      exceptions.push({
+        code: 'NOTICE_PAY_DATA_MISSING',
+        severity: 'WARNING',
+        message:
+          'Settlement run: notice-period days not supplied - notice pay was not computed. ' +
+          'Supply noticePayDays on the snapshot before approving.',
+      });
+    }
+  }
+
   const lopImpactPaise = fromDecimal(lopImpact, RoundingMode.HALF_UP);
   if (lopImpactPaise > ZERO) {
     lines.push({
@@ -929,13 +1064,16 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
 
   // ── 14. Totals and exceptions ───────────────────────────────────────────
+  const finalGrossPaise = lines
+    .filter((l) => l.kind === 'EARNING')
+    .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
   const employeeDeductionsPaise = lines
     .filter((l) => l.kind === 'DEDUCTION')
     .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
   const employerContributionsPaise = lines
     .filter((l) => l.kind === 'EMPLOYER')
     .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
-  const netPaise = (grossPaise - employeeDeductionsPaise) as Paise;
+  const netPaise = (finalGrossPaise - employeeDeductionsPaise) as Paise;
 
   if (netPaise < ZERO) {
     exceptions.push({
@@ -954,7 +1092,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   const outputHash = hashObject({
     lines: lines.map((l) => ({ code: l.code, kind: l.kind, amountPaise: l.amountPaise })),
-    grossPaise,
+    grossPaise: finalGrossPaise,
     employeeDeductionsPaise,
     netPaise,
     employerContributionsPaise,
@@ -964,7 +1102,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     employeeId: snapshot.employeeId,
     employeeCode: snapshot.employeeCode,
     lines,
-    grossPaise,
+    grossPaise: finalGrossPaise,
     employeeDeductionsPaise,
     netPaise,
     employerContributionsPaise,

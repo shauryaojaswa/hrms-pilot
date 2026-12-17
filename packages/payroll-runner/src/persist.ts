@@ -22,7 +22,7 @@ export interface CreateRunArgs {
   /** The human actor. Null for a run started by the worker itself. */
   userId: string | null;
   engineVersion: string;
-  runKind?: 'REGULAR' | 'OFF_CYCLE' | 'ARREARS' | 'SUPPLEMENTARY';
+  runKind?: 'REGULAR' | 'OFF_CYCLE' | 'ARREARS' | 'SUPPLEMENTARY' | 'SETTLEMENT' | 'FINAL_SETTLEMENT' | 'FULL_AND_FINAL' | 'FNF';
   /** Idempotency: a run id that already exists is reused, not duplicated. */
   runId?: string;
 }

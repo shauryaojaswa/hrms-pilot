@@ -156,6 +156,7 @@ export async function assembleSnapshots(
   client: pg.PoolClient,
   employeeIds: readonly string[],
   period: PeriodWindow,
+  options?: { runKind?: string; settlement?: boolean },
 ): Promise<EmployeeSnapshot[]> {
   if (employeeIds.length === 0) return [];
 
@@ -250,10 +251,19 @@ export async function assembleSnapshots(
       v.valid_from > latest.valid_from ? v : latest,
     );
     const flags = employee.statutory_flags ?? {};
-    const days = daysByEmployee.get(employee.id) ?? [];
+    const allDays = daysByEmployee.get(employee.id) ?? [];
+    // Only days inside the employee's service window count: a mid-month joiner
+    // or leaver must not be charged LOP/absence for days before joining or
+    // after leaving, even if the sheet carries rows for them.
+    const days = allDays.filter((row) => {
+      const date = String(row.day_date);
+      if (date < String(employee.date_of_joining)) return false;
+      if (employee.date_of_exit !== null && date > String(employee.date_of_exit)) return false;
+      return true;
+    });
     if (days.length === 0) {
       throw new PayrollInputError(
-        `Employee ${employee.employee_code} has no attendance rows for ${period.periodStart}..${period.periodEnd}. ` +
+        `Employee ${employee.employee_code} has no attendance rows in service for ${period.periodStart}..${period.periodEnd}. ` +
           'Record attendance for the period before running payroll.',
       );
     }
@@ -367,6 +377,8 @@ export async function assembleSnapshots(
         daysWorkedInYear:
           typeof flags.bonusDaysWorkedInYear === 'number' ? flags.bonusDaysWorkedInYear : null,
       },
+      settlement: options?.settlement === true || /settle|final|fnf/i.test(options?.runKind ?? ''),
+      runKind: options?.runKind,
       tds: (() => {
         const decl = tdsByEmployee.get(employee.id);
         if (!decl) return null;

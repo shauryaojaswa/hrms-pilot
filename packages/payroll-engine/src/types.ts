@@ -256,6 +256,15 @@ export interface EmployeeSnapshot {
    */
   bonus: { daysWorkedInYear: number | null };
   tds: TdsInput | null;
+  /** Full-and-final settlement markers and terminal-dues data (only what the data supports). */
+  settlement?: boolean;
+  finalSettlement?: boolean;
+  isFinalSettlement?: boolean;
+  runKind?: string;
+  leaveEncashmentDays?: number | null;
+  leaveBalanceDays?: number | null;
+  noticePayDays?: number | null;
+  noticePeriodDays?: number | null;
 }
 
 export interface PayrollPolicy {

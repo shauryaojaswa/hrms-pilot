@@ -88,7 +88,41 @@ export function computePeriodMath(
   const serviceDays = serviceStart <= serviceEnd ? daysBetween(serviceStart, serviceEnd) : 0;
   const nonServiceDays = daysInPeriod - serviceDays;
 
-  const lopDays = computeAttendanceLopDays(snapshot.attendance);
+  // When day-level rows exist, derive LOP days, OT minutes and the attendance
+  // day count ONLY from days that fall inside the service window, so a
+  // mid-month joiner/leaver is never charged LOP or overtime for days outside
+  // service (pre-join / post-exit) even if the sheet carries rows for them.
+  let lopDays = computeAttendanceLopDays(snapshot.attendance);
+  let otMinutes = snapshot.attendance.otMinutes;
+  let attendanceDayCount = new Decimal(snapshot.attendance.presentDays)
+    .plus(snapshot.attendance.halfDays)
+    .plus(snapshot.attendance.absentDays)
+    .plus(snapshot.attendance.lopLeaveDays)
+    .plus(snapshot.attendance.paidLeaveDays)
+    .plus(snapshot.attendance.weeklyOffDays)
+    .plus(snapshot.attendance.holidayDays)
+    .plus(snapshot.attendance.onDutyDays);
+
+  if (snapshot.days) {
+    let filteredLop = new Decimal(0);
+    let filteredOt = 0;
+    let filteredCount = 0;
+    for (const day of snapshot.days) {
+      const inService =
+        day.date >= snapshot.joinDate &&
+        (snapshot.exitDate === null || day.date <= snapshot.exitDate) &&
+        day.date >= period.periodStart &&
+        day.date <= period.periodEnd;
+      if (!inService) continue;
+      filteredCount += 1;
+      filteredLop = filteredLop.plus(lopWeight(day.status));
+      filteredOt += Number(day.otMinutes ?? 0);
+    }
+    lopDays = filteredLop;
+    otMinutes = filteredOt;
+    attendanceDayCount = new Decimal(filteredCount);
+  }
+
   const effectiveLopDays = lopDays.plus(nonServiceDays);
   const payableDays = new Decimal(daysInPeriod).minus(effectiveLopDays);
 
@@ -101,15 +135,6 @@ export function computePeriodMath(
   })();
   const clampedFactor = factor.lt(0) ? new Decimal(0) : factor.gt(1) ? new Decimal(1) : factor;
 
-  const attendanceDayCount = new Decimal(snapshot.attendance.presentDays)
-    .plus(snapshot.attendance.halfDays)
-    .plus(snapshot.attendance.absentDays)
-    .plus(snapshot.attendance.lopLeaveDays)
-    .plus(snapshot.attendance.paidLeaveDays)
-    .plus(snapshot.attendance.weeklyOffDays)
-    .plus(snapshot.attendance.holidayDays)
-    .plus(snapshot.attendance.onDutyDays);
-
   return {
     daysInPeriod,
     serviceDays,
@@ -120,7 +145,7 @@ export function computePeriodMath(
     factor: clampedFactor,
     attendanceDayCount,
     attendanceMatches: attendanceDayCount.eq(serviceDays),
-    otHours: new Decimal(snapshot.attendance.otMinutes).div(60),
+    otHours: new Decimal(otMinutes).div(60),
   };
 }
 
