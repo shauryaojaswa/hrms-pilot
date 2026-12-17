@@ -144,7 +144,12 @@ export default function EmployeesPage() {
         title="Employees"
         subtitle={data ? `${data.total} employee${data.total === 1 ? '' : 's'}` : 'Employee master'}
         actions={
-          <Button onClick={() => router.push('/employees/new')}>Add employee</Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => router.push('/employees/import')}>
+              Import
+            </Button>
+            <Button onClick={() => router.push('/employees/new')}>Add employee</Button>
+          </div>
         }
       />
 

@@ -99,7 +99,9 @@ export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Pr
     await monthly.nth(i).fill(amounts[i] ?? '10000');
   }
   await page.getByRole('button', { name: 'Save salary version' }).first().click();
-  await expect(page.getByText('Salary version added')).toBeVisible({ timeout: 15_000 });
+  // The OUTCOME, not the toast: the toast disappears after four seconds and a
+  // busy machine can miss it, while the recorded version stays on the page.
+  await expect(page.getByText('2,40,000').first()).toBeVisible({ timeout: 20_000 });
 }
 
 /**

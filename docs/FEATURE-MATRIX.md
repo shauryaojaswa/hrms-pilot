@@ -50,7 +50,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 |---|---|---|---|---|---|---|---|
 | Attendance day rows + summary | ✔ | ✔ | ✔ | ✔ | — | **DONE** | — |
 | Manual day entry / day grid | ✔ | ✔ | ✔ | E2E failing | — | **PARTIAL** | Fix E2E journey |
-| CSV import (idempotent) | ✔ | ✔ | ✔ | ✔ | — | **DONE** | — |
+| CSV import (idempotent) | yes | n/a | yes | yes | - | yes | - | **DONE** | the API imports employees, salary versions, attendance, bank accounts (pending approval) and tax declarations from a CSV; the UI has an import page with the column reference and a template; a re-import is idempotent | - |
 | Period lock | ✔ | ✔ | ✔ | — | — | **PARTIAL** — mutation after lock not rejected in SQL | Stop-ship #7 |
 | Biometric device ingestion | tables only | — | — | — | **no device** | **MISSING** | Phase 3 (needs device model) |
 | Shifts / rosters / holidays | tables | ✔ | ✔ | — | — | **PARTIAL** | Phase 3 |
