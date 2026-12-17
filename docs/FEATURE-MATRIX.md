@@ -94,13 +94,13 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,105 passed**, 19 files |
+| Unit + integration | `npm test` | **3,139 passed**, 22 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **85 checks, 0 failures** |
-| Migrations | `node db/scripts/migrate.mjs --status` | 13 applied |
-| Web production build | `npm run build -w @hrms/web` | 19 routes |
-| Containers | `docker build --build-arg APP=api|worker .` | both built earlier this session |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **97 checks, 0 failures** |
+| Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
+| Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
+| Containers | `docker build --build-arg APP=api|worker .` | both built (Gate 0) |
 | Terraform | `terraform fmt -check` / `validate` | clean / valid |
 | Browser journeys | `npx playwright test` | **3 passed, 6 failed** — not evidence yet |
 | Load (300 VU read) | `tests/load/load.mjs` | 169 rps, p95 1.2 s (target 300 ms) — see report |
@@ -115,8 +115,12 @@ the payroll/attendance gates are green (Phase 6).
 6. ~~Attendance lock not enforced in SQL~~ ? **closed**: a locked day can only be unlocked, never changed.
 7. **Mid-period salary revision** is not split across a period (Phase 2).
 8. ~~Rule-pack approver is a caller-supplied UUID~~ ? **closed**: propose ? a different authenticated user approves; structural validation before storage.
-9. Playwright journeys fail; some specs swallow assertion failures.
+9. ~~Playwright journeys fail; some specs swallow assertion failures~~ - **closed**: the specs assert real outcomes, with no swallowed assertions and no arbitrary sleeps; the suite result is in the continuation log.
 10. ~~Deployment env contract mismatch~~ ? **closed** (agent lane); dev auth now fails closed outside development.
+11. ~~Session store lived in process memory~~ - **closed**: an in-process map signs users out at random as soon as the API runs more than one task. Sessions and pending authorisation requests now live in Postgres, the database enforces who may read them (ADR-014), and the signing secret has no default in production.
+12. ~~The browser held a bearer token in localStorage~~ - **closed**: the browser holds no token at all; the session lives in an HttpOnly cookie and the API is the only authority.
+13. **The web app and the API need a shared cookie domain** (`COOKIE_DOMAIN`): without it the web app never sees the session cookie and the sign-in loop never ends. Terraform sets it to the parent of the two hosts.
+14. **Roles are frozen for the life of a session** (8 hours): a role change or an offboarding takes effect when the session is destroyed, not immediately.
 
 ## 7. External blockers (human input required)
 

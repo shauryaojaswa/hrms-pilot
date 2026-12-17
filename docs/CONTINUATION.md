@@ -52,6 +52,32 @@ blocks every later one.
 **Baseline at f304ae3:** 3,113 tests green (20 files) - typecheck clean - **86 RLS checks, 0 failures**
 (40 tenant tables) - both container images build - web production build 19 routes - Terraform valid.
 
+## 0.2 Phase 1 outcome (identity + hosting)
+
+**Identity (Cognito hosted UI + PKCE + a server-side session):**
+
+| Item | Where |
+|---|---|
+| The browser holds no token: the session lives in an HttpOnly, Secure, SameSite=Lax cookie | `apps/api/src/auth/auth.controller.ts` |
+| The OAuth state is bound to the browser and consumed exactly once, server side | `apps/api/src/session/session.service.ts` |
+| Sessions and pending authorisation requests live in Postgres, not in process memory | `apps/api/src/session/session.store.ts`, migration 0022 |
+| The database enforces who may read a session: a session id IS the credential | ADR-014, `db/scripts/verify-rls.mjs` |
+| Signing out revokes the session everywhere, not just in the browser that asked | `POST /v1/auth/logout` |
+| No default signing secret in production: the process refuses to start without one | `apps/api/src/config.ts` |
+| The tenant guard accepts the session cookie as well as a bearer token | `apps/api/src/tenancy/tenant.guard.ts` |
+| The web app talks to the API with credentials and no localStorage token | `apps/web/src/lib/api.ts` |
+
+**Hosting:** the web app is containerised (`apps/web/Dockerfile`), deployed as an ECS service
+behind the ALB with its own target group, and CI builds and pushes all three images.
+
+**Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
+**97 RLS checks, 0 failures** (40 tenant tables + 2 identity tables with their own rules) -
+both container images build - web production build 20 routes - Terraform fmt/validate clean.
+
+**Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
+role changes are frozen for the life of a session (8 hours) until the session is destroyed;
+the web app and the API must be given a shared cookie domain (Terraform sets it); remote
+Terraform state and the GitHub OIDC deploy role; structured logs and alarms; a restore drill.
 **Next (Phase 1):** Cognito hosted OIDC/PKCE with an HttpOnly session (the UI still has a pasted-JWT
 dev login); the web hosting path in Terraform (it deploys API and worker only); remote state +
 GitHub OIDC deploy; structured logs and alarms; and a restore drill. Until the Cognito flow exists,
