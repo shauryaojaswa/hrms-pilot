@@ -63,7 +63,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 
 | Capability | Status | Evidence / gap | Next action |
 |---|---|---|---|
-| Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 97 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
+| Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 100 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
 | Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
 | Maker-checker (bank, payroll, rule-pack) | yes | n/a | yes | - | yes | yes | - | **DONE** | Rule packs, payroll runs, bank accounts and bank files are all two-actor: the approver and the sender must differ from the maker |
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,178 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **97 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **100 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

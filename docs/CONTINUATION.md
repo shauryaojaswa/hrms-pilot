@@ -49,8 +49,9 @@ blocks every later one.
 | CI now runs typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + a smoke test, Terraform fmt/init/validate | `.github/workflows/**` |
 | Container installs made resilient (retries, prefer-offline) | `Dockerfile` |
 
-**Baseline at f304ae3:** 3,113 tests green (20 files) - typecheck clean - **86 RLS checks, 0 failures**
-(40 tenant tables) - both container images build - web production build 19 routes - Terraform valid.
+**Baseline at f304ae3** (history, kept for the record): 3,113 tests green (20 files) - typecheck clean -
+**86 RLS checks, 0 failures** (40 tenant tables) - both container images build - web production build 19 routes -
+Terraform valid. The live baseline is in section 1.
 
 ## 0.2 Phase 1 outcome (identity + hosting)
 
@@ -71,7 +72,7 @@ blocks every later one.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**97 RLS checks, 0 failures** (40 tenant tables + 2 identity tables with their own rules) -
+**100 RLS checks, 0 failures** (43 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -123,7 +124,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 |---|---|
 | Tests | **3,164 passing** (26 files) — `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **99 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **100 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **9 Playwright journeys green** against a production build — `cd apps/web && npx playwright test` |
