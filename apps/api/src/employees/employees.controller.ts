@@ -62,4 +62,26 @@ export class EmployeesController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.approveBankAccount(ctx.tenantId, id, accountId, ctx.userId));
   }
+
+  @Get(':id/loans')
+  async listLoans(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    requireRoles(ctx, 'hr.view');
+    return toJsonSafe(await this.svc.listLoans(ctx.tenantId, id));
+  }
+
+  @Post(':id/loans')
+  async createLoan(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.createLoan(ctx.tenantId, id, body));
+  }
+
+  @Post(':id/loans/:loanId/close')
+  async closeLoan(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Param('loanId') loanId: string,
+  ) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.closeLoan(ctx.tenantId, id, loanId));
+  }
 }

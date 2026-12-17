@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 
 import { ValidationError, isUuid, isDateString } from '../common/validation.js';
+import { isPaiseString } from './employees.validation.js';
 
 import {
   filterStatutoryFlags,
@@ -365,8 +366,143 @@ export class EmployeesService {
   }
 
   /**
-   * Approve a bank account. Maker-checker: the approver must not be the creator.
+   * Loans & advances.
    */
+  async listLoans(tenantId: string, employeeId: string) {
+    if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
+      const loans = await c.query(
+        `SELECT id, principal_paisa, interest_rate_bps, instalment_count, first_deduction_month, status, created_at, closed_at
+           FROM employee_loans WHERE tenant_id=$1 AND employee_id=$2 ORDER BY created_at DESC`,
+        [tenantId, employeeId],
+      );
+      const out: any[] = [];
+      for (const l of loans.rows) {
+        const inst = await c.query(
+          `SELECT instalment_no, due_date, principal_paisa, interest_paisa, total_paisa, deducted
+             FROM employee_loan_instalments WHERE tenant_id=$1 AND loan_id=$2 ORDER BY instalment_no`,
+          [tenantId, l.id],
+        );
+        out.push({
+          id: l.id,
+          employeeId,
+          principalPaise: String(l.principal_paisa),
+          interestRateBps: l.interest_rate_bps,
+          instalmentCount: l.instalment_count,
+          firstDeductionMonth: String(l.first_deduction_month).slice(0, 7),
+          status: l.status,
+          createdAt: l.created_at instanceof Date ? l.created_at.toISOString() : l.created_at,
+          closedAt: l.closed_at ? (l.closed_at instanceof Date ? l.closed_at.toISOString() : l.closed_at) : null,
+          schedule: inst.rows.map((r: any) => ({
+            instalmentNo: r.instalment_no,
+            dueDate: String(r.due_date).slice(0, 10),
+            principalPaise: String(r.principal_paisa),
+            interestPaise: String(r.interest_paisa),
+            totalPaise: String(r.total_paisa),
+            deducted: r.deducted,
+          })),
+        });
+      }
+      return { items: out };
+    });
+  }
+
+  async createLoan(tenantId: string, employeeId: string, body: any) {
+    if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
+    // validation
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('body must be an object');
+    const b = body as Record<string, unknown>;
+    if (!isPaiseString(b.principalPaise)) throw new BadRequestException('principalPaise must be an integer paise string');
+    const principal = BigInt(String(b.principalPaise));
+    if (principal <= 0n) throw new BadRequestException('principal must be positive');
+    const rateBps = Number(b.interestRateBps);
+    if (!Number.isInteger(rateBps) || rateBps < 0) throw new BadRequestException('interestRateBps must be a non-negative integer');
+    const count = Number(b.instalmentCount);
+    if (!Number.isInteger(count) || count <= 0) throw new BadRequestException('instalmentCount must be a positive integer');
+    if (typeof b.firstDeductionMonth !== 'string' || !/^\d{4}-\d{2}$/.test(b.firstDeductionMonth)) throw new BadRequestException('firstDeductionMonth must be YYYY-MM');
+    // employee exists
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
+      // at most one ACTIVE loan
+      const active = await c.query(
+        `SELECT count(*)::int AS c FROM employee_loans WHERE tenant_id=$1 AND employee_id=$2 AND status='ACTIVE'`,
+        [tenantId, employeeId],
+      );
+      if (active.rows[0].c > 0) throw new BadRequestException('employee already has an ACTIVE loan');
+      const firstMonth = b.firstDeductionMonth as string;
+      const firstDate = `${firstMonth}-01`;
+      const inserted = await c.query(
+        `INSERT INTO employee_loans (tenant_id, employee_id, principal_paisa, interest_rate_bps, instalment_count, first_deduction_month, status)
+         VALUES ($1,$2,$3,$4,$5,$6,'ACTIVE') RETURNING id`,
+        [tenantId, employeeId, principal.toString(), rateBps, count, firstDate],
+      );
+      const loanId = inserted.rows[0].id;
+      // compute schedule
+      const schedule = computeLoanSchedule(principal, rateBps, count, firstMonth);
+      for (const row of schedule) {
+        await c.query(
+          `INSERT INTO employee_loan_instalments (tenant_id, loan_id, instalment_no, due_date, principal_paisa, interest_paisa, total_paisa)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [tenantId, loanId, row.no, row.dueDate, row.principal.toString(), row.interest.toString(), row.total.toString()],
+        );
+      }
+      return this.getLoanById(c, tenantId, employeeId, loanId);
+    });
+  }
+
+  private async getLoanById(c: pg.PoolClient, tenantId: string, employeeId: string, loanId: string) {
+    const loans = await c.query(
+      `SELECT id, principal_paisa, interest_rate_bps, instalment_count, first_deduction_month, status, created_at, closed_at
+         FROM employee_loans WHERE tenant_id=$1 AND id=$2`,
+      [tenantId, loanId],
+    );
+    const l = loans.rows[0];
+    const inst = await c.query(
+      `SELECT instalment_no, due_date, principal_paisa, interest_paisa, total_paisa, deducted
+         FROM employee_loan_instalments WHERE tenant_id=$1 AND loan_id=$2 ORDER BY instalment_no`,
+      [tenantId, loanId],
+    );
+    return {
+      id: l.id,
+      employeeId,
+      principalPaise: String(l.principal_paisa),
+      interestRateBps: l.interest_rate_bps,
+      instalmentCount: l.instalment_count,
+      firstDeductionMonth: String(l.first_deduction_month).slice(0, 7),
+      status: l.status,
+      createdAt: l.created_at instanceof Date ? l.created_at.toISOString() : l.created_at,
+      closedAt: l.closed_at ? (l.closed_at instanceof Date ? l.closed_at.toISOString() : l.closed_at) : null,
+      schedule: inst.rows.map((r: any) => ({
+        instalmentNo: r.instalment_no,
+        dueDate: String(r.due_date).slice(0, 10),
+        principalPaise: String(r.principal_paisa),
+        interestPaise: String(r.interest_paisa),
+        totalPaise: String(r.total_paisa),
+        deducted: r.deducted,
+      })),
+    };
+  }
+
+  async closeLoan(tenantId: string, employeeId: string, loanId: string) {
+    if (!isUuid(employeeId) || !isUuid(loanId)) throw new BadRequestException('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const row = await c.query(
+        `SELECT id, status FROM employee_loans WHERE tenant_id=$1 AND employee_id=$2 AND id=$3`,
+        [tenantId, employeeId, loanId],
+      );
+      if (row.rows.length === 0) throw new NotFoundException('loan not found');
+      if (row.rows[0].status !== 'ACTIVE') throw new BadRequestException('loan is not active');
+      await c.query(
+        `UPDATE employee_loans SET status='CLOSED', closed_at=now() WHERE tenant_id=$1 AND id=$2`,
+        [tenantId, loanId],
+      );
+      return this.getLoanById(c, tenantId, employeeId, loanId);
+    });
+  }
+
   async approveBankAccount(tenantId: string, employeeId: string, accountId: string, userId: string) {
     if (!isUuid(employeeId) || !isUuid(accountId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(tenantId, async (c) => {
@@ -413,4 +549,64 @@ function subtractDay(dateStr: string): string {
   const d = new Date(`${dateStr}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
+}
+function addMonths(ym: string, n: number): string {
+  const parts = ym.split('-').map(Number);
+  const y = parts[0] ?? 0;
+  const m = parts[1] ?? 1;
+  const total = (y * 12 + (m - 1)) + n;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  return `${ny.toString().padStart(4, '0')}-${nm.toString().padStart(2, '0')}`;
+}
+
+function computeLoanSchedule(principal: bigint, rateBps: number, count: number, firstMonth: string) {
+  const rows: { no: number; dueDate: string; principal: bigint; interest: bigint; total: bigint }[] = [];
+  let remaining = principal;
+  if (rateBps === 0) {
+    const base = principal / BigInt(count);
+    const rem = principal % BigInt(count);
+    for (let i = 1; i <= count; i++) {
+      const p = base + (BigInt(i) <= rem ? 1n : 0n);
+      const month = addMonths(firstMonth, i - 1);
+      rows.push({ no: i, dueDate: `${month}-01`, principal: p, interest: 0n, total: p });
+      remaining -= p;
+    }
+    return rows;
+  }
+  // monthly rate = rateBps / 120000
+  // EMI = P * r * (1+r)^n / ((1+r)^n - 1), r = rateBps/120000
+  // exact rational:
+  const one = 120000n;
+  // (1+r) = (120000+rateBps)/120000
+  const a = one + BigInt(rateBps); // 120000 + bps
+  // a^n and one^n
+  let aPow = 1n;
+  let onePow = 1n;
+  for (let i = 0; i < count; i++) { aPow *= a; onePow *= one; }
+  // numerator = P * rateBps * a^n ; denominator = 120000 * (a^n - 120000^n)
+  const num = principal * BigInt(rateBps) * aPow;
+  const den = one * (aPow - onePow);
+  // rounded half up
+  let emi = (num + den / 2n) / den;
+  if (emi <= 0n) emi = principal / BigInt(count) + 1n;
+
+  for (let i = 1; i <= count; i++) {
+    const month = addMonths(firstMonth, i - 1);
+    const interest = (remaining * BigInt(rateBps)) / 120000n; // floor
+    let principalPart = emi - interest;
+    if (i === count) {
+      // settle remainder
+      principalPart = remaining;
+      const lastTotal = principalPart + interest;
+      rows.push({ no: i, dueDate: `${month}-01`, principal: principalPart, interest, total: lastTotal });
+      remaining = 0n;
+    } else {
+      if (principalPart > remaining) principalPart = remaining;
+      if (principalPart < 0n) principalPart = 0n;
+      rows.push({ no: i, dueDate: `${month}-01`, principal: principalPart, interest, total: principalPart + interest });
+      remaining -= principalPart;
+    }
+  }
+  return rows;
 }

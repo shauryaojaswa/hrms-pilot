@@ -45,6 +45,8 @@ interface EmployeeRow {
   statutory_flags: Record<string, unknown>;
   state_code: string;
   local_body: string | null;
+  location_id: string;
+  tenant_id: string;
 }
 
 interface SalaryVersionRow {
@@ -62,6 +64,12 @@ interface AttendanceRow {
   status: AttendanceDay['status'];
   worked_minutes: number;
   ot_minutes: number;
+}
+
+interface HolidayRow {
+  location_id: string | null;
+  holiday_date: string;
+  kind: 'PUBLIC' | 'OPTIONAL' | 'RESTRICTED';
 }
 
 interface TdsDeclarationRow {
@@ -85,6 +93,11 @@ interface OneTimeRow {
   kind: 'EARNING' | 'DEDUCTION';
   amount_paisa: string;
   wage_character: string | null;
+}
+
+interface LoanInstalmentRow {
+  employee_id: string;
+  total_paisa: string;
 }
 
 export function ageInYears(dateOfBirth: string, asOf: string): number {
@@ -152,6 +165,23 @@ export function summariseAttendance(rows: readonly AttendanceRow[]): AttendanceS
  * by the ChangeSet flow, which closes the old version with a valid_to date; for
  * periods that straddle a revision the caller should split the run.
  */
+/**
+ * The calendar days between two dates, inclusive.
+ *
+ * Date-only strings are walked in UTC: a local-time walk would drift a day
+ * across a DST change and put the holiday on the wrong date.
+ */
+export function calendarDays(start: string, end: string): string[] {
+  const days: string[] = [];
+  const cursor = new Date(`${start}T00:00:00Z`);
+  const last = new Date(`${end}T00:00:00Z`);
+  while (cursor.getTime() <= last.getTime()) {
+    days.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return days;
+}
+
 export async function assembleSnapshots(
   client: pg.PoolClient,
   employeeIds: readonly string[],
@@ -162,7 +192,8 @@ export async function assembleSnapshots(
 
   const employees = await client.query<EmployeeRow>(
     `SELECT e.id, e.employee_code, e.date_of_birth, e.gender, e.date_of_joining,
-            e.date_of_exit, e.statutory_flags, l.state_code, l.local_body
+            e.date_of_exit, e.statutory_flags, l.state_code, l.local_body,
+            l.id AS location_id, e.tenant_id
        FROM employees e
        JOIN work_locations l
          ON l.tenant_id = e.tenant_id AND l.id = e.location_id
@@ -191,6 +222,20 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
+  // The tenant's holiday calendar. A public holiday the sheet does not carry
+  // must not cost the employee a day's pay: the day is a HOLIDAY, not an
+  // absence. A holiday for a location applies to that location only; a
+  // holiday with no location applies to all of them. An OPTIONAL holiday is
+  // left alone - the establishment decides, and a missing day stays missing so
+  // the run says so.
+  const holidays = await client.query<HolidayRow>(
+    `SELECT location_id, holiday_date, kind
+       FROM holidays
+      WHERE tenant_id = $1
+        AND holiday_date BETWEEN $2 AND $3`,
+    [employees.rows[0]!.tenant_id, period.periodStart, period.periodEnd],
+  );
+
   const tdsDeclarations = await client.query<TdsDeclarationRow>(
     `SELECT DISTINCT ON (employee_id) employee_id, regime, hra_monthly_rent_paisa, hra_city,
             children_count, annual_claims, deductions, previous_employer_income_paisa,
@@ -212,12 +257,41 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
+  const loanInstalments = await client.query<LoanInstalmentRow>(
+    `SELECT l.employee_id, li.total_paisa
+       FROM employee_loan_instalments li
+       JOIN employee_loans l
+         ON l.tenant_id = li.tenant_id AND l.id = li.loan_id
+      WHERE l.employee_id = ANY($1::uuid[])
+        AND l.status = 'ACTIVE'
+        AND li.deducted = false
+        AND to_char(li.due_date, 'YYYY-MM') = to_char($2::date, 'YYYY-MM')`,
+    [ids, period.periodStart],
+  );
+
   const versionsByEmployee = new Map<string, SalaryVersionRow[]>();
   for (const row of salaryVersions.rows) {
     const list = versionsByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     versionsByEmployee.set(row.employee_id, list);
   }
+  // The paid holidays: the ones that apply to every location, and the ones
+  // that apply to a single location. An OPTIONAL holiday is left to the
+  // establishment - a missing day stays missing, so the run says so.
+  const holidaysEverywhere = new Set<string>();
+  const holidaysByLocation = new Map<string, Set<string>>();
+  for (const row of holidays.rows) {
+    if (row.kind === 'OPTIONAL') continue;
+    const date = String(row.holiday_date);
+    if (row.location_id === null) {
+      holidaysEverywhere.add(date);
+      continue;
+    }
+    const set = holidaysByLocation.get(row.location_id) ?? new Set<string>();
+    set.add(date);
+    holidaysByLocation.set(row.location_id, set);
+  }
+
   const daysByEmployee = new Map<string, AttendanceRow[]>();
   for (const row of attendance.rows) {
     const list = daysByEmployee.get(row.employee_id) ?? [];
@@ -235,6 +309,13 @@ export async function assembleSnapshots(
     const list = oneTimeByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     oneTimeByEmployee.set(row.employee_id, list);
+  }
+
+  const loanInstalmentsByEmployee = new Map<string, LoanInstalmentRow[]>();
+  for (const row of loanInstalments.rows) {
+    const list = loanInstalmentsByEmployee.get(row.employee_id) ?? [];
+    list.push(row);
+    loanInstalmentsByEmployee.set(row.employee_id, list);
   }
 
   const assembled: EmployeeSnapshot[] = [];
@@ -266,6 +347,30 @@ export async function assembleSnapshots(
         `Employee ${employee.employee_code} has no attendance rows in service for ${period.periodStart}..${period.periodEnd}. ` +
           'Record attendance for the period before running payroll.',
       );
+    }
+
+    // A paid holiday the sheet does not carry is a HOLIDAY, not an absence:
+    // the employee is paid for it. A day that is neither on the sheet nor a
+    // holiday stays missing - the run says so rather than guessing.
+    const paidHolidays = new Set<string>([
+      ...holidaysEverywhere,
+      ...(holidaysByLocation.get(employee.location_id) ?? []),
+    ]);
+    if (paidHolidays.size > 0) {
+      const carried = new Set(days.map((row) => String(row.day_date)));
+      for (const date of calendarDays(period.periodStart, period.periodEnd)) {
+        if (date < String(employee.date_of_joining)) continue;
+        if (employee.date_of_exit !== null && date > String(employee.date_of_exit)) continue;
+        if (carried.has(date)) continue;
+        if (!paidHolidays.has(date)) continue;
+        days.push({
+          employee_id: employee.id,
+          day_date: date,
+          status: 'HOLIDAY',
+          worked_minutes: 0,
+          ot_minutes: 0,
+        });
+      }
     }
     const dayRows: AttendanceDay[] = days.map((row) => ({
       date: String(row.day_date),
@@ -350,7 +455,11 @@ export async function assembleSnapshots(
         character: (row.wage_character as any) ?? 'SPECIAL_ALLOWANCE',
         tdsWage: false,
       })),
-      loans: [],
+      loans: (loanInstalmentsByEmployee.get(employee.id) ?? []).map((row) => ({
+        code: 'LOAN_EMI',
+        name: 'Loan EMI',
+        amountPaise: BigInt(row.total_paisa) as Paise,
+      })),
       pf: {
         applicable: flags.pf !== false,
         wageBasis: flags.pfWageBasis === 'ACTUAL' ? 'ACTUAL' : 'CEILING',
