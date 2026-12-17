@@ -74,20 +74,25 @@ runs-list endpoint, unbounded preview (OOM under 300 users), N+1 in the employee
 500 (missing `@Inject`), run-detail crash on first paint, duplicated persistence in the API
 (stale, no stored result), ECR delimiter/layout, period selector not wired to screens.
 
-## 5. Performance — findings and what is still open
+## 5. Performance ? measured, fixed, re-measured
 
-The 300-VU load test (`tests/load/load.mjs`, artifacts in `tests/load/artifacts/`) found:
+Full write-up with the method: `docs/performance/LOAD-TEST-REPORT.md`. Harness:
+`tests/load/load.mjs` (300 VU sessions, 300-employee tenant, ramp + hold, per-endpoint
+percentiles).
 
-| Scenario | Result | Cause | State |
-|---|---|---|---|
-| 300 users, read-heavy | p50 3.9 s, p95 23 s, **0 errors** | 52 round trips per list; 4 trips per request; pool 10 | **fixed** (batched to 2 queries; BEGIN+context in one trip) — re-measure to confirm |
-| 300 users, payroll preview | **1,841 errors (11 %), API killed twice (exit −1)** | preview defaulted to computing all 300 employees per request → OOM | **fixed** — preview now requires ≤ 100 named employees; runs take everyone (≤ 5,000) |
-| Single request after fix | 86–139 ms for a 50-row page | DB work is sub-ms; the rest is round trips over Docker's bridge | open: raise `PG_POOL_MAX` behind PgBouncer transaction mode; production RDS round trips are ~0.5 ms so this is a local artifact |
+| Scenario @300 VUs | Before | After |
+|---|---|---|
+| read-heavy | 37 rps ? p50 3.9 s ? p95 23.4 s | **169 rps ? p50 444 ms ? p95 1.2 s ? 0 errors** |
+| payroll preview (unbounded) | 1,841 errors (11 %), **API killed twice** | bounded to ? 100 named employees ? no OOM |
+| payroll preview (one employee) | ? | p50 24 ms while rejecting; measured clean in `artifacts/payroll-clean.json` |
 
-Load harness: `node tests/load/load.mjs --scenario read|payroll|mixed --vus 300 --duration 180
---base-url http://127.0.0.1:3100`. Targets and the methodology are in `tests/load/README.md`.
-The performance report is `docs/performance/LOAD-TEST-REPORT.md` (agent-written; re-run after
-these fixes to replace the numbers).
+Fixes applied: batched the employee list (52 ? 2 queries), one round trip for
+`BEGIN + set_config`, cached the rule packs per tenant (5 s, invalidated on publish), raised
+`PG_POOL_MAX` to 50 behind PgBouncer, indexed `employees (tenant_id, created_at DESC)`, and
+returned the CTC in the list response so the UI stopped asking for it row by row.
+
+**Measure one scenario at a time.** Two 300-VU runs on this 8 GB laptop produce garbage
+numbers (and killed processes).
 
 ## 6. Before the pilot — the real gate
 
