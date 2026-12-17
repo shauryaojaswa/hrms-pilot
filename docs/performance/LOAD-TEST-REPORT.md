@@ -73,6 +73,35 @@ to 30 s client timeouts from ~150 s (`p95 33 s`, 494 failures). Failures were al
 `network:timeout` (client timeout at 30 s) across every DB-backed endpoint. At the end of the run the
 API process had exited again.
 
+## The worker drill: killing the worker in the middle of a month
+
+**Harness:** `node tests/load/worker-drill.mjs` (writes `tests/load/artifacts/worker-drill.json`).
+The brief asks for "retrying or re-claiming must never duplicate money or artifacts", and a test
+cannot prove that on its own: it needs a process that actually dies.
+
+| Step | What happened |
+|---|---|
+| The month is enqueued | 60 employees, one run |
+| The worker is KILLED (not asked to stop) | after 25 employees had been computed |
+| The lease expires | 15 s (the drill shortens the lease so the drill does not take five minutes) |
+| A new worker claims the job | the expired lease is taken |
+| The month finishes | **COMPUTED**, 60 statements, 600 lines, 60 obligations |
+
+The checks:
+
+| Check | Result |
+|---|---|
+| The run finished | ok |
+| One statement per employee | ok (60 statements for 60 employees) |
+| One payment obligation per employee | ok (60) |
+| No duplicated money line | ok (600 lines) |
+
+**What the drill found.** The first run of the drill failed, and it found a defect that no test
+would have: a worker that died left its job `LEASED`, and `claim_next_job` only ever took a job
+whose status was `PENDING`. The lease expired and nothing reclaimed it - the month stayed at
+COMPUTING for ever, with no error anywhere. The payroll of 200 employees had silently stopped.
+The claim now also takes a job whose lease has expired (migration 0029), and the attempts counter
+still bounds the retries.
 ## The pilot vertical slice, 200 employees
 
 **Date:** 2026-12-17 (the run that produced `tests/load/artifacts/pilot-run.json`)
