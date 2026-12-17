@@ -14,6 +14,7 @@ import { DatabaseModule } from './db/database.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
+import { ImportersModule } from './importers/importers.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
@@ -27,6 +28,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     AuthModule,
     DatabaseModule,
     HealthModule,
+    ImportersModule,
     RulePacksModule,
     PayrollModule,
     PayslipsModule,

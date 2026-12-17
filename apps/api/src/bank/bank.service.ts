@@ -120,6 +120,23 @@ export class BankService {
         );
       }
 
+      // One live payment instruction per (run, bank). Two GENERATED files for
+      // the same run could both be uploaded and pay everyone twice. A FAILED or
+      // RECONCILED batch may be regenerated.
+      const existing = await client.query<{ id: string; status: string }>(
+        `SELECT id, status FROM disbursement_batches
+          WHERE tenant_id = $1 AND run_id = $2 AND bank_code = $3
+            AND status IN ('GENERATED', 'SENT', 'CONFIRMED')
+          LIMIT 1`,
+        [context.tenantId, request.runId, request.format],
+      );
+      const live = existing.rows[0];
+      if (live) {
+        throw new BadRequestException(
+          `a ${live.status} bank file already exists for this run and bank (${live.id})`,
+        );
+      }
+
       const entity = await client.query<{ name: string }>(
         `SELECT name FROM legal_entities WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runRow.entity_id],
