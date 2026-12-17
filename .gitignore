@@ -19,3 +19,8 @@ crash.log
 .next/
 # Next.js build output
 .next/
+
+# Playwright run artefacts
+apps/web/test-results/
+apps/web/playwright-report/
+apps/web/setup-run.txt

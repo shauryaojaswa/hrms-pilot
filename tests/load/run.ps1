@@ -53,5 +53,9 @@ try {
 }
 finally {
   if ($api -and -not $api.HasExited) { taskkill /PID $api.Id /T /F 2>&1 | Out-Null }
+  # npx.cmd can exit before its node child: make sure nothing is left listening.
+  $leftover = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique
+  foreach ($procId in $leftover) { taskkill /PID $procId /T /F 2>&1 | Out-Null }
   Pop-Location
 }

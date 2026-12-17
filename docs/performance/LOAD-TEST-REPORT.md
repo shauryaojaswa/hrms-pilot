@@ -1,0 +1,161 @@
+# Load test report — 300 concurrent users
+
+**Date:** 2026-12-17
+**Repo state:** commit `ba03641`, working tree dirty (other sessions were editing `apps/api` concurrently).
+**Verdict:** the API serves 300 concurrent sessions without 5xx errors in the read and payroll
+scenarios, but **does not meet the latency targets at 300 users**: read p95 23.4 s, payroll preview
+p95 2.53 s, mixed p95 4.15 s with 2.42 % client timeouts. The main limits are the request-scoped
+connection pool (10) and the single Node event loop; the `GET /v1/employees` N+1 amplifies both.
+
+## Configuration
+
+| | |
+|---|---|
+| API | NestJS, `npx tsx apps/api/src/main.ts`, dev auth (`x-tenant-id` / `x-user-id` / `x-roles`), one process |
+| Pool | `PG_POOL_MAX=10` (the default) for every run in this report |
+| Database | Postgres 17 in Docker Desktop, host port 55432, shared schema with row-level security |
+| Load tenant | `load_tenant` (`d118238c-f79e-488d-bc76-3946852d2ee3`): 300 employees, 600 salary versions, 300 bank accounts, 9,000 attendance days (22 PRESENT + 8 WEEKLY_OFF per employee, Nov 2026), 3 locations (MH, KA, TN-GCC), one dev user |
+| Harness | `tests/load/load.mjs` — virtual users, each doing a 1–3 request navigation then a jittered 2.5 s think time. 300 VUs, 30 s ramp, 180 s hold, 10 s warmup excluded |
+| Machine | 8 logical CPUs, 7.8 GB RAM, Docker Desktop; 0.2–0.8 GB free RAM during runs. The machine is shared with other sessions and the C: drive was effectively full during the early runs (11 GB were moved to E: mid-session) |
+
+The load model is *sessions*, not a fixed request rate: 300 users with think time still drive
+several hundred requests per second. The measured numbers are pessimistic versus production
+because API, load generator, Postgres and other sessions share one 8-core / 8 GB machine.
+
+Reproduce with:
+
+```powershell
+node tests/load/seed.mjs
+.\tests\load\run.ps1 -Scenario read    -Vus 300 -Duration 180 -Pool 10
+.\tests\load\run.ps1 -Scenario payroll -Vus 300 -Duration 180 -Pool 10
+.\tests\load\run.ps1 -Scenario mixed   -Vus 300 -Duration 180 -Pool 10
+```
+
+## Results at 300 VUs (PG_POOL_MAX=10)
+
+| Scenario | RPS | p50 | p95 | p99 | max | Error rate |
+|---|---:|---:|---:|---:|---:|---:|
+| read-heavy | 37.0 | 3,873 ms | 23,399 ms | 27,445 ms | 29,915 ms | 0 % |
+| payroll preview (1 employee) | 76.4 | 1,105 ms | 2,532 ms | 4,843 ms | 5,151 ms | 0 % |
+| mixed (85 % read / 15 % preview) | 102.2 | 616 ms | 4,151 ms | 30,330 ms | 33,485 ms | 2.42 % |
+
+Targets: reads p95 < 300 ms, preview p95 < 2 s, error rate < 0.1 %. All three scenarios miss the
+read target; payroll misses the 2 s target; mixed misses all three.
+
+### read-heavy
+
+| Endpoint | reqs | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `GET /v1/employees?page=1..3&pageSize=50` | 2,256 | 4,363 ms | 26,652 ms | 28,123 ms |
+| `GET /health/ready` | 380 | 3,693 ms | 22,467 ms | 26,751 ms |
+| `GET /v1/attendance/sheet` | 2,278 | 3,959 ms | 22,410 ms | 26,979 ms |
+| `GET /v1/employees/:id` | 2,153 | 4,437 ms | 21,743 ms | 26,962 ms |
+| `GET /health` (no DB) | 341 | 7 ms | 70 ms | 522 ms |
+
+Every VU had a request in flight at peak (`peak in-flight=300`), yet only 37 req/s completed.
+`/health` stays fast because it never touches the database; every DB-backed route queues together.
+
+### payroll preview
+
+| Endpoint | reqs | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `POST /v1/payroll/preview` | 15,273 | 1,105 ms | 2,532 ms | 4,843 ms |
+
+Serial latency for one preview is ~15 ms, so 300 VUs make it ~75–170× slower. A second 300-VU run
+was aborted earlier when the API process was terminated mid-run (`EXIT code=-1`, after the DB
+container had been restarted by something outside this session); the run above completed with 0 errors.
+
+### mixed
+
+The timeline shows the failure mode clearly: with all 300 VUs ramped the API held ~212 req/s at
+p95 ≈ 124 ms for the first 30 s, then degraded monotonically (p95 476 ms → 1.6–2.3 s), and collapsed
+to 30 s client timeouts from ~150 s (`p95 33 s`, 494 failures). Failures were almost all
+`network:timeout` (client timeout at 30 s) across every DB-backed endpoint. At the end of the run the
+API process had exited again.
+
+## Bottlenecks (with evidence)
+
+### 1. One pool connection is held for the whole request, and the pool is 10
+
+`DatabaseService.withTenant` (`apps/api/src/db/database.service.ts:57-81`) takes a client, runs
+`BEGIN`, `set_config('app.tenant_id', …, true)`, the handler, `COMMIT`, and only then releases it.
+A request therefore occupies a pool slot for its entire wall time, including JSON mapping and
+engine compute. `pg_stat_activity` sampled during the read run showed exactly **10 `hrms-api`
+connections, 8 of them `idle in transaction`** while 300 VUs were in flight. With a service time of
+~70 ms for a list request, 10 slots cap that endpoint near 140 req/s; the measured 37 req/s means
+the per-request service time under contention is ~270 ms. Queueing, not query cost, makes p50 3.9 s.
+
+### 2. `GET /v1/employees` is an N+1 (51 queries per page)
+
+`EmployeesService.list` (`apps/api/src/employees/employees.service.ts:41-49`) runs the count and the
+page query, then calls `mapEmployee` for every row, and `mapEmployee`
+(`employees.service.ts:248-278`) issues one `employee_bank_accounts` query **per employee**. One
+page of 50 = 1 count + 1 page + 50 bank queries = **51 round trips in a single transaction**. The
+`Promise.all` over those rows also runs queries concurrently on one `pg` client, which is invalid
+usage and produces the runtime warning `Calling client.query() when the client is already executing
+a query is deprecated`. Measured serially: list 73 ms vs employee detail 7 ms (10×). `EXPLAIN`
+shows the count (0.7 ms) and page (1.7 ms) queries are cheap and the per-employee bank lookup is
+0.2 ms — the cost is round trips and pool hold time, multiplied by 300 users.
+
+### 3. Payroll preview is CPU-bound on the single event loop
+
+`PayrollService.preview` (`apps/api/src/payroll/payroll.service.ts:86-91`) does a tenant
+transaction for rule packs, another for snapshot assembly, then runs `computePayrollRun`
+synchronously. During payroll load the API process used **4–6 CPU-seconds per 6 s wall** (i.e. ~100 %
+of one core) while the Postgres container spiked to **189 % CPU**. The engine is fast serially
+(~15 ms for one employee), but all previews for all 300 users share one thread, so p95 grows to
+2.5 s and p99 to 4.8 s. Each preview also acquires the pool **twice**, doubling the pressure from
+bottleneck 1.
+
+### 4. Readiness shares the tenant pool
+
+`GET /health/ready` calls `DatabaseService.ping()`, which takes a connection from the same 10-slot
+pool. Under read load it had p95 22.5 s while `/health` (no DB) stayed at 70 ms. A readiness probe
+can therefore time out and mark a healthy pod unready exactly when traffic is high.
+
+### 5. Every request pays BEGIN / set_config / COMMIT round trips
+
+`withTenant` issues three statements around the handler's work. Without PgBouncer, each of those is
+a real round trip on the request's only connection. This is small per request but is pure pool-hold
+time when the pool is the constraint.
+
+### Environment caveat
+
+The machine ran at 0.2–0.8 GB free RAM with other sessions active; two runs had the API process
+terminated mid-flight (exit code -1, no JS stack trace) and the Postgres container was restarted once
+by something outside this session. The C: drive was also effectively full (0.1 GB) until 11 GB were
+moved to E: mid-session. These events affect *stability*, not the latency conclusion: the runs that
+completed did so with 0 % server errors and multi-second queueing at 300 VUs.
+
+## Recommended fixes, in priority order
+
+1. **Put PgBouncer (transaction mode) in front of Postgres and raise `PG_POOL_MAX` (e.g. 10 → 50).**
+   Evidence: 10 pool slots were saturated with 300 in-flight requests and p50 was pure queueing.
+   The app already sets the tenant with `set_config(..., true)`, which is transaction-local, so it is
+   PgBouncer-transaction-mode safe. Keep the Postgres backend count bounded (default
+   `max_connections` is 100) rather than raising the pool alone.
+2. **Fix the N+1 in `EmployeesService.list`.** Load bank accounts for the whole page in one query
+   (`WHERE tenant_id=$1 AND employee_id = ANY($2::uuid[])`) or a `LEFT JOIN LATERAL`, group in JS,
+   and stop issuing concurrent queries on one client. Evidence: 51 queries per page, list 10× the
+   latency of detail serially, and the pg concurrency warning. This cuts pool-hold time for the most
+   common endpoint by roughly an order of magnitude.
+3. **Get payroll compute off the request thread.** Run `computePayrollRun` in a `worker_threads`
+   pool (or a separate worker process), and cache `rulePacks.effective()` per tenant with a short
+   TTL instead of one DB transaction per preview. Evidence: API at ~100 % of one core, preview
+   p95 2.5 s at 300 VUs vs 15 ms serial. Also cap concurrent previews per instance so a compute
+   burst cannot starve all other routes.
+4. **Give `/health/ready` a dedicated connection (or a short timeout and its own tiny pool).**
+   Evidence: readiness p95 22.5 s while liveness stayed at 70 ms.
+5. **Index and trim the employees list.** Add `employees (tenant_id, created_at DESC)` for the
+   `ORDER BY created_at DESC LIMIT/OFFSET` sort and avoid `count(*)` per page (window function or
+   cached total). `EXPLAIN` shows a Seq Scan + top-N sort per request; negligible at 300 rows, a full
+   sort per page at 100k+.
+6. **Scale horizontally.** Both dominant limits (one event loop, one pool) are per process. Several
+   API replicas behind a load balancer multiply capacity linearly; fix 1–3 first so each replica is
+   efficient.
+7. **Reduce statements per transaction.** Fold `set_config` into the first real query where the
+   driver allows it, and keep transactions to read paths that genuinely need one.
+
+## Highest sustained concurrency
+
+See the 100-VU comparison below: [pending]

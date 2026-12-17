@@ -170,7 +170,14 @@ function statsFor(list) {
   const errors = list.filter((s) => s.err !== null || s.status >= 500).length;
   const clientErrors = list.filter((s) => !s.err && s.status >= 400 && s.status < 500).length;
   const timeouts = list.filter((s) => s.err === 'timeout').length;
+  // What actually failed, so an artifact is diagnosable without the server log.
+  const outcomes = {};
+  for (const s of list) {
+    const key = s.err ? `network:${s.err}` : `http:${s.status}`;
+    outcomes[key] = (outcomes[key] ?? 0) + 1;
+  }
   return {
+    outcomes,
     count: list.length,
     mean: list.length ? sum / list.length : 0,
     p50: percentile(durations, 50),
@@ -264,6 +271,15 @@ function printReport(report) {
       `${pad(e.op, 32)} ${pad(fmt(e.count), 8, true)} ${pad(fmt(e.rps, 1), 7, true)} ${pad(fmt((e.errors / Math.max(1, e.count)) * 100, 2), 5, true)} ` +
       `${pad(fmt(e.p50), 8, true)} ${pad(fmt(e.p95), 8, true)} ${pad(fmt(e.p99), 8, true)} ${pad(fmt(e.max), 8, true)}`,
     );
+  }
+  for (const e of endpoints) {
+    if (e.errors > 0) {
+      const failures = Object.entries(e.outcomes ?? {})
+        .filter(([key]) => key.startsWith('network:') || !/^http:2/.test(key))
+        .map(([key, count]) => `${key} × ${count}`)
+        .join(', ');
+      console.log(`  ${e.op} failures: ${failures}`);
+    }
   }
   console.log(line);
   console.log(`OVERALL                          ${pad(fmt(totals.count), 8, true)} ${pad(fmt(totals.rps, 1), 7, true)} ${pad(fmt(totals.errorRate * 100, 2), 5, true)} ` +
