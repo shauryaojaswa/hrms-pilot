@@ -10,6 +10,12 @@ import {
   maskAccountNumber,
   validateSalaryVersionBody,
 } from './employees.validation.js';
+import {
+  decryptIdentifier,
+  decryptIdentifierSafe,
+  encryptIdentifier,
+  normalizePan,
+} from '../common/crypto.js';
 
 
 
@@ -128,10 +134,10 @@ export class EmployeesService {
           body.locationId,
           body.departmentId ?? null,
           body.designationId ?? null,
-          body.pan ?? null,
-          body.uan ?? null,
-          body.esicIpNumber ?? null,
-          body.aadhaarRef ?? null,
+          body.pan ? encryptIdentifier(normalizePan(String(body.pan))) : (body.pan ?? null),
+          body.uan ? encryptIdentifier(String(body.uan).trim()) : (body.uan ?? null),
+          body.esicIpNumber ? encryptIdentifier(String(body.esicIpNumber).trim()) : (body.esicIpNumber ?? null),
+          body.aadhaarRef ? encryptIdentifier(String(body.aadhaarRef).trim()) : (body.aadhaarRef ?? null),
           JSON.stringify(filterStatutoryFlags(body.statutoryFlags ?? {})),
           JSON.stringify(body.personal ?? {}),
         ],
@@ -187,10 +193,10 @@ export class EmployeesService {
       if (body.locationId !== undefined) set('location_id', body.locationId);
       if (body.departmentId !== undefined) set('department_id', body.departmentId);
       if (body.designationId !== undefined) set('designation_id', body.designationId);
-      if (body.pan !== undefined) set('pan', body.pan);
-      if (body.uan !== undefined) set('uan', body.uan);
-      if (body.esicIpNumber !== undefined) set('esic_ip_number', body.esicIpNumber);
-      if (body.aadhaarRef !== undefined) set('aadhaar_ref', body.aadhaarRef);
+      if (body.pan !== undefined) set('pan', body.pan ? encryptIdentifier(normalizePan(String(body.pan))) : body.pan);
+      if (body.uan !== undefined) set('uan', body.uan ? encryptIdentifier(String(body.uan).trim()) : body.uan);
+      if (body.esicIpNumber !== undefined) set('esic_ip_number', body.esicIpNumber ? encryptIdentifier(String(body.esicIpNumber).trim()) : body.esicIpNumber);
+      if (body.aadhaarRef !== undefined) set('aadhaar_ref', body.aadhaarRef ? encryptIdentifier(String(body.aadhaarRef).trim()) : body.aadhaarRef);
       if (body.statutoryFlags !== undefined) set('statutory_flags', JSON.stringify(filterStatutoryFlags(body.statutoryFlags)));
       if (body.personal !== undefined) set('personal', JSON.stringify(body.personal));
       if (fields.length > 0) {
