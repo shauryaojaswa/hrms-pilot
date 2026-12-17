@@ -14,6 +14,7 @@ import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService, UnauthorizedError } from '../auth/auth.service.js';
+import { SessionService } from '../session/session.service.js';
 import { loadConfig } from '../config.js';
 import { ROLE_HEADER, TENANT_HEADER, USER_HEADER, type TenantContext } from './tenant-context.js';
 
@@ -35,7 +36,10 @@ export class TenantGuard implements CanActivate {
   private readonly authMode = loadConfig().authMode;
 
   // Explicit @Inject: esbuild does not emit design:paramtypes metadata.
-  constructor(@Inject(AuthService) private readonly auth: AuthService) {}
+  constructor(
+    @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(SessionService) private readonly session: SessionService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
@@ -56,9 +60,14 @@ export class TenantGuard implements CanActivate {
     };
 
     if (this.authMode === 'jwt') {
-      // The verifier checks signature, issuer, audience and expiry. Every
-      // rejection is an authentication failure (401), never a 500.
+      // A signed session cookie first (the browser holds no token), then a
+      // bearer token for API clients that manage their own credentials.
+      // Every rejection is an authentication failure (401), never a 500.
       try {
+        const fromSession = this.session.resolveFromCookie(request.header('cookie'));
+        if (fromSession) {
+          return fromSession;
+        }
         return await this.auth.verify(request.header('authorization'));
       } catch (error) {
         if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
