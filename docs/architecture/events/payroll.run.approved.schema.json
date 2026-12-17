@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/payroll.run.approved.schema.json",
+  "title": "payroll.run.approved",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "payroll.run.approved" },
+        "aggregate_type": { "const": "payroll_run" },
+        "payload": {
+          "type": "object",
+          "required": ["run_id","approved_by","approved_at"],
+          "additionalProperties": false,
+          "properties": {
+            "run_id": { "type": "string", "format": "uuid" },
+            "approved_by": { "type": "string", "format": "uuid" },
+            "approved_at": { "type": "string", "format": "date-time" }
+          }
+        }
+      }
+    }
+  ]
+}

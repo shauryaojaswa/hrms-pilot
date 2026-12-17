@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/attendance.punch.ingested.schema.json",
+  "title": "attendance.punch.ingested",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "attendance.punch.ingested" },
+        "aggregate_type": { "const": "attendance_punch" },
+        "payload": {
+          "type": "object",
+          "required": ["punch_id","employee_id","device_id","device_punch_id","occurred_at","source"],
+          "additionalProperties": false,
+          "properties": {
+            "punch_id": { "type": "string", "format": "uuid" },
+            "employee_id": { "type": "string", "format": "uuid" },
+            "device_id": { "type": ["string","null"], "format": "uuid" },
+            "device_punch_id": { "type": "string" },
+            "occurred_at": { "type": "string", "format": "date-time" },
+            "source": { "type": "string", "enum": ["BIOMETRIC","WEB","MOBILE","CSV","MANUAL"] }
+          }
+        }
+      }
+    }
+  ]
+}

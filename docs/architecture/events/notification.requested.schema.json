@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/notification.requested.schema.json",
+  "title": "notification.requested",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "notification.requested" },
+        "aggregate_type": { "const": "notification" },
+        "payload": {
+          "type": "object",
+          "required": ["notification_id","channel","template","recipients"],
+          "additionalProperties": true,
+          "properties": {
+            "notification_id": { "type": "string", "format": "uuid" },
+            "channel": { "type": "string", "enum": ["EMAIL","WHATSAPP","SMS","IN_APP"] },
+            "template": { "type": "string" },
+            "recipients": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "variables": { "type": "object" }
+          }
+        }
+      }
+    }
+  ]
+}

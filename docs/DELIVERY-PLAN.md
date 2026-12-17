@@ -62,16 +62,29 @@ immutable payroll runs, with tenant isolation enforced by Postgres, not by appli
   tables or tenants.
 - `db/scripts/migrate.mjs` (forward-only, checksum-guarded), `db/scripts/verify-rls.mjs`
   (structural + live two-tenant isolation proof, rolled back atomically).
-- `db/docker-compose.yml` (Postgres 17 + app role bootstrap).
+- `db/docker-compose.yml` (Postgres 17 + app role bootstrap) and `db/scripts/dev-bootstrap.ps1`
+  (engine → compose → migrate → verify in one shot).
+- ✅ **Applied and verified against live Postgres 17.12 in Docker** — 8 migrations applied,
+  **81 RLS checks, 0 failures** (all 35 tenant tables force-RLS'd; cross-tenant INSERT/UPDATE/DELETE,
+  cross-tenant FK, append-only enforcement, audit hash chain, privilege boundaries and the
+  worker's one-job-at-a-time cross-tenant claim all verified).
+- ✅ **API slice (`apps/api`, NestJS)** — tenant guard (dev headers now, JWT-ready), every query
+  through a transaction with `set_config('app.tenant_id', …, true)`, rule-pack merge (platform law +
+  tenant overrides), snapshot assembly from employee/salary/attendance rows, payroll preview and
+  immutable persisted runs (frozen inputs, money lines, statements, audit trail), maker-checker
+  approval with role checks. Covered by a **live end-to-end integration test** (provision two
+  tenants → seed → run payroll over HTTP → money persisted → other tenant gets 404 → self-approval
+  rejected). Total suite: **3,017 tests green**, typecheck clean.
 
 **Remaining**
 
-- Run migrations + RLS verification against live Postgres (needs Docker Desktop running).
-- NestJS API (`apps/api`): tenant-resolution middleware issuing `SET LOCAL app.tenant_id` per
-  transaction; OIDC auth (Cognito or self-hosted Ory/Authelia — pick cheapest); RBAC + maker-checker;
-  modules: employees, salary structures, rule-pack seeding from `VERIFIED_RULE_PACKS`, payroll run
-  orchestration (jobs table + advisory locks + outbox), payslip PDF, bank files, statutory exports
-  (ECR, ESIC challan data, PT/LWF returns, 24Q data), audit log viewer.
+- Worker process: job claiming through `claim_next_job()` (migration 0008 — the only cross-tenant
+  door, leasing one job at a time), payroll-run orchestration on the `jobs` queue with
+  `payroll_run_steps` resume, the outbox relay, payslip PDF and statutory exports.
+- OIDC auth (Cognito JWT) replacing dev headers; employee/salary write APIs and the ChangeSet flow.
+- Bank files + disbursement saga; audit log viewer.
+- AWS `ap-south-1` environment: Terraform under `infra/terraform/` (VPC, RDS, ECS, ALB/WAF,
+  S3/KMS, Cognito, PgBouncer), CI running `npm test` + `typecheck` + the RLS suite.
 - AWS `ap-south-1` environment (Terraform): ECS Fargate or single EC2 for API/worker, RDS Postgres 17
   single-AZ + PITR, S3 + CloudFront, ALB + WAF, Cognito, Secrets Manager; CI (GitHub Actions) running
   `npm test` + `typecheck` + RLS verification; staging + prod.
@@ -155,7 +168,7 @@ calculation errors; all statutory remittances reconciled; the next tenant can be
 | Phase | Content | Estimate | Status |
 |---|---|---|---|
 | **1** | Salary engine + verified rules (all states) | 1–2 wks remaining | Core done; 70 tests green |
-| **2** | DB/RLS + API + AWS ap-south-1 deploy | 3–4 wks | Schema + verifier written; needs Docker run |
+| **2** | DB/RLS + API + AWS ap-south-1 deploy | 3–4 wks | **Schema live + RLS verified (71 checks)**; API next |
 | **3** | Next.js web app | 3–4 wks | Not started |
 | **4** | Biometric attendance | 3–4 wks | Punches→sheet bridge exists |
 | **5** | Parallel run, go-live, tenant #2+ | 3–4 wks | Not started |

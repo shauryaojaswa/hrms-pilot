@@ -24,14 +24,29 @@ import type { RegimePayload, RulePack, TaxSlab, TdsPayload } from './rulepacks.j
 
 const ZERO = paise(0);
 
+/**
+ * Slab tax on a total income.
+ *
+ * Slabs are stored as INCLUSIVE paise intervals: each slab starts one paise
+ * after the previous one ends (the validator enforces `from = previous max + 1`),
+ * so ₹4,00,000.01 is the first paise of the 5% slab. The portion of an income
+ * that falls in a slab therefore counts that first paise:
+ *
+ *   portion = min(income, to) − (from − 1)      for from > 0
+ *           = min(income, to)                   for the first slab (from = 0)
+ *
+ * Treating `from` as exclusive (the old `upper − from`) made every bracket one
+ * paise short.
+ */
 export function computeSlabTax(slabs: readonly TaxSlab[], income: Decimal): Decimal {
   let tax = new Decimal(0);
   for (const slab of slabs) {
     const from = toDecimal(slab.fromPaise);
     const to = slab.toPaise === null ? null : toDecimal(slab.toPaise);
-    if (income.lte(from)) continue;
+    if (income.lt(from)) continue;
     const upper = to === null ? income : Decimal.min(income, to);
-    const taxableInSlab = upper.minus(from);
+    const lowerBound = from.isZero() ? from : from.minus(1);
+    const taxableInSlab = upper.minus(lowerBound);
     if (taxableInSlab.gt(0)) tax = tax.plus(taxableInSlab.mul(slab.rate));
   }
   return tax;

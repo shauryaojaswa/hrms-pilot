@@ -1,0 +1,54 @@
+import { Body, Controller, Get, Inject, Param, Post, UseGuards } from '@nestjs/common';
+import { toJsonSafe } from '../common/serialize.js';
+import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
+import { Tenant } from '../tenancy/tenant.decorator.js';
+import type { TenantContext } from '../tenancy/tenant-context.js';
+import { PayrollService, type PayrollRequest } from './payroll.service.js';
+
+@Controller('v1/payroll')
+@UseGuards(TenantGuard)
+export class PayrollController {
+  // Explicit @Inject: esbuild (used by vitest and the production bundle) does not
+  // emit design:paramtypes metadata, so implicit constructor injection cannot work.
+  constructor(@Inject(PayrollService) private readonly payroll: PayrollService) {}
+
+  /** Compute without writing anything — used by the UI preview and the
+   *  golden-dataset reconciliation against the incumbent payroll. */
+  @Post('preview')
+  async preview(
+    @Tenant() context: TenantContext,
+    @Body() body: PayrollRequest,
+  ): Promise<unknown> {
+    return toJsonSafe(await this.payroll.preview(context, body));
+  }
+
+  /** Compute and persist an immutable run. */
+  @Post('runs')
+  async createRun(
+    @Tenant() context: TenantContext,
+    @Body() body: PayrollRequest,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.run');
+    return toJsonSafe(await this.payroll.createRun(context, body));
+  }
+
+  /** Maker-checker approval — a second, different user signs the run off. */
+  @Post('runs/:id/approve')
+  async approve(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.approve');
+    return toJsonSafe(await this.payroll.approve(context, runId));
+  }
+
+  /** The run, its money lines and its statements. */
+  @Get('runs/:id')
+  async getRun(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
+    return toJsonSafe(await this.payroll.getRun(context, runId));
+  }
+}

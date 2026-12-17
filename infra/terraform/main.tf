@@ -1,0 +1,141 @@
+data "aws_caller_identity" "current" {}
+
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+locals {
+  is_prod     = var.environment == "prod"
+  name_prefix = "${var.project}-${var.environment}"
+
+  # Two AZs only: the workload fits in one AZ, the second AZ exists for ALB and
+  # (in prod) RDS Multi-AZ, not for extra NAT gateways.
+  azs = slice(data.aws_availability_zones.available.names, 0, 2)
+
+  tags = {
+    Project     = var.project
+    Environment = var.environment
+    ManagedBy   = "terraform"
+  }
+
+  app_origin            = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
+  https_enabled         = var.certificate_arn != ""
+  cognito_domain_prefix = var.cognito_domain_prefix != "" ? var.cognito_domain_prefix : "hrms-${var.environment}-${data.aws_caller_identity.current.account_id}"
+
+  # PgBouncer is registered in Cloud Map, so the app never needs a task IP.
+  pgbouncer_host = "pgbouncer.${aws_service_discovery_private_dns_namespace.internal.name}"
+  pgbouncer_port = 6432
+
+  db_backup_retention = local.is_prod ? 30 : 7
+}
+
+# Alarms publish here; the email subscription is optional.
+resource "aws_sns_topic" "alerts" {
+  name = "${local.name_prefix}-alerts"
+}
+
+resource "aws_sns_topic_subscription" "alarm_email" {
+  count     = var.alarm_email != "" ? 1 : 0
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alarm_email
+}
+
+# A prod deploy without HTTPS is a misconfiguration worth surfacing at plan time.
+# check blocks warn instead of failing, so dev can still run HTTP-only.
+check "https_in_prod" {
+  assert {
+    condition     = !local.is_prod || local.https_enabled
+    error_message = "Prod should set certificate_arn: without it the ALB only has an HTTP listener."
+  }
+}
+
+resource "aws_cloudwatch_dashboard" "main" {
+  dashboard_name = "${local.name_prefix}-overview"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title   = "ALB requests, 5xx and p95 latency"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          metrics = [
+            ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", aws_lb.app.arn_suffix],
+            [".", "HTTPCode_Target_5XX_Count", ".", "."],
+            [".", "TargetResponseTime", ".", ".", { stat = "p95" }],
+            [".", "UnHealthyHostCount", "TargetGroup", aws_lb_target_group.api.arn_suffix, "LoadBalancer", aws_lb.app.arn_suffix],
+          ]
+          period = 300
+          stat   = "Sum"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
+        properties = {
+          title  = "ECS CPU and memory (api / worker / pgbouncer)"
+          region = var.aws_region
+          view   = "timeSeries"
+          metrics = [
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.api.name],
+            [".", "MemoryUtilization", ".", ".", ".", "."],
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name],
+            [".", "MemoryUtilization", ".", ".", ".", "."],
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.pgbouncer.name],
+          ]
+          period = 300
+          stat   = "Average"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "RDS PostgreSQL"
+          region = var.aws_region
+          view   = "timeSeries"
+          metrics = [
+            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", aws_db_instance.main.identifier],
+            [".", "DatabaseConnections", ".", "."],
+            [".", "FreeStorageSpace", ".", "."],
+            [".", "ReadLatency", ".", "."],
+            [".", "WriteLatency", ".", "."],
+          ]
+          period = 300
+          stat   = "Average"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 6
+        width  = 12
+        height = 6
+        properties = {
+          title  = "WAF blocked vs allowed requests"
+          region = var.aws_region
+          view   = "timeSeries"
+          metrics = [
+            ["AWS/WAFV2", "BlockedRequests", "WebACL", aws_wafv2_web_acl.app.name, "Region", var.aws_region, "Rule", "ALL"],
+            [".", "AllowedRequests", ".", ".", ".", ".", ".", "."],
+          ]
+          period = 300
+          stat   = "Sum"
+        }
+      },
+    ]
+  })
+}

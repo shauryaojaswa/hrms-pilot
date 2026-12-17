@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/common-envelope.schema.json",
+  "title": "Common event envelope",
+  "type": "object",
+  "required": ["event_id","event_type","schema_version","occurred_at","tenant_id","aggregate_type","aggregate_id","trace_id","causation_id","payload"],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": { "type": "string", "format": "uuid" },
+    "event_type": { "type": "string", "minLength": 1 },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "tenant_id": { "type": "string", "format": "uuid" },
+    "aggregate_type": { "type": "string", "minLength": 1 },
+    "aggregate_id": { "type": "string", "minLength": 1 },
+    "trace_id": { "type": "string", "minLength": 1 },
+    "causation_id": { "type": ["string","null"] },
+    "payload": { "type": "object" }
+  }
+}

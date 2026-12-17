@@ -1,0 +1,281 @@
+# ---------------------------------------------------------------------------
+# General
+# ---------------------------------------------------------------------------
+
+variable "aws_region" {
+  description = "AWS region. Fixed to ap-south-1 (Mumbai) for DPDP data residency."
+  type        = string
+  default     = "ap-south-1"
+
+  validation {
+    condition     = var.aws_region == "ap-south-1"
+    error_message = "aws_region must be ap-south-1: payroll data must stay in India (DPDP)."
+  }
+}
+
+variable "project" {
+  description = "Short project name used as a prefix for every resource name."
+  type        = string
+  default     = "hrms"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.project))
+    error_message = "project must be lowercase alphanumeric with dashes, starting with a letter (2-21 chars)."
+  }
+}
+
+variable "environment" {
+  description = "Deployment environment: dev, staging or prod. Drives sizing, retention and protection flags."
+  type        = string
+
+  validation {
+    condition     = contains(["dev", "staging", "prod"], var.environment)
+    error_message = "environment must be one of: dev, staging, prod."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Networking
+# ---------------------------------------------------------------------------
+
+variable "vpc_cidr" {
+  description = "CIDR for the VPC. Subnets are carved out of it with cidrsubnet (/20 slices by default)."
+  type        = string
+  default     = "10.0.0.0/16"
+
+  validation {
+    condition     = can(cidrsubnet(var.vpc_cidr, 4, 5))
+    error_message = "vpc_cidr must be a valid IPv4 CIDR large enough for the public, private and database /20 subnets."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Domain, ALB and TLS
+# ---------------------------------------------------------------------------
+
+variable "domain_name" {
+  description = "Public DNS name the SPA is served from, e.g. hrms.example.com (no scheme, no trailing slash)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$", var.domain_name))
+    error_message = "domain_name must be a bare DNS name such as hrms.example.com (no https:// prefix)."
+  }
+}
+
+variable "certificate_arn" {
+  description = "ACM certificate ARN for the ALB HTTPS listener. Must be in ap-south-1. Leave empty for HTTP-only local/dev testing."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.certificate_arn == "" || can(regex("^arn:aws:acm:ap-south-1:[0-9]{12}:certificate/[A-Za-z0-9-]+$", var.certificate_arn))
+    error_message = "certificate_arn must be empty or an ACM certificate ARN in ap-south-1."
+  }
+}
+
+variable "app_origin" {
+  description = "Browser origin allowed to call S3 CORS and the Cognito app client, e.g. https://hrms.example.com. Defaults to https://<domain_name>."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.app_origin == "" || can(regex("^https?://[^\\s]+$", var.app_origin))
+    error_message = "app_origin must be empty or an origin such as https://hrms.example.com."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Container images and compute sizing
+# ---------------------------------------------------------------------------
+
+variable "image_tag" {
+  description = "Immutable tag of the API/worker image in ECR. Push the image before applying (see infra/README.md bootstrap order)."
+  type        = string
+  default     = "v1"
+
+  validation {
+    condition     = length(var.image_tag) > 0 && var.image_tag != "latest"
+    error_message = "image_tag must be a concrete immutable tag; the ECR repository rejects mutable 'latest'."
+  }
+}
+
+variable "worker_command" {
+  description = "Command that turns the shared API image into the worker process."
+  type        = list(string)
+  default     = ["node", "dist/worker.js"]
+}
+
+variable "pgbouncer_image" {
+  description = "PgBouncer container image (Docker Hub or ECR public). Pin a concrete tag in real environments."
+  type        = string
+  default     = "edoburu/pgbouncer:latest"
+}
+
+variable "task_cpu" {
+  description = "Fargate CPU units for the api and worker tasks (512 = 0.5 vCPU)."
+  type        = number
+  default     = 512
+
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096], var.task_cpu)
+    error_message = "task_cpu must be a valid Fargate CPU value: 256, 512, 1024, 2048 or 4096."
+  }
+}
+
+variable "task_memory" {
+  description = "Fargate memory (MiB) for the api and worker tasks."
+  type        = number
+  default     = 1024
+}
+
+variable "pgbouncer_cpu" {
+  description = "Fargate CPU units for the PgBouncer task."
+  type        = number
+  default     = 256
+
+  validation {
+    condition     = contains([256, 512, 1024], var.pgbouncer_cpu)
+    error_message = "pgbouncer_cpu must be 256, 512 or 1024."
+  }
+}
+
+variable "pgbouncer_memory" {
+  description = "Fargate memory (MiB) for the PgBouncer task."
+  type        = number
+  default     = 512
+}
+
+variable "api_desired_count" {
+  description = "Baseline API task count. Autoscaling never drops below 1 (no scale-to-zero)."
+  type        = number
+  default     = 1
+}
+
+variable "api_max_capacity" {
+  description = "Maximum API tasks under CPU target tracking."
+  type        = number
+  default     = 4
+}
+
+variable "worker_desired_count" {
+  description = "Baseline worker task count."
+  type        = number
+  default     = 1
+}
+
+variable "worker_max_capacity" {
+  description = "Maximum worker tasks under CPU target tracking."
+  type        = number
+  default     = 2
+}
+
+variable "pgbouncer_default_pool_size" {
+  description = "PgBouncer server-side connections per database/user pair."
+  type        = number
+  default     = 20
+}
+
+variable "pgbouncer_max_client_conn" {
+  description = "Maximum client connections PgBouncer accepts from the api/worker tasks."
+  type        = number
+  default     = 200
+}
+
+# ---------------------------------------------------------------------------
+# RDS
+# ---------------------------------------------------------------------------
+
+variable "rds_instance_class" {
+  description = "RDS instance class: db.t4g.micro for dev/staging, db.t4g.medium for prod."
+  type        = string
+  default     = "db.t4g.micro"
+
+  validation {
+    condition     = can(regex("^db\\.[a-z0-9]+\\.[a-z0-9]+$", var.rds_instance_class))
+    error_message = "rds_instance_class must look like db.t4g.micro."
+  }
+}
+
+variable "rds_allocated_storage" {
+  description = "Initial RDS gp3 storage in GiB."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.rds_allocated_storage >= 20
+    error_message = "RDS requires at least 20 GiB of allocated storage."
+  }
+}
+
+variable "rds_max_allocated_storage" {
+  description = "Storage autoscaling ceiling in GiB (0 disables autoscaling)."
+  type        = number
+  default     = 100
+}
+
+variable "db_name" {
+  description = "Initial PostgreSQL database name."
+  type        = string
+  default     = "hrms"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9_]{0,62}$", var.db_name))
+    error_message = "db_name must be a lowercase PostgreSQL identifier."
+  }
+}
+
+variable "db_master_username" {
+  description = "RDS master user. Used for migrations and the one-time app-role bootstrap."
+  type        = string
+  default     = "hrms_admin"
+}
+
+variable "db_app_username" {
+  description = "Least-privilege application role PgBouncer connects as. Created once after the first apply."
+  type        = string
+  default     = "hrms_app"
+}
+
+# ---------------------------------------------------------------------------
+# Observability, Cognito and WAF
+# ---------------------------------------------------------------------------
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention in days (30 for dev/staging, 90 for prod)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be a value supported by CloudWatch Logs (e.g. 30, 90, 365)."
+  }
+}
+
+variable "alarm_email" {
+  description = "Email subscribed to the CloudWatch alarm SNS topic. Empty disables the subscription (alarms still fire into the topic)."
+  type        = string
+  default     = ""
+}
+
+variable "cognito_domain_prefix" {
+  description = "Cognito hosted UI domain prefix (globally unique). Defaults to hrms-<env>-<account id>."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.cognito_domain_prefix == "" || can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", var.cognito_domain_prefix))
+    error_message = "cognito_domain_prefix must be lowercase alphanumeric with dashes (3-63 chars)."
+  }
+}
+
+variable "waf_rate_limit" {
+  description = "WAF rate-based rule limit: requests per IP per 5-minute window before blocking."
+  type        = number
+  default     = 2000
+
+  validation {
+    condition     = var.waf_rate_limit >= 100 && var.waf_rate_limit <= 2000000000
+    error_message = "waf_rate_limit must be between 100 and 2,000,000,000."
+  }
+}

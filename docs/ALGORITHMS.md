@@ -296,3 +296,34 @@ income above the threshold; relief runs out around ₹12,70,588.
    the same output.
 7. **Exception model** — `BLOCKER` stops approval; `WARNING` requires acknowledgement (negative net,
    deduction cap, ESI limit crossed, apportioned segments, missing TDS input, unknown bonus days).
+8. **PT never under-charges on an unmatched variant** — if no pack variant matches the employee's
+   gender/age, the engine applies the pack's default (highest-rate) variant and raises
+   `PT_VARIANT_FALLBACK`. Falling back to "no PT" would let a Maharashtra employee recorded as
+   `OTHER`, or a Karnataka employee of unknown age, escape the tax entirely.
+9. **Projected PT bases are flagged** — half-yearly and annual PT states (Kerala, Bihar, Tamil Nadu
+   GCC, Madhya Pradesh) are assessed on income projected from one month (×6 / ×12). When the employee
+   was not in service for the whole basis period, or the month carries loss of pay, the engine raises
+   `PT_BASIS_PROJECTED` so payroll verifies the slab against actual period income.
+10. **Establishment-level minimums are settled at run level** — Madhya Pradesh (₹2,500) and
+    Chhattisgarh (₹1,500) employer LWF minimums are per *establishment*, not per employee, so
+    `computePayrollRun` groups the run by state, compares the collected employer share with the
+    pack minimum and reports `lwfEstablishmentMinimums` plus `lwfEmployerMinTopUpPaise`. The
+    per-employee engine cannot see this.
+11. **The input hash pins the applied law** — `inputHash` covers the snapshot, period, policy and the
+    *resolved* rule-packs only (including PF/ESI segments). A pack that does not apply to this
+    employee leaves the hash untouched, and two tenants running identical data under identical packs
+    produce the same hash.
+12. **Empty runs are valid** — `computePayrollRun([], …)` returns a zeroed result instead of throwing.
+13. **Tax slabs are inclusive paise intervals** — each slab starts one paise after the previous ends
+    (the rule-pack validator enforces it), and `computeSlabTax` counts that first paise. Treating
+    the lower bound as exclusive made every bracket one paise short (found in independent review;
+    the effect was below the ₹10 rounding of s.288B, but the arithmetic is now exact and locked by
+    boundary tests on `slabTaxPaise`).
+14. **ESI base follows each segment's pack** — the wage base is pack data, so a mid-period change of
+    interpretation is applied per segment rather than inherited from the first one.
+15. **Calendar dates are never instants** — the API parses Postgres `DATE` columns as `YYYY-MM-DD`
+    strings. The driver's default `Date` objects rendered in local time and silently produced
+    "0 days in service".
+16. **Salary JSON is integer paise** — `employee_salary_versions.components.monthly` holds paise as
+    integer strings; anything else is rejected rather than guessed (a rupees/paise mix-up would be a
+    100× payslip error).

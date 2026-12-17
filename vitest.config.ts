@@ -12,9 +12,11 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['packages/**/test/**/*.test.ts'],
+    include: ['packages/**/test/**/*.test.ts', 'apps/**/test/**/*.test.ts'],
     environment: 'node',
     // Payroll is a zero-defect domain: no snapshot updates, no skipped tests.
     passWithNoTests: false,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

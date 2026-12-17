@@ -88,9 +88,10 @@ try {
       )
     ORDER BY c.relname
   `);
-  // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004). `tenants` uses `id` as its tenant key and is
-  // covered by the isolation checks below. Update this constant in the same PR as any new table.
-  check(structure.rows.length === 34, `found ${structure.rows.length} tenant-scoped tables (expected 34)`);
+  // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004) + 1 (0008: outbox_dead_letter).
+  // `tenants` uses `id` as its tenant key and is covered by the isolation checks
+  // below. Update this constant in the same PR as any new table.
+  check(structure.rows.length === 35, `found ${structure.rows.length} tenant-scoped tables (expected 35)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
@@ -167,6 +168,10 @@ try {
       `INSERT INTO rule_packs (tenant_id, code, version, effective_from, payload)
        VALUES ($1, 'PT', $2, '2026-04-01', '{}'::jsonb)`,
       [tenant, `private-${tag}`],
+    );
+    await db.query(
+      `INSERT INTO jobs (tenant_id, queue, payload) VALUES ($1, 'verify.queue', $2::jsonb)`,
+      [tenant, JSON.stringify({ tag })],
     );
     return { entity, location, employee, period, run };
   };
@@ -268,6 +273,32 @@ try {
     check(rows.length === 2, 'audit_log accepts app inserts');
     check(rows[0].prev_hash === null && rows[0].entry_hash !== null, 'first audit entry chains from null');
     check(rows[1].prev_hash === rows[0].entry_hash && rows[1].entry_hash !== rows[0].entry_hash, 'second audit entry chains to the first');
+  }
+
+  // 2i. The worker's cross-tenant job claim is the ONLY door through RLS.
+  //     It must lease exactly one job, reveal nothing else, and honour lease ownership.
+  {
+    // Tenant A's context is still set from the checks above: RLS must show ONLY
+    // tenant A's own job — one of the two that exist.
+    const direct = await db.query(`SELECT count(*)::int AS n FROM jobs`);
+    check(direct.rows[0].n === 1, `tenant A context: only its own job is visible (1 of 2)`);
+    const claimed = await db.query(`SELECT * FROM claim_next_job('verify.queue', 'worker-1', 300, 5)`);
+    check(claimed.rows.length === 1, 'claim_next_job leases exactly one job across tenants');
+    const job = claimed.rows[0];
+    check(job.job_tenant_id === tenantA || job.job_tenant_id === tenantB, 'claimed job belongs to a real tenant');
+    const stillHidden = await db.query(`SELECT count(*)::int AS n FROM jobs`);
+    check(stillHidden.rows[0].n === 1, `after claiming, the other tenant's job is still invisible`);
+    const wrongOwner = await db.query(`SELECT renew_job_lease($1, 'intruder', 300) AS ok`, [job.job_id]);
+    check(wrongOwner.rows[0].ok === false, 'a different worker cannot renew the lease');
+    const wrongFinish = await db.query(`SELECT finish_job($1, 'intruder', 'DONE') AS ok`, [job.job_id]);
+    check(wrongFinish.rows[0].ok === false, 'a different worker cannot finish the job');
+    const ownerRenew = await db.query(`SELECT renew_job_lease($1, 'worker-1', 300) AS ok`, [job.job_id]);
+    check(ownerRenew.rows[0].ok === true, 'the lease owner can renew the lease');
+    const ownerFinish = await db.query(`SELECT finish_job($1, 'worker-1', 'DONE') AS ok`, [job.job_id]);
+    check(ownerFinish.rows[0].ok === true, 'the lease owner can finish the job');
+    const second = await db.query(`SELECT * FROM claim_next_job('verify.queue', 'worker-1', 300, 5)`);
+    check(second.rows.length === 1, 'the remaining job can be claimed next');
+    await db.query(`SELECT finish_job($1, 'worker-1', 'FAILED', 'verify')`, [second.rows[0].job_id]);
   }
 
   // 2h. Privilege boundaries.

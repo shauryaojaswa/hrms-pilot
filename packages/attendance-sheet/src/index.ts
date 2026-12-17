@@ -81,6 +81,17 @@ export interface BuildSheetArgs {
 
 const MS_PER_MINUTE = 60_000;
 
+/**
+ * Punch timestamps are WALL-CLOCK local times at the work location, supplied as
+ * naive `YYYY-MM-DDTHH:mm[:ss]` strings. Date.UTC is used here purely as an
+ * arithmetic device so that ordering and minute arithmetic are exact; it is NOT
+ * a claim that the punch happened at that UTC instant. Consequences:
+ *   • day/shift assignment is correct because every punch of a location shares
+ *     one wall clock;
+ *   • callers must NOT mix time zones in one sheet, and must NOT convert these
+ *     values back to real instants without the location's offset.
+ * Devices report local time; the gateway stores the string as received.
+ */
 function parseLocal(timestamp: string): number {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(timestamp.trim());
   if (!match) throw new Error(`Invalid punch timestamp "${timestamp}" (expected YYYY-MM-DDTHH:mm[:ss])`);

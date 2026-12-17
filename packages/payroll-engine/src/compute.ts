@@ -473,12 +473,22 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   versions.ESI = esiSegments.map((s) => s.pack.version).join('+');
   // The ESI base is a DATA choice: the Code says s.2(88) wages, the (stale)
   // ESIC portal still says gross including HRA/OT/conveyance.
-  const esiBase =
-    esiSegments[0]!.pack.payload.base === 'GROSS_EARNINGS' ? grossPaise : wages.statutoryWagesPaise;
-  const esiAllocated = allocate(
-    esiBase,
-    esiSegments.map((s) => ({ from: s.from, to: s.to })),
-  );
+  // The base is PACK DATA, so it may differ per segment (a mid-period change of
+  // interpretation). Each segment draws on its own base rather than inheriting
+  // the first segment's choice.
+  const esiRanges = esiSegments.map((s) => ({ from: s.from, to: s.to }));
+  const esiUsesGross = esiSegments.some((s) => s.pack.payload.base === 'GROSS_EARNINGS');
+  const esiUsesStatutory = esiSegments.some((s) => s.pack.payload.base !== 'GROSS_EARNINGS');
+  const esiGrossAllocated = esiUsesGross ? allocate(grossPaise, esiRanges) : [];
+  const esiStatutoryAllocated = esiUsesStatutory ? allocate(wages.statutoryWagesPaise, esiRanges) : [];
+  const esiAllocated = esiSegments.map((segment, index) => ({
+    from: segment.from,
+    to: segment.to,
+    amountPaise:
+      segment.pack.payload.base === 'GROSS_EARNINGS'
+        ? esiGrossAllocated[index]!.amountPaise
+        : esiStatutoryAllocated[index]!.amountPaise,
+  }));
   const esi = computeEsi({
     applicable: snapshot.esi.applicable,
     segments: esiAllocated.map((allocation, index) => ({
@@ -861,6 +871,8 @@ export function computePayrollRun(
 
   // Establishment-level minimum: ₹500 with contributing members, ₹75 without.
   const hasContributingMember = results.some((r) => r.lines.some((l) => l.code === 'PF_EMPLOYEE'));
+  // The establishment minimum is a MONTHLY figure, so it follows the PF pack in
+  // force at the period end ? the pack that governs the month's remittance.
   const pfPack = resolveRulePack<PfPayload>(rulePacks, 'PF', inputs[0]?.period.periodEnd ?? '');
   const minimum = hasContributingMember
     ? pfPack.payload.adminMinWithMembersPaise

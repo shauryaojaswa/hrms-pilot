@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/payroll.run.locked.schema.json",
+  "title": "payroll.run.locked",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "payroll.run.locked" },
+        "aggregate_type": { "const": "payroll_run" },
+        "payload": {
+          "type": "object",
+          "required": ["run_id","locked_at","run_hash"],
+          "additionalProperties": false,
+          "properties": {
+            "run_id": { "type": "string", "format": "uuid" },
+            "locked_at": { "type": "string", "format": "date-time" },
+            "run_hash": { "type": "string" }
+          }
+        }
+      }
+    }
+  ]
+}

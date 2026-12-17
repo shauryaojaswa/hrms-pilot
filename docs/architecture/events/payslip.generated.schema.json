@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/payslip.generated.schema.json",
+  "title": "payslip.generated",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "payslip.generated" },
+        "aggregate_type": { "const": "payroll_statement" },
+        "payload": {
+          "type": "object",
+          "required": ["run_id","employee_id","pdf_s3_key","output_hash","net_paisa"],
+          "additionalProperties": false,
+          "properties": {
+            "run_id": { "type": "string", "format": "uuid" },
+            "employee_id": { "type": "string", "format": "uuid" },
+            "pdf_s3_key": { "type": "string" },
+            "output_hash": { "type": "string" },
+            "net_paisa": { "type": "string", "pattern": "^-?[0-9]+$" }
+          }
+        }
+      }
+    }
+  ]
+}

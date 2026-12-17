@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { rupeesToPaise as R } from '@hrms/money';
 import {
   VERIFIED_RULE_PACKS,
+  computeAnnualTax,
   computeEmployeePayroll,
   computePayrollRun,
+  resolveRulePack,
   type ComponentDef,
   type EmployeeSnapshot,
   type PayrollPolicy,
   type SalaryStructure,
+  type TdsPayload,
 } from '@hrms/payroll-engine';
 
 // ───────────────────────── fixtures ─────────────────────────
@@ -259,6 +262,38 @@ describe('run level — empty run', () => {
     expect(result.blockers).toEqual([]);
     expect(result.warnings).toEqual([]);
     expect(result.runHash).toBeTruthy();
+  });
+});
+
+// ───────────────────────── TDS slab boundaries ─────────────────────────
+
+describe('TDS slab boundaries are exact rupee thresholds', () => {
+  // slabTaxPaise is the raw slab tax before rebate, surcharge, cess and the
+  // Rs.10 rounding, so it is the only place a one-paise encoding error shows.
+  const pack = () => resolveRulePack<TdsPayload>(VERIFIED_RULE_PACKS, 'TDS', '2026-11-15');
+  const slabTax = (regime: 'NEW' | 'OLD', income: string) =>
+    computeAnnualTax({ regime, taxableIncomePaise: R(income), pack: pack() }).slabTaxPaise;
+
+  it('charges nothing at a threshold and the marginal rate on every rupee above it', () => {
+    expect(slabTax('NEW', '400000')).toBe(0n);
+    // 5% of Rs.100 = Rs.5 (a ".01" lower bound would tax only Rs.99.99).
+    expect(slabTax('NEW', '400100')).toBe(R('5'));
+    expect(slabTax('OLD', '250000')).toBe(0n);
+    expect(slabTax('OLD', '250100')).toBe(R('5'));
+  });
+
+  it('keeps every earlier bracket whole at higher boundaries', () => {
+    // Rs.8,00,100: 5% of Rs.4,00,000 + 10% of Rs.100 = Rs.20,000 + Rs.10.
+    expect(slabTax('NEW', '800100')).toBe(R('20010'));
+    // Rs.5,00,100: 5% of Rs.2,50,000 + 20% of Rs.100 = Rs.12,500 + Rs.20.
+    expect(slabTax('OLD', '500100')).toBe(R('12520'));
+    // Rs.16,00,100: 5% of 4L + 10% of 4L + 15% of 4L + 20% of Rs.100.
+    expect(slabTax('NEW', '1600100')).toBe(R('120020'));
+  });
+
+  it('is linear inside a slab', () => {
+    const base = slabTax('NEW', '900000');
+    expect(slabTax('NEW', '901000') - base).toBe(R('100')); // 10% of Rs.1,000
   });
 });
 

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/rule_pack.published.schema.json",
+  "title": "rule_pack.published",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "rule_pack.published" },
+        "aggregate_type": { "const": "rule_pack" },
+        "payload": {
+          "type": "object",
+          "required": ["rule_pack_id","code","version","effective_from","published_by","approved_by"],
+          "additionalProperties": false,
+          "properties": {
+            "rule_pack_id": { "type": "string", "format": "uuid" },
+            "code": { "type": "string" },
+            "version": { "type": "string" },
+            "effective_from": { "type": "string", "format": "date" },
+            "effective_to": { "type": ["string","null"], "format": "date" },
+            "state": { "type": ["string","null"] },
+            "local_body": { "type": ["string","null"] },
+            "published_by": { "type": "string", "format": "uuid" },
+            "approved_by": { "type": "string", "format": "uuid" }
+          }
+        }
+      }
+    }
+  ]
+}

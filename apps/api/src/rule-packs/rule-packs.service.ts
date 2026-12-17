@@ -1,0 +1,147 @@
+/**
+ * Rule-packs: platform law (compiled into the engine) + tenant overrides (in the
+ * database).
+ *
+ * A tenant pack REPLACES the platform pack with the same key
+ * (code + state + local body) rather than competing with it — otherwise the
+ * engine's "latest effective date wins" rule would make the outcome depend on
+ * version strings, which is not a governance model.
+ */
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  VERIFIED_RULE_PACKS,
+  type RulePack,
+  type RulePackCode,
+} from '@hrms/payroll-engine';
+import { DatabaseService } from '../db/database.service.js';
+
+interface RulePackRow {
+  code: string;
+  state: string | null;
+  local_body: string | null;
+  version: string;
+  effective_from: string;
+  effective_to: string | null;
+  payload: unknown;
+  notes: string[] | null;
+}
+
+export function rowToPack(row: RulePackRow): RulePack {
+  return {
+    code: row.code as RulePackCode,
+    version: row.version,
+    effectiveFrom: row.effective_from,
+    effectiveTo: row.effective_to,
+    state: row.state,
+    localBody: row.local_body,
+    notes: row.notes ?? [],
+    payload: row.payload,
+  } as RulePack;
+}
+
+export function packKey(pack: {
+  code: string;
+  state: string | null;
+  localBody: string | null;
+}): string {
+  return `${pack.code}|${pack.state ?? ''}|${pack.localBody ?? ''}`;
+}
+
+/** Tenant packs replace the platform pack with the same key. */
+export function mergeRulePacks(
+  platform: readonly RulePack[],
+  tenant: readonly RulePack[],
+): RulePack[] {
+  if (tenant.length === 0) return [...platform];
+  const overridden = new Set(tenant.map(packKey));
+  return [...platform.filter((pack) => !overridden.has(packKey(pack))), ...tenant];
+}
+
+@Injectable()
+export class RulePacksService {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  /** Every pack that could apply to this tenant, platform + tenant overrides. */
+  async effective(
+    tenantId: string,
+    filter: { code?: string; state?: string | null } = {},
+  ): Promise<RulePack[]> {
+    const tenantPacks = await this.db.withTenant(tenantId, async (client) => {
+      const conditions: string[] = ["status = 'PUBLISHED'"];
+      const params: unknown[] = [];
+      if (filter.code !== undefined) {
+        params.push(filter.code);
+        conditions.push(`code = $${params.length}`);
+      }
+      if (filter.state !== undefined) {
+        if (filter.state === null) {
+          conditions.push('state IS NULL');
+        } else {
+          params.push(filter.state);
+          conditions.push(`state = $${params.length}`);
+        }
+      }
+      const { rows } = await client.query<RulePackRow>(
+        `SELECT code, state, local_body, version, effective_from, effective_to, payload, notes
+           FROM rule_packs
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY code, effective_from`,
+        params,
+      );
+      return rows.map(rowToPack);
+    });
+
+    const merged = mergeRulePacks(VERIFIED_RULE_PACKS, tenantPacks);
+    if (filter.code !== undefined) {
+      return merged.filter((pack) => pack.code === filter.code);
+    }
+    if (filter.state !== undefined) {
+      return merged.filter((pack) => pack.state === filter.state);
+    }
+    return merged;
+  }
+
+  /**
+   * Publish a tenant rule-pack. Maker-checker: the approver must be a different
+   * user from the publisher, and only PUBLISHED packs are ever applied.
+   */
+  async publish(
+    tenantId: string,
+    publishedBy: string,
+    approvedBy: string,
+    pack: {
+      code: string;
+      state?: string | null;
+      localBody?: string | null;
+      version: string;
+      effectiveFrom: string;
+      effectiveTo?: string | null;
+      payload: unknown;
+      notes?: string[];
+    },
+  ): Promise<void> {
+    if (publishedBy === approvedBy) {
+      throw new Error('Maker-checker: the approver must be a different user from the publisher.');
+    }
+    await this.db.withTenant(tenantId, async (client) => {
+      await client.query(
+        `INSERT INTO rule_packs
+           (tenant_id, code, state, local_body, version, effective_from, effective_to, payload, status, published_by, approved_by, notes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'PUBLISHED', $9, $10, $11)`,
+        [
+          tenantId,
+          pack.code,
+          pack.state ?? null,
+          pack.localBody ?? null,
+          pack.version,
+          pack.effectiveFrom,
+          pack.effectiveTo ?? null,
+          JSON.stringify(pack.payload ?? {}),
+          publishedBy,
+          approvedBy,
+          pack.notes ?? [],
+        ],
+      );
+    });
+  }
+}

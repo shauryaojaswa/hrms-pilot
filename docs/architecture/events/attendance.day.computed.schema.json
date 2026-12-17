@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/attendance.day.computed.schema.json",
+  "title": "attendance.day.computed",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "attendance.day.computed" },
+        "aggregate_type": { "const": "attendance_day" },
+        "payload": {
+          "type": "object",
+          "required": ["employee_id","day_date","status","worked_minutes","ot_minutes","lop_weight","computed_version"],
+          "additionalProperties": false,
+          "properties": {
+            "employee_id": { "type": "string", "format": "uuid" },
+            "day_date": { "type": "string", "format": "date" },
+            "status": { "type": "string" },
+            "worked_minutes": { "type": "integer", "minimum": 0 },
+            "ot_minutes": { "type": "integer", "minimum": 0 },
+            "lop_weight": { "type": "string", "pattern": "^(0|0\\.5|1)$" },
+            "computed_version": { "type": "string" }
+          }
+        }
+      }
+    }
+  ]
+}

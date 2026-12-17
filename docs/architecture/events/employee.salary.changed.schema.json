@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hrms.local/schemas/events/employee.salary.changed.schema.json",
+  "title": "employee.salary.changed",
+  "allOf": [
+    { "$ref": "common-envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "event_type": { "const": "employee.salary.changed" },
+        "aggregate_type": { "const": "employee_salary_version" },
+        "payload": {
+          "type": "object",
+          "required": ["employee_id","salary_version_id","valid_from","ctc_paisa","change_set_id"],
+          "additionalProperties": false,
+          "properties": {
+            "employee_id": { "type": "string", "format": "uuid" },
+            "salary_version_id": { "type": "string", "format": "uuid" },
+            "valid_from": { "type": "string", "format": "date" },
+            "ctc_paisa": { "type": "string", "pattern": "^-?[0-9]+$" },
+            "change_set_id": { "type": "string", "format": "uuid" }
+          }
+        }
+      }
+    }
+  ]
+}
