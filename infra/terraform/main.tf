@@ -19,6 +19,7 @@ locals {
   }
 
   app_origin            = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
+  api_public_base_url   = var.api_public_base_url != "" ? var.api_public_base_url : "${local.https_enabled ? "https" : "http"}://api.${var.domain_name}"
   https_enabled         = var.certificate_arn != ""
   cognito_domain_prefix = var.cognito_domain_prefix != "" ? var.cognito_domain_prefix : "hrms-${var.environment}-${data.aws_caller_identity.current.account_id}"
 

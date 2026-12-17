@@ -13,7 +13,7 @@ test('salary version saves with rupees->paise conversion', async ({ page }) => {
   await page.getByLabel('Date of birth').fill('1990-01-01');
   await page.getByLabel('Date of joining').fill('2026-04-01');
   await page.getByLabel('Work location').selectOption({ index: 1 });
-  await page.getByRole('button', { name: 'Create employee' }).click();
+  await page.getByRole('button', { name: 'Create employee' }).first().click();
   await expect(page).toHaveURL(/\/employees\/.+/);
 
   await page.getByRole('button', { name: 'Salary' }).click();
@@ -25,7 +25,7 @@ test('salary version saves with rupees->paise conversion', async ({ page }) => {
   await monthlyInputs.first().fill('10000');
   await monthlyInputs.nth(2).fill('10000');
 
-  await page.getByRole('button', { name: 'Save salary version' }).click();
+  await page.getByRole('button', { name: 'Save salary version' }).first().click();
   await expect(page.getByText(/Salary version added|version saved|added/i).first()).toBeVisible({
     timeout: 15_000,
   });

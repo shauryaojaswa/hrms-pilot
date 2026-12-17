@@ -49,6 +49,32 @@ resource "aws_lb_target_group" "api" {
   }
 }
 
+resource "aws_lb_target_group" "web" {
+  name        = "${local.name_prefix}-web-tg"
+  port        = var.web_container_port
+  protocol    = "HTTP"
+  target_type = "ip"
+  vpc_id      = aws_vpc.main.id
+
+  health_check {
+    enabled             = true
+    path                = "/login"
+    port                = "traffic-port"
+    protocol            = "HTTP"
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+
+  deregistration_delay = 30
+
+  tags = {
+    Name = "${local.name_prefix}-web-tg"
+  }
+}
+
 # HTTPS-enabled deploys: 80 -> 443 redirect.
 resource "aws_lb_listener" "http_redirect" {
   count = local.https_enabled ? 1 : 0
@@ -82,6 +108,24 @@ resource "aws_lb_listener" "http_forward" {
   }
 }
 
+resource "aws_lb_listener_rule" "web_http" {
+  count = local.https_enabled ? 0 : 1
+
+  listener_arn = aws_lb_listener.http_forward[0].arn
+  priority     = 50
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.web.arn
+  }
+
+  condition {
+    host_header {
+      values = [var.domain_name]
+    }
+  }
+}
+
 resource "aws_lb_listener" "https" {
   count = local.https_enabled ? 1 : 0
 
@@ -98,6 +142,24 @@ resource "aws_lb_listener" "https" {
       content_type = "application/json"
       message_body = jsonencode({ error = "not_found" })
       status_code  = "404"
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "web" {
+  count = local.https_enabled ? 1 : 0
+
+  listener_arn = aws_lb_listener.https[0].arn
+  priority     = 50
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.web.arn
+  }
+
+  condition {
+    host_header {
+      values = [var.domain_name]
     }
   }
 }

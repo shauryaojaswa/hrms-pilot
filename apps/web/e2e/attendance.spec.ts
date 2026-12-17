@@ -13,7 +13,7 @@ test('mark a day absent and persist', async ({ page }) => {
   await page.getByLabel('Date of birth').fill('1990-01-01');
   await page.getByLabel('Date of joining').fill('2026-04-01');
   await page.getByLabel('Work location').selectOption({ index: 1 });
-  await page.getByRole('button', { name: 'Create employee' }).click();
+  await page.getByRole('button', { name: 'Create employee' }).first().click();
   // A client-side route change never fires a load event: assert the URL with the
   // retrying expectation instead of waitForURL (which would hang until timeout).
   await expect(page).toHaveURL(/\/employees\/.+/);

@@ -40,6 +40,40 @@ resource "aws_ecr_lifecycle_policy" "api" {
   })
 }
 
+resource "aws_ecr_repository" "web" {
+  name                 = "${local.name_prefix}-web"
+  image_tag_mutability = "IMMUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "web" {
+  repository = aws_ecr_repository.web.name
+
+  policy = jsonencode({
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep only the last 10 images"
+        selection = {
+          tagStatus   = "any"
+          countType   = "imageCountMoreThan"
+          countNumber = 10
+        }
+        action = {
+          type = "expire"
+        }
+      }
+    ]
+  })
+}
+
 resource "aws_ecs_cluster" "main" {
   name = "${local.name_prefix}-cluster"
 
@@ -61,6 +95,11 @@ resource "aws_cloudwatch_log_group" "worker" {
 
 resource "aws_cloudwatch_log_group" "pgbouncer" {
   name              = "/ecs/${local.name_prefix}/pgbouncer"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_cloudwatch_log_group" "web" {
+  name              = "/ecs/${local.name_prefix}/web"
   retention_in_days = var.log_retention_days
 }
 

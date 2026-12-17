@@ -275,6 +275,32 @@ resource "aws_security_group" "worker" {
   }
 }
 
+resource "aws_security_group" "web" {
+  name        = "${local.name_prefix}-web-sg"
+  description = "Next.js web tasks: only the ALB may connect"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "HTTP from the ALB"
+    from_port       = var.web_container_port
+    to_port         = var.web_container_port
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb.id]
+  }
+
+  egress {
+    description = "API (public), Cognito JWKS, NAT egress"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${local.name_prefix}-web-sg"
+  }
+}
+
 resource "aws_security_group" "pgbouncer" {
   name        = "${local.name_prefix}-pgbouncer-sg"
   description = "PgBouncer: 6432 from api/worker only, 5432 to RDS"

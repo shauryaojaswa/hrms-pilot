@@ -2,6 +2,8 @@ import { Global, Module } from '@nestjs/common';
 import { loadConfig } from '../config.js';
 import { loadCognitoConfig, RemoteJwksResolver } from './cognito-verifier.js';
 import { AuthService } from './auth.service.js';
+import { AuthController } from './auth.controller.js';
+import { SessionModule } from '../session/session.module.js';
 
 export const COGNITO_CONFIG = Symbol('COGNITO_CONFIG');
 
@@ -12,6 +14,8 @@ export const COGNITO_CONFIG = Symbol('COGNITO_CONFIG');
  */
 @Global()
 @Module({
+  imports: [SessionModule],
+  controllers: [AuthController],
   providers: [
     {
       provide: COGNITO_CONFIG,

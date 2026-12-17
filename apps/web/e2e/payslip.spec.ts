@@ -13,7 +13,7 @@ test('payslip opens in new tab with employee code', async ({ page, context }) =>
   await page.getByLabel('Date of birth').fill('1990-01-01');
   await page.getByLabel('Date of joining').fill('2026-04-01');
   await page.getByLabel('Work location').selectOption({ index: 1 });
-  await page.getByRole('button', { name: 'Create employee' }).click();
+  await page.getByRole('button', { name: 'Create employee' }).first().click();
   await expect(page).toHaveURL(/\/employees\/.+/);
 
   await page.getByRole('button', { name: 'Salary' }).click();
@@ -22,11 +22,11 @@ test('payslip opens in new tab with employee code', async ({ page, context }) =>
   const monthlyInputs = page.getByLabel(/^Monthly amount/);
   await monthlyInputs.first().fill('10000');
   await monthlyInputs.nth(2).fill('10000');
-  await page.getByRole('button', { name: 'Save salary version' }).click();
+  await page.getByRole('button', { name: 'Save salary version' }).first().click();
   await expect(page.getByText(/added|saved/i).first()).toBeVisible({ timeout: 15_000 });
 
   await page.goto('/payroll');
-  await page.getByRole('button', { name: 'New run' }).click();
+  await page.getByRole('button', { name: 'New run' }).first().click();
   await page.getByLabel('Period start').fill('2026-04-01');
   await page.getByLabel('Period end').fill('2026-04-30');
   await page.getByLabel('Financial year').fill('2026-27');

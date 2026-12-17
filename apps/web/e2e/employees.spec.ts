@@ -13,7 +13,7 @@ test('add employee through UI and detail', async ({ page }) => {
   await page.getByLabel('Date of birth').fill('1990-01-01');
   await page.getByLabel('Date of joining').fill('2026-04-01');
   await page.getByLabel('Work location').selectOption({ index: 1 });
-  await page.getByRole('button', { name: 'Create employee' }).click();
+  await page.getByRole('button', { name: 'Create employee' }).first().click();
 
   await expect(page).toHaveURL(/\/employees\/.+/);
   // The code appears twice on the detail page (title and a mono field) —
@@ -21,7 +21,7 @@ test('add employee through UI and detail', async ({ page }) => {
   await expect(page.getByText(code, { exact: true }).first()).toBeVisible();
 
   // Bank account: the number is masked, never shown in full.
-  await page.getByRole('button', { name: 'Add account' }).click();
+  await page.getByRole('button', { name: 'Add account' }).first().click();
   await page.getByLabel('Account holder').fill('E2E Employee');
   await page.getByLabel('Account number').fill('123456789012');
   await page.getByLabel('IFSC').fill('HDFC0001234');

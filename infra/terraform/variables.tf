@@ -333,3 +333,69 @@ variable "api_pool_max" {
   default     = 50
 }
 
+# ---------------------------------------------------------------------------
+# Web app (Next.js)
+# ---------------------------------------------------------------------------
+
+variable "web_container_port" {
+  description = "Port the Next.js web app listens on inside the container; used by the ALB target group too."
+  type        = number
+  default     = 3001
+
+  validation {
+    condition     = var.web_container_port > 0 && var.web_container_port < 65536
+    error_message = "web_container_port must be a valid TCP port (1-65535)."
+  }
+}
+
+variable "web_image_tag" {
+  description = "Immutable tag of the web image in ECR. Push the image before applying."
+  type        = string
+  default     = "v1"
+
+  validation {
+    condition     = length(var.web_image_tag) > 0 && var.web_image_tag != "latest"
+    error_message = "web_image_tag must be a concrete immutable tag."
+  }
+}
+
+variable "web_task_cpu" {
+  description = "Fargate CPU units for the web tasks (512 = 0.5 vCPU)."
+  type        = number
+  default     = 512
+
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096], var.web_task_cpu)
+    error_message = "web_task_cpu must be a valid Fargate CPU value."
+  }
+}
+
+variable "web_task_memory" {
+  description = "Fargate memory (MiB) for the web tasks."
+  type        = number
+  default     = 1024
+}
+
+variable "web_desired_count" {
+  description = "Baseline web task count. Autoscaling never drops below 1."
+  type        = number
+  default     = 1
+}
+
+variable "web_max_capacity" {
+  description = "Maximum web tasks under CPU target tracking."
+  type        = number
+  default     = 2
+}
+
+variable "api_public_base_url" {
+  description = "Public base URL of the API the browser calls, e.g. https://api.hrms.example.com. Empty derives https://api.<domain_name> (or http in dev without a certificate)."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.api_public_base_url == "" || can(regex("^https?://[^\\s]+$", var.api_public_base_url))
+    error_message = "api_public_base_url must be empty or an origin such as https://api.hrms.example.com."
+  }
+}
+

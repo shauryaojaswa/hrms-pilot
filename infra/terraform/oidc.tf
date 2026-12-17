@@ -62,3 +62,35 @@ resource "aws_iam_role" "github_deploy" {
     ]
   })
 }
+resource "aws_iam_role_policy" "github_deploy_ecr" {
+  count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
+  name  = "${local.name_prefix}-github-deploy-ecr"
+  role  = aws_iam_role.github_deploy[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ecr:GetAuthorizationToken"
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchGetImage",
+          "ecr:PutImage",
+          "ecr:InitiateLayerUpload",
+          "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload"
+        ]
+        Resource = [
+          aws_ecr_repository.api.arn,
+          aws_ecr_repository.web.arn
+        ]
+      }
+    ]
+  })
+}

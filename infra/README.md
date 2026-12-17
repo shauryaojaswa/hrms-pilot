@@ -11,7 +11,7 @@ including S3 objects and RDS storage, stays in `ap-south-1` (Mumbai) for DPDP re
 | Network | VPC, 2 AZs, public/private/database subnets, 1 NAT gateway, S3 gateway endpoint, interface endpoints for ECR (api + dkr) and Secrets Manager |
 | Database | RDS PostgreSQL 17, KMS-encrypted, parameter group (`rds.force_ssl`, slow-query log, PgBouncer-safe timeouts), Single-AZ in dev, Multi-AZ + 30-day PITR + deletion protection in prod |
 | Pooling | PgBouncer as a Fargate task in the private subnets, `pool_mode = transaction`, internal port 6432 only, registered in Cloud Map |
-| Compute | ECS Fargate cluster (Container Insights), `api` and `worker` services from one ECR image, CPU target tracking (never scale to zero) |
+| Compute | ECS Fargate cluster (Container Insights), `api`, `worker` and `web` (Next.js) services; `api`/`worker` from one ECR image, `web` from its own ECR repo; CPU target tracking (never scale to zero) |
 | Edge | Internet-facing ALB, ACM cert from tfvars, HTTP→HTTPS redirect, `/health/ready` target checks, WAF (AWS common rule set + per-IP rate limit) |
 | Storage | Private S3 bucket, SSE-KMS customer key, versioning, public access blocked, lifecycle to IA/Glacier IR, CORS for the SPA origin only |
 | Identity | Cognito user pool (email login, TOTP optional in prod), hosted domain, public SPA client (no secret, PKCE). No identity pool |
@@ -165,6 +165,36 @@ fixed edge/network items (NAT, ALB, WAF, endpoints) dominate at this size. The a
 doc's ₹12–18k band assumed a leaner single-AZ shape; Multi-AZ `t4g.medium`, PITR and the
 endpoint set are the difference.
 
+## Cost estimate: pilot vs production
+
+Pilot (ADR-013 shape: db.t4g.micro single-AZ, no interface endpoints, worker on Spot, 14-day logs, 1 API + 1 worker + 1 web task, 1 PgBouncer):
+
+| Item | USD/month |
+|---|---|
+| RDS db.t4g.micro single-AZ + 20 GiB gp3 + 7-day backups | ~15 |
+| Fargate (api + worker + web + pgbouncer, ~2 vCPU/4 GiB total) | ~55 |
+| NAT gateway (fixed + small data) | ~33 |
+| ALB | ~20 |
+| WAF (ACL + 2 rules) | ~7 |
+| CloudWatch logs/metrics/alarms, S3, KMS, Secrets Manager, ECR (x2) | ~15 |
+| Cognito, ACM | 0 |
+| **Total pilot** | **~145 (~12,000)** |
+
+Production (Multi-AZ db.t4g.medium, interface endpoints, 30-day logs, no Spot savings lost? worker stays Spot):
+
+| Item | USD/month |
+|---|---|
+| RDS db.t4g.medium Multi-AZ + storage + 30-day backups | ~150 |
+| Fargate (api + worker + web + pgbouncer) | ~55 |
+| NAT gateway | ~33 |
+| Interface endpoints (3 x 2 AZs) | ~44 |
+| ALB | ~20 |
+| WAF | ~7 |
+| CloudWatch/S3/KMS/Secrets/ECR | ~15 |
+| **Total production** | **~324 (~27,000)** |
+
+Assumptions: ap-south-1 on-demand pricing, 1 USD = 83 INR, modest traffic, no data transfer beyond NAT. The web service adds ~USD 12-18/month (0.5 vCPU/1 GiB, one task) on top of the prior estimate.
+
 ## Variables that must be set before the first apply
 
 | Variable | Why |
@@ -172,7 +202,9 @@ endpoint set are the difference.
 | `environment` | no default; drives every prod flag |
 | `domain_name` | no default; used for Cognito callbacks and CORS |
 | `certificate_arn` | required in prod/staging for HTTPS; empty only for HTTP dev |
-| `image_tag` | must be an existing immutable ECR tag (push the image first) |
+| `image_tag` | must be an existing immutable ECR tag for api/worker (push the image first) |
+| `web_image_tag` | immutable ECR tag for the web image (push apps/web/Dockerfile first) |
+| `api_public_base_url` | public API base URL the browser calls (default derives https://api.<domain>) |
 | `rds_instance_class` | `db.t4g.medium` in prod |
 | `log_retention_days` | 90 in prod |
 | `alarm_email` | recommended, otherwise alarms only go to SNS |

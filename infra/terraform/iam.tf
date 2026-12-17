@@ -44,7 +44,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       "ecr:GetDownloadUrlForLayer",
       "ecr:BatchGetImage",
     ]
-    resources = [aws_ecr_repository.api.arn]
+    resources = [aws_ecr_repository.api.arn, aws_ecr_repository.web.arn]
   }
 
   statement {
@@ -58,6 +58,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       "${aws_cloudwatch_log_group.api.arn}:*",
       "${aws_cloudwatch_log_group.worker.arn}:*",
       "${aws_cloudwatch_log_group.pgbouncer.arn}:*",
+      "${aws_cloudwatch_log_group.web.arn}:*",
     ]
   }
 
@@ -202,4 +203,10 @@ resource "aws_iam_policy" "worker" {
 resource "aws_iam_role_policy_attachment" "worker" {
   role       = aws_iam_role.ecs_task_worker.name
   policy_arn = aws_iam_policy.worker.arn
+}
+
+resource "aws_iam_role" "ecs_task_web" {
+  name               = "${local.name_prefix}-web-task"
+  description        = "Runtime role for the Next.js web container (no AWS permissions required)"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume_role.json
 }

@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [api, worker]
+        app: [api, worker, web]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -108,7 +108,12 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Docker build (${{ matrix.app }})
-        run: docker build --build-arg APP=${{ matrix.app }} -t hrms-${{ matrix.app }}:ci .
+        run: |
+          if [ "${{ matrix.app }}" = "web" ]; then
+            docker build -f apps/web/Dockerfile -t hrms-web:ci .
+          else
+            docker build --build-arg APP=${{ matrix.app }} -t hrms-${{ matrix.app }}:ci .
+          fi
 
       - name: Smoke test image
         run: |
@@ -122,6 +127,14 @@ jobs:
               hrms-api:ci
             sleep 5
             curl -fsS http://localhost:3000/health
+          elif [ "${{ matrix.app }}" = "web" ]; then
+            docker run -d --name smoke -p 3001:3001 \
+              -e NODE_ENV=production \
+              -e PORT=3001 \
+              -e NEXT_PUBLIC_API_BASE_URL=http://localhost:3000 \
+              hrms-web:ci
+            sleep 15
+            curl -fsS http://localhost:3001/login
           fi
 
   terraform:
@@ -147,3 +160,44 @@ jobs:
       - name: Terraform validate
         working-directory: infra/terraform
         run: terraform validate
+
+  deploy:
+    name: Deploy (OIDC) - build & push all images
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [verify, web, containers, terraform]
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      matrix:
+        app: [api, worker, web]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build image
+        run: |
+          if [ "${{ matrix.app }}" = "web" ]; then
+            docker build -f apps/web/Dockerfile -t hrms-${{ matrix.app }}:${{ github.sha }} .
+          else
+            docker build --build-arg APP=${{ matrix.app }} -t hrms-${{ matrix.app }}:${{ github.sha }} .
+          fi
+
+      - name: Tag and push
+        env:
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          REPO="${ECR_REGISTRY}/${{ vars.ECR_REPOSITORY_PREFIX }}-${{ matrix.app }}"
+          docker tag hrms-${{ matrix.app }}:${{ github.sha }} "${REPO}:${{ github.sha }}"
+          docker push "${REPO}:${{ github.sha }}"

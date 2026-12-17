@@ -1,4 +1,5 @@
 import {
+  type CognitoClaims as CognitoClaimsType,
   type CognitoConfig,
   type JwksResolver,
   type KeySet,
@@ -38,6 +39,12 @@ export class AuthService {
       throw new UnauthorizedError('invalid_claims');
     }
     return ctx;
+  }
+
+  async verifyTokenRaw(token: string, config?: CognitoConfig): Promise<CognitoClaimsType> {
+    const cfg = config ?? this.config;
+    const resolver = this.resolver ?? missingResolver;
+    return verifyCognitoToken(token, cfg, resolver);
   }
 }
 
