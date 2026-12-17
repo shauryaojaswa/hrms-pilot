@@ -11,6 +11,7 @@ import { LineTable } from '../../_components/LineTable';
 import { ExceptionList } from '../../_components/ExceptionList';
 import { ExportMenu } from '../../_components/ExportMenu';
 import { ApproveDialog } from '../../_components/ApproveDialog';
+import { openPayslip } from '../../_components/payslip';
 import type { PayrollResult, RunSummary, RunDetail, ExceptionItem } from '../../_components/types';
 
 export default function RunDetailPage() {
@@ -213,6 +214,7 @@ export default function RunDetailPage() {
                   <th className="cursor-pointer text-right" onClick={() => toggleSort('gross')}>Gross</th>
                   <th className="text-right">Deductions</th>
                   <th className="cursor-pointer text-right" onClick={() => toggleSort('net')}>Net</th>
+                  <th>Payslip</th>
                   <th className="text-right">Payable days</th>
                   <th className="text-right">LOP days</th>
                 </tr>
@@ -228,6 +230,14 @@ export default function RunDetailPage() {
                       <td className="text-right mono">{rupees(r.netPaise)}</td>
                       <td className="text-right">{r.payableDays}</td>
                       <td className="text-right">{r.lopDays}</td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <button
+                          className="text-xs text-blue-600 underline"
+                          onClick={() => openPayslip(r.employeeId, id as string)}
+                        >
+                          Payslip
+                        </button>
+                      </td>
                     </tr>
                     {expanded === r.employeeId && (
                       <tr key={`${r.employeeId}-exp`}>

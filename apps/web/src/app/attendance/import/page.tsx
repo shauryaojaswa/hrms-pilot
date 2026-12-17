@@ -115,10 +115,10 @@ export default function AttendanceImportPage() {
     setUploadError(null);
   }, []);
 
-  const errors: ImportError[] = result?.errors ?? [];
-  const inserted = result?.inserted ?? 0;
-  const duplicates = result?.duplicates ?? 0;
-  const rejected = result?.rejected ?? errors.length;
+  const errors: ImportError[] = Array.isArray(result?.errors) ? result.errors : [];
+  const inserted = Number(result?.inserted ?? 0);
+  const duplicates = Number(result?.duplicates ?? 0);
+  const rejected = Number(result?.rejected ?? errors.length);
 
   return (
     <div>

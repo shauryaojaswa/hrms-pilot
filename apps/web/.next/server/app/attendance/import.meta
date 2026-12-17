@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/attendance/layout,_N_T_/attendance/import/layout,_N_T_/attendance/import/page,_N_T_/attendance/import"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/ac946415c8c0b88722b73eb220942d57b7b2bf6d9562f743e302da027e8e3a2d/$/attendance/import",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/attendance/import/page"
+    },
+    "isFallback": false
+  }
+}

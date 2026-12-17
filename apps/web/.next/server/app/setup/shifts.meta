@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/setup/layout,_N_T_/setup/shifts/layout,_N_T_/setup/shifts/page,_N_T_/setup/shifts"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/3eccf9444f3a0cc25b6179da43182db4d950bf68af13c850faf1ca1ff09264fa/$/setup/shifts",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/setup/shifts/page"
+    },
+    "isFallback": false
+  }
+}

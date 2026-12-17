@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -47,6 +47,12 @@ export default function EmployeeDetailPage() {
   const references = useReferenceData();
   const [editing, setEditing] = useState(false);
   const [override, setOverride] = useState<Employee | null>(null);
+
+  // The dynamic route can reuse this component for another employee.
+  useEffect(() => {
+    setOverride(null);
+    setEditing(false);
+  }, [id]);
 
   const current = override ?? employee.data;
   const flags = flagRows(current?.statutoryFlags ?? {});

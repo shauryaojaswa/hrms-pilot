@@ -174,22 +174,22 @@ export default function AttendanceOverviewPage() {
                         )}
                       </div>
                     </TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.present}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.halfDays}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.absent}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.lopLeave}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.paidLeave}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.weeklyOff}</TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : summary.holidays}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.present}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.halfDays}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.absent}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.lopLeave}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.paidLeave}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.weeklyOff}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : summary.holidays}</TD>
                     <TD
-                      onClick={open}
+                     
                       className="tabular-nums"
                       title={`On duty ${summary.onDuty} · WFH ${summary.wfh} · Maternity ${summary.maternity}`}
                     >
                       {row.error ? '—' : summary.onDuty + summary.wfh + summary.maternity}
                     </TD>
-                    <TD onClick={open} className="tabular-nums">{row.error ? '—' : minutesToHours(summary.otMinutes)}</TD>
-                    <TD onClick={open} className="tabular-nums font-medium">{row.error ? '—' : formatDays(summary.payableDays)}</TD>
+                    <TD className="tabular-nums">{row.error ? '—' : minutesToHours(summary.otMinutes)}</TD>
+                    <TD className="tabular-nums font-medium">{row.error ? '—' : formatDays(summary.payableDays)}</TD>
                     <TD className="tabular-nums">
                       {row.error ? '—' : summary.lopDays > 0 ? <Badge tone="danger">{formatDays(summary.lopDays)}</Badge> : '0'}
                     </TD>

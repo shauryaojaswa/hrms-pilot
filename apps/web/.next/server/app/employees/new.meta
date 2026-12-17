@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/employees/layout,_N_T_/employees/new/layout,_N_T_/employees/new/page,_N_T_/employees/new"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/06e5a5fee3a497af91608ff7e68b5b318473725f02277f6a5ec27248f0489db2/$/employees/new",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/employees/new/page"
+    },
+    "isFallback": false
+  }
+}

@@ -45,6 +45,7 @@ export default function EmployeesPage() {
   // salary version. Cached per employee id to avoid refetching on re-render.
   const [ctcById, setCtcById] = useState<Record<string, string | null>>({});
   const requestedCtc = useRef<Set<string>>(new Set());
+  const inflightCtc = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     api
@@ -86,29 +87,32 @@ export default function EmployeesPage() {
 
   useEffect(() => {
     if (!data) return;
-    let cancelled = false;
-    const ids = data.items.map((employee) => employee.id).filter((id) => !requestedCtc.current.has(id));
-    for (const id of ids) requestedCtc.current.add(id);
+    const ids = data.items
+      .map((employee) => employee.id)
+      .filter((id) => !requestedCtc.current.has(id) && !inflightCtc.current.has(id));
+    if (ids.length === 0) return;
+    for (const id of ids) inflightCtc.current.add(id);
 
-    (async () => {
-      for (const id of ids) {
+    const queue = [...ids];
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
         try {
           const res = await api.get<{ items: SalaryVersion[] }>(
             `/v1/employees/${id}/salary-versions`,
           );
           const latest = res.items?.[0];
-          if (!cancelled) {
-            setCtcById((prev) => ({ ...prev, [id]: latest?.ctcPaise ?? null }));
-          }
+          requestedCtc.current.add(id);
+          setCtcById((prev) => ({ ...prev, [id]: latest?.ctcPaise ?? null }));
         } catch {
-          if (!cancelled) setCtcById((prev) => ({ ...prev, [id]: null }));
+          requestedCtc.current.add(id);
+          setCtcById((prev) => ({ ...prev, [id]: null }));
+        } finally {
+          inflightCtc.current.delete(id);
         }
       }
-    })();
-
-    return () => {
-      cancelled = true;
     };
+    // Keep the extra lookups light: at most 4 in flight.
+    void Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
   }, [data]);
 
   const locationName = (id: string) => locations.find((l) => l.id === id)?.name;

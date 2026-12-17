@@ -26,6 +26,11 @@ export default function SalaryPage() {
     if (versions.data) setItems(versions.data.items ?? []);
   }, [versions.data]);
 
+  // The dynamic route can reuse this component for another employee.
+  useEffect(() => {
+    setItems([]);
+  }, [id]);
+
   return (
     <div className="space-y-4">
       <PageHeader

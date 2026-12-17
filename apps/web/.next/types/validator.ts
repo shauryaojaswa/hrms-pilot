@@ -180,6 +180,15 @@ type LayoutConfig<Route extends LayoutRoutes = LayoutRoutes> = {
   type __Unused = __Check
 }
 
+// Validate ../../src/app/setup/designations/page.tsx
+{
+  type __IsExpected<Specific extends AppPageConfig<"/setup/designations">> = Specific
+  const handler = {} as typeof import("../../src/app/setup/designations/page.js")
+  type __Check = __IsExpected<typeof handler>
+  // @ts-ignore
+  type __Unused = __Check
+}
+
 // Validate ../../src/app/setup/entities/page.tsx
 {
   type __IsExpected<Specific extends AppPageConfig<"/setup/entities">> = Specific
@@ -202,6 +211,15 @@ type LayoutConfig<Route extends LayoutRoutes = LayoutRoutes> = {
 {
   type __IsExpected<Specific extends AppPageConfig<"/setup">> = Specific
   const handler = {} as typeof import("../../src/app/setup/page.js")
+  type __Check = __IsExpected<typeof handler>
+  // @ts-ignore
+  type __Unused = __Check
+}
+
+// Validate ../../src/app/setup/shifts/page.tsx
+{
+  type __IsExpected<Specific extends AppPageConfig<"/setup/shifts">> = Specific
+  const handler = {} as typeof import("../../src/app/setup/shifts/page.js")
   type __Check = __IsExpected<typeof handler>
   // @ts-ignore
   type __Unused = __Check

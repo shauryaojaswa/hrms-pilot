@@ -54,6 +54,12 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
     return () => window.removeEventListener('keydown', onKey);
   }, [open, saving]);
 
+  const openForm = () => {
+    setServerError(null);
+    setErrors({});
+    setOpen(true);
+  };
+
   const update = <K extends keyof Values>(key: K, value: Values[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
     setErrors((prev) => {
@@ -109,7 +115,7 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
             Account numbers are always shown masked.
           </p>
         </div>
-        <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>
+        <Button size="sm" variant="secondary" onClick={openForm}>
           Add account
         </Button>
       </div>
@@ -119,7 +125,7 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
           title="No bank accounts"
           description="Add an account so salary can be paid."
           action={
-            <Button size="sm" onClick={() => setOpen(true)}>
+            <Button size="sm" onClick={openForm}>
               Add account
             </Button>
           }

@@ -204,7 +204,12 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
             type="month"
             className="input w-auto"
             value={month}
-            onChange={(event) => setMonth(event.target.value || month)}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (!next || next === month) return;
+              if (dirtyDates.length > 0 && !window.confirm('Discard unsaved attendance changes for this month?')) return;
+              setMonth(next);
+            }}
             aria-label="Attendance month"
           />
           {dirtyDates.length > 0 ? (

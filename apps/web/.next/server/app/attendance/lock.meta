@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/attendance/layout,_N_T_/attendance/lock/layout,_N_T_/attendance/lock/page,_N_T_/attendance/lock"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/23f0b63594873003f8979947c57abd9b10d6f11aefdcb481fa4fbfd1b145792a/$/attendance/lock",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/attendance/lock/page"
+    },
+    "isFallback": false
+  }
+}
