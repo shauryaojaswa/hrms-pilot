@@ -85,6 +85,8 @@ export function importGreytHR(csv: string): ImportResult {
     employees: [...employeesMap.values()],
     salaryVersions,
     attendanceDays,
+    bankAccounts: [],
+    tdsDeclarations: [],
     errors,
   };
 }

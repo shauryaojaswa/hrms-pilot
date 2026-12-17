@@ -28,9 +28,14 @@ export class PayrollController {
   async createRun(
     @Tenant() context: TenantContext,
     @Body() body: PayrollRequest,
+    @Query('sync') sync: string | undefined,
   ): Promise<unknown> {
     requireRoles(context, 'payroll.run');
-    return toJsonSafe(await this.payroll.createRun(context, body));
+    const request = body ?? ({} as PayrollRequest);
+    if (sync !== undefined) {
+      request.sync = sync === 'true' || sync === '1';
+    }
+    return toJsonSafe(await this.payroll.createRun(context, request));
   }
 
   /** Maker-checker approval — a second, different user signs the run off. */

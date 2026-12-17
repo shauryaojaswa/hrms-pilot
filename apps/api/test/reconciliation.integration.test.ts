@@ -75,7 +75,7 @@ beforeAll(async () => {
   await app.listen(0);
   baseUrl = `http://127.0.0.1:${app.getHttpServer().address().port}`;
 
-  const res = await call('/v1/payroll/runs', {
+  const res = await call('/v1/payroll/runs?sync=true', {
     method: 'POST',
     tenantId: tenantA,
     userId: USER_1,

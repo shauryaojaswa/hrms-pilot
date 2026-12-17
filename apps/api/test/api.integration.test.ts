@@ -170,12 +170,12 @@ afterAll(async () => {
 
 describe('payroll API', () => {
   it('rejects a request with no tenant context', async () => {
-    const response = await call('/v1/payroll/runs', { method: 'POST', body: {} });
+    const response = await call('/v1/payroll/runs?sync=true', { method: 'POST', body: {} });
     expect(response.status).toBe(401);
   });
 
   it('rejects a request whose tenant id is not a uuid', async () => {
-    const response = await call('/v1/payroll/runs', {
+    const response = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: 'not-a-uuid',
       userId: USER_1,
@@ -186,7 +186,7 @@ describe('payroll API', () => {
   });
 
   it('computes and persists a run for the tenant', async () => {
-    const response = await call('/v1/payroll/runs', {
+    const response = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -237,7 +237,7 @@ describe('payroll API', () => {
   });
 
   it('hides the run from the other tenant', async () => {
-    const created = await call('/v1/payroll/runs', {
+    const created = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -258,7 +258,7 @@ describe('payroll API', () => {
   });
 
   it('enforces maker-checker on approval', async () => {
-    const created = await call('/v1/payroll/runs', {
+    const created = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -315,7 +315,7 @@ describe('payroll API', () => {
   });
 
   it('rejects a caller without the required role', async () => {
-    const response = await call('/v1/payroll/runs', {
+    const response = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -330,7 +330,7 @@ describe('payroll API', () => {
   });
 
   it('locks an approved run and refuses to lock an unapproved one', async () => {
-    const created = await call('/v1/payroll/runs', {
+    const created = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,

@@ -91,8 +91,8 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Parallel-run reconciliation (import the incumbent, compare, classify, sign) | yes | n/a | one comparison row per employee per component, classified DATA / RULE / BUG with a note; the report is hashed so a later reader can tell it was not edited | run it against the client's own file |
 | Mid-period salary revision, split and traced | yes | n/a | a revision inside the period is paid in slices, each prorated, and the line trace shows which slice produced which amount | - |
 | Arrears from a backdated revision, paid exactly once | yes | n/a | a backdated revision produces ARREARS lines with a trace to the version that caused them; the paid-once key makes a retry or a later period unable to pay them twice | - |
-| The heavy run on the worker (resumable, chunked, per-tenant fair) | **PARTIAL** | n/a | the job queue leases and resumes, but the 200-employee run is still computed inside the request | move the computation into the worker |
-| The import brings everything the pilot needs | **PARTIAL** | n/a | employees, salary versions and attendance arrive; **bank accounts and TDS declarations do not**, so every imported employee raised TDS_INPUT_MISSING until a person declared it | import bank accounts and TDS declarations |
+| The heavy run on the worker (resumable, chunked, per-tenant fair) | yes | n/a | the run is enqueued and computed on the worker in chunks of 25 employees; the progress is visible, a chunk can be re-claimed without duplicating a statement, and a half-finished run can never be approved | a worker under load with several tenants, and a run that fails halfway and is resumed |
+| The import brings everything the pilot needs | yes | n/a | employees, salary versions, attendance, bank accounts (as PENDING_APPROVAL, so a second person still approves them) and TDS declarations; an amount in the file is converted from rupees to paise exactly, and an unreadable amount is refused rather than guessed | the pilot measurement used a file without bank or TDS columns, so those columns are covered by their own tests only |
 | Off-cycle runs, mid-month exit, full-and-final | **MISSING** | n/a | the engine covers none of them | Phase 2 |
 ## 4. Wider HRMS suite (deliberately not started)
 
@@ -134,6 +134,8 @@ the payroll/attendance gates are green (Phase 6).
 13. **The web app and the API need a shared cookie domain** (`COOKIE_DOMAIN`): without it the web app never sees the session cookie and the sign-in loop never ends. Terraform sets it to the parent of the two hosts.
 14. **Roles are frozen for the life of a session** (8 hours): a role change or an offboarding takes effect when the session is destroyed, not immediately.
 15. **A run refuses to start when one employee is not ready** (no salary version, no attendance sheet, or a sheet that does not cover the days in service): the API answers with a 400 that names the employee and what is missing. That is deliberate for now - nothing is assumed - but Phase 2 changes it to the target design: compute the run, record the unready employees as BLOCKERS, and let the operator resolve them before approval.
+16. **The worker never started on a path with a space in it** (`file:///${argv[1]}` does not match `import.meta.url` when the path is percent-encoded): the queue was never drained and every run sat at COMPUTING. The check now uses `pathToFileURL`.
+17. **An imported amount was read as paise when the file stated rupees**: 50,000 rupees of declared rent became 500 rupees, and the HRA exemption collapsed a hundredfold. A column whose header says paise holds paise; every other money column is converted exactly, and an unreadable amount is refused.
 
 ## 7. External blockers (human input required)
 

@@ -119,8 +119,23 @@ GET    /v1/payroll/statements/:employeeId?runId=  → statement + lines
 { period: { periodStart, periodEnd, financialYear }, employeeIds?: string[], entityId? }
 ```
 `RunSummary { runId, status, engineVersion, runHash, totalGrossPaise, totalDeductionsPaise,
-totalNetPaise, totalEmployerPaise, employeeCount, blockers: [{employeeCode, code, message}],
+totalNetPaise, totalEmployerPaise, employeeCount, employeesDone?, employeesTotal?, progress?: { done, total },
+blockers: [{employeeCode, code, message}],
 warnings: [{employeeCode, code, message, scope?}] }`
+
+**The run is computed on the worker.** `POST /v1/payroll/runs` returns **201 with
+`status: "COMPUTING"`** and the totals still at zero: the request enqueues the run and returns.
+The worker computes it in bounded chunks (25 employees by default) and writes the progress, so
+`GET /v1/payroll/runs/:id` reports `status`, `employeesDone` and `employeesTotal` while it runs.
+A run that is not `COMPUTED` cannot be approved, and a run that failed says why in
+`failureReason`. `?sync=true` (or `{ "sync": true }` in the body) computes the run inside the
+request instead - that path exists for tests and for a deliberate "compute now", not for the
+monthly run.
+
+**Approval needs the warnings acknowledged.** `POST /v1/payroll/runs/:id/approve` takes
+`{ acknowledgedWarnings: string[] }` - the warning codes the approver has seen. A run with
+warnings and no acknowledgement is refused with a 400 that names the warnings; the audit log
+keeps what was acknowledged.
 `PayrollRunResult` = `{ results: PayrollResult[], totals: {...}, blockers, warnings }` where each
 `PayrollResult { employeeId, employeeCode, lines: [{ code, name, kind, amountPaise (string),
 quantity?, rate?, trace? }], grossPaise, employeeDeductionsPaise, netPaise,

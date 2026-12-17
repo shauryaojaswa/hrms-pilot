@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
@@ -31,6 +31,8 @@ export default function RunDetailPage() {
   const [approving, setApproving] = useState(false);
   const [locking, setLocking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // The last loaded run, so the polling loop can look at it.
+  const runRef = useRef<RunSummary | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -39,6 +41,7 @@ export default function RunDetailPage() {
       const res: any = await api.get(`/v1/payroll/runs/${id}`);
       const r = (res?.run ?? res) as RunSummary;
       setRun(r);
+      runRef.current = r;
       let resList: PayrollResult[] = [];
       if (Array.isArray(res?.results)) resList = res.results;
       else if (Array.isArray(res?.statements)) {
@@ -121,7 +124,28 @@ export default function RunDetailPage() {
     }
   };
 
-  useEffect(() => { load(); }, [id]);
+  useEffect(() => {
+    // The run is computed on the worker: the page follows it until it is
+    // computed (or has failed), so the manager sees the month finish rather
+    // than an empty run that never changes.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const follow = async () => {
+      await load();
+      if (cancelled) return;
+      const status = runRef.current?.status;
+      if (status === 'COMPUTING' || status === 'PENDING') {
+        timer = setTimeout(follow, 1500);
+      }
+    };
+
+    void follow();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [id]);
 
   const approve = async (acknowledgedWarnings: string[] = []) => {
     setApproving(true);

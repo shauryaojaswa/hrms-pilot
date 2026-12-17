@@ -22,6 +22,7 @@
  * Writes: tests/load/artifacts/pilot-run.json
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -60,6 +61,24 @@ async function timed(label, fn) {
   return { ms, result };
 }
 
+
+/**
+ * Starts the payroll worker, unless one is already running.
+ *
+ * The run is computed on the worker: without it the month never finishes, and
+ * the measurement would be of a queue that nobody drains.
+ */
+function startWorker() {
+  const child = spawn(
+    process.execPath,
+    ['node_modules/tsx/dist/cli.mjs', 'apps/worker/src/main.ts'],
+    { detached: false, stdio: 'ignore', cwd: process.cwd() },
+  );
+  child.unref();
+  return child;
+}
+
+let worker = null;
 const owner = new pg.Client({ connectionString: OWNER_URL });
 await owner.connect();
 
@@ -153,8 +172,12 @@ try {
   });
   console.log(`    accounts: ${accounts.result.created} created, ${accounts.result.approved} approved`);
 
-  // ── 3. the run ──────────────────────────────────────────────────────
-  const run = await timed('payroll run (everybody on the payroll)', async () => {
+  // ── 3. the run: enqueued, then computed by the worker ─────────────
+  // The worker has to be running: it is what computes the month.
+  worker = startWorker();
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+
+  const run = await timed('payroll run (enqueued)', async () => {
     const res = await fetch(`${API}/v1/payroll/runs`, {
       method: 'POST',
       headers: headers(USER_1),
@@ -167,8 +190,30 @@ try {
     return JSON.parse(text);
   });
   const runId = run.result.runId;
+  console.log(`    status ${run.result.status}, ${run.result.employeesTotal} employees queued`);
+
+  // The worker computes it in bounded chunks; the wall time here is the time
+  // the month actually took, which is the number a payroll manager waits.
+  const computed = await timed('payroll run (computed by the worker)', async () => {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    let last = null;
+    while (Date.now() < deadline) {
+      const res = await fetch(`${API}/v1/payroll/runs/${runId}`, { headers: headers(USER_1) });
+      const json = await res.json();
+      const run_ = json.run ?? json;
+      last = run_;
+      if (run_.status !== 'COMPUTING' && run_.status !== 'PENDING') {
+        if (run_.status !== 'COMPUTED') {
+          throw new Error(`run ended as ${run_.status}: ${run_.failureReason ?? ''}`);
+        }
+        return run_;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    throw new Error(`the run was still computing after 10 minutes (last: ${JSON.stringify(last).slice(0, 200)})`);
+  });
   console.log(
-    `    gross ${run.result.totalGrossPaise} paise, net ${run.result.totalNetPaise} paise, ${run.result.employeeCount} employees`,
+    `    gross ${computed.result.totalGrossPaise} paise, net ${computed.result.totalNetPaise} paise, ${computed.result.employeeCount} employees`,
   );
 
   // ── 4. the approval (a second person, acknowledging every warning) ──
@@ -235,8 +280,8 @@ try {
 
   const checks = {
     statementsMatchEmployees: t.statements === EMPLOYEES,
-    grossMatchesRun: String(t.gross) === run.result.totalGrossPaise,
-    netMatchesRun: String(t.net) === run.result.totalNetPaise,
+    grossMatchesRun: String(t.gross) === computed.result.totalGrossPaise,
+    netMatchesRun: String(t.net) === computed.result.totalNetPaise,
     controlTotalMatchesNet: file.result.batch.controlTotalPaise === String(t.net),
     everyStatementHasLines: l.n > 0 && l.n >= t.statements,
     everyLineHasATrace: l.traced === l.n,
@@ -251,12 +296,21 @@ try {
     timingsMs: {
       import: Math.round(imported.ms),
       bankAccounts: Math.round(accounts.ms),
-      run: Math.round(run.ms),
+      runEnqueued: Math.round(run.ms),
+      runComputed: Math.round(computed.ms),
       approval: Math.round(approved.ms),
       lock: Math.round(locked.ms),
       bankFile: Math.round(file.ms),
+      // The whole cycle: the import, the accounts, the enqueue, the worker's
+      // computation, the approval, the lock and the bank file.
       total: Math.round(
-        imported.ms + accounts.ms + run.ms + approved.ms + locked.ms + file.ms,
+        imported.ms +
+          accounts.ms +
+          run.ms +
+          computed.ms +
+          approved.ms +
+          locked.ms +
+          file.ms,
       ),
     },
     totals: {
@@ -286,5 +340,11 @@ try {
     process.exitCode = 1;
   }
 } finally {
+  // The worker we started for this measurement goes away with it.
+  try {
+    worker?.kill();
+  } catch {
+    /* it already exited */
+  }
   await owner.end();
 }

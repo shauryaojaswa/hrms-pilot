@@ -13,6 +13,10 @@ import type pg from 'pg';
 import { importExcel, importGreytHR, importKeka, type ImportResult } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import {
+  normalizeTdsDeclaration,
+  type NormalizedTdsDeclaration,
+} from '../tds/tds-declaration.validation.js';
 
 const IMPORTERS = {
   greytHR: importGreytHR,
@@ -110,6 +114,9 @@ export class ImportersService {
       let employees = 0;
       let salaryVersions = 0;
       let attendanceDays = 0;
+      let bankAccounts = 0;
+      let pendingBankAccounts = 0;
+      let tdsDeclarations = 0;
       let skipped = 0;
       const errors = [...result.errors];
 
@@ -252,7 +259,158 @@ export class ImportersService {
         else skipped += 1;
       }
 
-      return { imported: { employees, salaryVersions, attendanceDays }, skipped, errors };
+      // Bank accounts: arrive PENDING_APPROVAL and require a different user to approve.
+      for (const ba of result.bankAccounts ?? []) {
+        const code = String(ba.employeeCode ?? ba.employee_code ?? '').trim();
+        const employeeId = employeeIdByCode.get(code);
+        if (!employeeId) continue;
+        const holder = String(ba.accountHolder ?? ba.account_holder ?? '').trim();
+        const number = String(ba.accountNumber ?? ba.account_number ?? '').replace(/\s/g, '');
+        const ifsc = String(ba.ifsc ?? '').trim().toUpperCase();
+        if (holder.length === 0) { errors.push({ row: 0, message: `bank account for ${code}: accountHolder is required` }); continue; }
+        if (!/^\d{6,25}$/.test(number)) { errors.push({ row: 0, message: `bank account for ${code}: accountNumber must be 6-25 digits` }); continue; }
+        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) { errors.push({ row: 0, message: `bank account for ${code}: ifsc must look like HDFC0001234` }); continue; }
+
+        const existing = await client.query<{ id: string }>(
+          `SELECT id FROM employee_bank_accounts
+            WHERE tenant_id = $1 AND employee_id = $2 AND account_number = $3 AND ifsc = $4`,
+          [context.tenantId, employeeId, number, ifsc],
+        );
+        if (existing.rows[0]) { skipped += 1; continue; }
+
+        await client.query(
+          `INSERT INTO employee_bank_accounts
+             (tenant_id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,coalesce($7,false),'PENDING_APPROVAL',$8)`,
+          [
+            context.tenantId,
+            employeeId,
+            holder,
+            number,
+            ifsc,
+            ba.bankName ?? ba.bank_name ?? null,
+            ba.isPrimary ?? ba.is_primary ?? true,
+            context.userId,
+          ],
+        );
+        bankAccounts += 1;
+        pendingBankAccounts += 1;
+      }
+
+      // TDS declarations: validated strictly; an invalid one is refused.
+      for (const td of result.tdsDeclarations ?? []) {
+        const code = String(td.employeeCode ?? td.employee_code ?? '').trim();
+        const employeeId = employeeIdByCode.get(code);
+        if (!employeeId) continue;
+
+        const body: Record<string, unknown> = {};
+        if (td.regime) body.regime = String(td.regime).toUpperCase();
+        const fy = td.financialYear ?? td.financial_year;
+        if (fy) body.financialYear = fy;
+        const rent = td.hraMonthlyRentPaise ?? td.hra_monthly_rent_paisa;
+        if (rent !== undefined && rent !== null && rent !== '') body.hraMonthlyRentPaise = String(rent);
+        const city = td.hraCity ?? td.hra_city;
+        if (city !== undefined && city !== null) body.hraCity = city;
+        const cc = td.childrenCount ?? td.children_count;
+        if (cc !== undefined && cc !== null && cc !== '') body.childrenCount = Number(cc);
+        const claims = td.annualClaims ?? td.annual_claims;
+        if (claims) body.annualClaims = claims;
+        for (const f of ['section80CPaise','section80DPaise','section80CCD1BPaise','section80GPaise','section80TTAPaise','section80EPaise','section80GGPaise']) {
+          if (td[f] !== undefined && td[f] !== null && td[f] !== '') body[f] = String(td[f]);
+        }
+        const pei = td.previousEmployerIncomePaise ?? td.previous_employer_income_paisa;
+        if (pei !== undefined && pei !== null && pei !== '') body.previousEmployerIncomePaise = String(pei);
+        const pet = td.previousEmployerTdsPaise ?? td.previous_employer_tds_paisa;
+        if (pet !== undefined && pet !== null && pet !== '') body.previousEmployerTdsPaise = String(pet);
+        const nps = td.annualEmployerNpsPaise ?? td.annual_employer_nps_paisa;
+        if (nps !== undefined && nps !== null && nps !== '') body.annualEmployerNpsPaise = String(nps);
+
+        let declaration: NormalizedTdsDeclaration;
+        try {
+          declaration = normalizeTdsDeclaration(body);
+        } catch (e: any) {
+          errors.push({ row: 0, message: `TDS declaration for ${code}: ${e?.message ?? 'invalid'}` });
+          continue;
+        }
+
+        // Idempotency: if an open declaration for the same year with identical
+        // content already exists, do nothing.
+        const existing = await client.query<{ id: string; regime: string; hra_monthly_rent_paisa: string | null; children_count: number; annual_claims: any; deductions: any; previous_employer_income_paisa: string; previous_employer_tds_paisa: string; annual_employer_nps_paisa: string }>(
+          `SELECT id, regime, hra_monthly_rent_paisa, children_count, annual_claims, deductions,
+                  previous_employer_income_paisa, previous_employer_tds_paisa, annual_employer_nps_paisa
+             FROM tds_declarations
+            WHERE tenant_id = $1 AND employee_id = $2 AND financial_year = $3 AND recorded_until IS NULL`,
+          [context.tenantId, employeeId, declaration.financialYear],
+        );
+        if (existing.rows[0]) {
+          const r = existing.rows[0];
+          const same =
+            r.regime === declaration.regime &&
+            String(r.hra_monthly_rent_paisa ?? '') === String(declaration.hraMonthlyRentPaise ?? '') &&
+            r.children_count === declaration.childrenCount &&
+            JSON.stringify(r.annual_claims ?? {}) === JSON.stringify(declaration.annualClaims) &&
+            JSON.stringify(r.deductions ?? {}) === JSON.stringify(declaration.deductions) &&
+            String(r.previous_employer_income_paisa) === declaration.previousEmployerIncomePaise &&
+            String(r.previous_employer_tds_paisa) === declaration.previousEmployerTdsPaise &&
+            String(r.annual_employer_nps_paisa) === declaration.annualEmployerNpsPaise;
+          if (same) { skipped += 1; continue; }
+        }
+
+        // Close the currently open version.
+        await client.query(
+          `UPDATE tds_declarations
+              SET valid_to = current_date - 1,
+                  recorded_until = now()
+            WHERE tenant_id = $1 AND employee_id = $2 AND financial_year = $3
+              AND recorded_until IS NULL AND valid_from < current_date`,
+          [context.tenantId, employeeId, declaration.financialYear],
+        );
+
+        await client.query(
+          `INSERT INTO tds_declarations
+             (tenant_id, employee_id, regime, financial_year, hra_monthly_rent_paisa, hra_city,
+              children_count, annual_claims, deductions, previous_employer_income_paisa,
+              previous_employer_tds_paisa, annual_employer_nps_paisa, valid_from, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, current_date, $13)
+           ON CONFLICT (tenant_id, employee_id, financial_year, valid_from)
+           DO UPDATE SET
+             regime = EXCLUDED.regime,
+             hra_monthly_rent_paisa = EXCLUDED.hra_monthly_rent_paisa,
+             hra_city = EXCLUDED.hra_city,
+             children_count = EXCLUDED.children_count,
+             annual_claims = EXCLUDED.annual_claims,
+             deductions = EXCLUDED.deductions,
+             previous_employer_income_paisa = EXCLUDED.previous_employer_income_paisa,
+             previous_employer_tds_paisa = EXCLUDED.previous_employer_tds_paisa,
+             annual_employer_nps_paisa = EXCLUDED.annual_employer_nps_paisa,
+             recorded_at = now(),
+             recorded_until = NULL,
+             valid_to = NULL,
+             created_by = EXCLUDED.created_by`,
+          [
+            context.tenantId,
+            employeeId,
+            declaration.regime,
+            declaration.financialYear,
+            declaration.hraMonthlyRentPaise,
+            declaration.hraCity,
+            declaration.childrenCount,
+            JSON.stringify(declaration.annualClaims),
+            JSON.stringify(declaration.deductions),
+            declaration.previousEmployerIncomePaise,
+            declaration.previousEmployerTdsPaise,
+            declaration.annualEmployerNpsPaise,
+            context.userId,
+          ],
+        );
+        tdsDeclarations += 1;
+      }
+
+      return {
+        imported: { employees, salaryVersions, attendanceDays, bankAccounts, pendingBankAccounts, tdsDeclarations },
+        skipped,
+        errors,
+      };
     });
   }
 }

@@ -21,7 +21,7 @@ import {
   type RunResult,
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
-import { assembleSnapshots, createRunRow, persistRunOutput } from '@hrms/payroll-runner';
+import { assembleSnapshots, createRunRow, persistRunOutput, recordStep } from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -43,6 +43,8 @@ export interface PayrollRequest {
   /** Harness path — complete snapshots supplied by the caller (no DB read). */
   snapshots?: EmployeeSnapshot[];
   entityId?: string;
+  /** When true, compute and persist synchronously (legacy path). Default: false (enqueue). */
+  sync?: boolean;
 }
 
 /**
@@ -71,6 +73,9 @@ export interface RunSummary {
   totalNetPaise: string;
   totalEmployerPaise: string;
   employeeCount: number;
+  employeesDone?: number;
+  employeesTotal?: number;
+  progress?: { done: number; total: number };
   blockers: { employeeCode: string; code: string; message: string }[];
   warnings: { employeeCode: string; code: string; message: string; scope?: string }[];
 }
@@ -93,6 +98,13 @@ export class PayrollService {
   /** Compute and persist an immutable run. */
   async createRun(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
     this.validateRequest(context, request, 'run');
+    if (request.sync) {
+      return this.createRunSync(context, request);
+    }
+    return this.createRunAsync(context, request);
+  }
+
+  private async createRunSync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
 
@@ -110,8 +122,9 @@ export class PayrollService {
         const existingId = existing.rows[0]!.id;
         const totals = await client.query<{
           gross: string; deductions: string; net: string; employer: string; count: string; status: string; engine_version: string; snapshot_hash: string | null;
+          total_employee_count: number; computed_employee_count: number;
         }>(
-          `SELECT r.status, r.engine_version, r.snapshot_hash,
+          `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
                   coalesce(sum(s.gross_paisa),0) AS gross,
                   coalesce(sum(s.deductions_paisa),0) AS deductions,
                   coalesce(sum(s.net_paisa),0) AS net,
@@ -120,7 +133,7 @@ export class PayrollService {
              FROM payroll_runs r
              LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
             WHERE r.tenant_id=$1 AND r.id=$2
-            GROUP BY r.status, r.engine_version, r.snapshot_hash`,
+            GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count`,
           [context.tenantId, existingId],
         );
         const t = totals.rows[0]!;
@@ -134,6 +147,9 @@ export class PayrollService {
           totalNetPaise: String(t.net),
           totalEmployerPaise: String(t.employer),
           employeeCount: Number(t.count),
+          employeesDone: t.computed_employee_count ?? Number(t.count),
+          employeesTotal: t.total_employee_count ?? Number(t.count),
+          progress: { done: t.computed_employee_count ?? Number(t.count), total: t.total_employee_count ?? Number(t.count) },
           blockers: [],
           warnings: [],
         };
@@ -174,7 +190,8 @@ export class PayrollService {
       await client.query(
         `UPDATE payroll_runs
             SET status = 'COMPUTED', snapshot_hash = $2, manifest = $4::jsonb,
-                input_hash = $5, result_hash = $6, request_hash = $7
+                input_hash = $5, result_hash = $6, request_hash = $7,
+                total_employee_count = $8, computed_employee_count = $8
           WHERE tenant_id = $1 AND id = $3`,
         [
           context.tenantId,
@@ -184,6 +201,7 @@ export class PayrollService {
           result.runHash,
           result.runHash,
           requestHash,
+          result.results.length,
         ],
       );
 
@@ -223,8 +241,138 @@ export class PayrollService {
         totalNetPaise: result.totalNetPaise.toString(),
         totalEmployerPaise: result.totalEmployerPaise.toString(),
         employeeCount: result.results.length,
+        employeesDone: result.results.length,
+        employeesTotal: result.results.length,
+        progress: { done: result.results.length, total: result.results.length },
         blockers: result.blockers,
         warnings: result.warnings,
+      };
+    });
+  }
+
+  private async createRunAsync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
+    const packs = await this.rulePacks.effective(context.tenantId);
+
+    let employeeIds = request.employeeIds;
+    if ((!employeeIds || employeeIds.length === 0) && request.snapshots && request.snapshots.length > 0) {
+      // Inline snapshots cannot be worker-processed; fall back to sync.
+      return this.createRunSync(context, request);
+    }
+    if (!employeeIds || employeeIds.length === 0) {
+      employeeIds = await this.allActiveEmployeeIds(context.tenantId);
+    }
+    if (employeeIds.length === 0) {
+      throw new BadRequestException('no employees to pay — add employees for this tenant first');
+    }
+
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds, policy: request.policy ?? null, packs: packs.map((p) => p.version) }))
+      .digest('hex');
+
+    const chunkSize = 25;
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      // Idempotency: same request returns the existing run.
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
+        [context.tenantId, requestHash],
+      );
+      if (existing.rows.length > 0) {
+        const existingId = existing.rows[0]!.id;
+        const totals = await client.query<{
+          status: string; engine_version: string; snapshot_hash: string | null;
+          total_employee_count: number; computed_employee_count: number;
+          gross: string; deductions: string; net: string; employer: string; count: string;
+        }>(
+          `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
+                  coalesce(sum(s.gross_paisa),0) AS gross,
+                  coalesce(sum(s.deductions_paisa),0) AS deductions,
+                  coalesce(sum(s.net_paisa),0) AS net,
+                  coalesce(sum(s.employer_cost_paisa),0) AS employer,
+                  count(s.id) AS count
+             FROM payroll_runs r
+             LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
+            WHERE r.tenant_id=$1 AND r.id=$2
+            GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count`,
+          [context.tenantId, existingId],
+        );
+        const t = totals.rows[0]!;
+        const done = t.computed_employee_count ?? Number(t.count);
+        const total = t.total_employee_count ?? employeeIds.length;
+        return {
+          runId: existingId,
+          status: t.status,
+          engineVersion: t.engine_version,
+          runHash: t.snapshot_hash ?? '',
+          totalGrossPaise: String(t.gross),
+          totalDeductionsPaise: String(t.deductions),
+          totalNetPaise: String(t.net),
+          totalEmployerPaise: String(t.employer),
+          employeeCount: Number(t.count),
+          employeesDone: done,
+          employeesTotal: total,
+          progress: { done, total },
+          blockers: [],
+          warnings: [],
+        };
+      }
+
+      const periodId = await this.resolvePeriod(client, context.tenantId, request);
+      const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
+
+      const runId = await createRunRow({
+        client,
+        tenantId: context.tenantId,
+        periodId,
+        entityId,
+        userId: context.userId,
+        engineVersion: '0.2.0',
+      });
+
+      await client.query(
+        `UPDATE payroll_runs
+            SET status = 'COMPUTING',
+                total_employee_count = $2,
+                computed_employee_count = 0,
+                chunk_size = $3,
+                request_hash = $4
+          WHERE tenant_id = $1 AND id = $5`,
+        [context.tenantId, employeeIds.length, chunkSize, requestHash, runId],
+      );
+
+      await recordStep({ client, tenantId: context.tenantId, runId, step: 'compute', status: 'PENDING' });
+
+      await client.query(
+        `INSERT INTO jobs (tenant_id, queue, payload)
+         VALUES ($1, 'payroll.run', $2::jsonb)`,
+        [
+          context.tenantId,
+          JSON.stringify({
+            runId,
+            employeeIds,
+            period: request.period,
+            entityId,
+            userId: context.userId,
+            chunkSize,
+          }),
+        ],
+      );
+
+      return {
+        runId,
+        status: 'COMPUTING',
+        engineVersion: '0.2.0',
+        runHash: '',
+        totalGrossPaise: '0',
+        totalDeductionsPaise: '0',
+        totalNetPaise: '0',
+        totalEmployerPaise: '0',
+        employeeCount: 0,
+        employeesDone: 0,
+        employeesTotal: employeeIds.length,
+        progress: { done: 0, total: employeeIds.length },
+        blockers: [],
+        warnings: [],
       };
     });
   }
@@ -529,8 +677,11 @@ export class PayrollService {
         snapshot_hash: string | null;
         created_by: string | null;
         created_at: Date;
+        total_employee_count: number;
+        computed_employee_count: number;
       }>(
-        `SELECT id, status, engine_version, snapshot_hash, created_by, created_at
+        `SELECT id, status, engine_version, snapshot_hash, created_by, created_at,
+                total_employee_count, computed_employee_count
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
@@ -615,6 +766,12 @@ export class PayrollService {
           0n,
         ).toString(),
         employeeCount: statements.rows.length,
+        employeesDone: run.rows[0]!.computed_employee_count || statements.rows.length,
+        employeesTotal: run.rows[0]!.total_employee_count || statements.rows.length,
+        progress: {
+          done: run.rows[0]!.computed_employee_count || statements.rows.length,
+          total: run.rows[0]!.total_employee_count || statements.rows.length,
+        },
         // The summary must carry the same exceptions the approval gate reads.
         // An empty list here would tell the approver "no warnings" while the
         // server refuses the approval for exactly that warning.

@@ -139,7 +139,7 @@ afterAll(async () => {
 
 describe('bank disbursement', () => {
   it('turns an approved run into a bank file', async () => {
-    const run = await call('/v1/payroll/runs', {
+    const run = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       userId: USER_1,
       roles: ['payroll.run'],

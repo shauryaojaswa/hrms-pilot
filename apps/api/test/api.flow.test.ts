@@ -209,7 +209,7 @@ describe('month end over the API', () => {
   });
 
   it('runs payroll for the month and writes the money', async () => {
-    const response = await call('/v1/payroll/runs', {
+    const response = await call('/v1/payroll/runs?sync=true', {
       method: 'POST',
       roles: ['payroll.run', 'payroll.view'],
       body: {

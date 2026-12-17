@@ -1,4 +1,5 @@
 import { writeFileSync, readdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -32,8 +33,33 @@ async function waitForApi(timeoutMs = 60_000): Promise<void> {
   throw new Error(`the API at ${API_BASE} did not become healthy within ${timeoutMs} ms`);
 }
 
+/**
+ * Starts the payroll worker for the run.
+ *
+ * The payroll run is computed on the worker, so the journeys need one: the
+ * payroll journey creates a run through the UI and waits for the month to be
+ * computed. The worker is a background process with no port to probe, so it
+ * cannot be a Playwright web server - it is started here and stopped by the
+ * global teardown.
+ */
+function startWorker(): number | null {
+  const child = spawn(
+    process.execPath,
+    ['node_modules/tsx/dist/cli.mjs', 'apps/worker/src/main.ts'],
+    { detached: true, stdio: 'ignore', cwd: join(__dirname, '..', '..', '..') },
+  );
+  child.unref();
+  if (child.pid === undefined) return null;
+  writeFileSync(join(__dirname, '.worker.pid'), String(child.pid));
+  return child.pid;
+}
+
 export default async function globalSetup() {
   await waitForApi();
+  const workerPid = startWorker();
+  if (workerPid !== null) {
+    console.log(`payroll worker started (pid ${workerPid})`);
+  }
 
   const e2eDir = __dirname;
   const specs = readdirSync(e2eDir)

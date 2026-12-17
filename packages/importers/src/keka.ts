@@ -68,5 +68,5 @@ export function importKeka(csv: string): ImportResult {
     }
   });
 
-  return { employees: [...employeesMap.values()], salaryVersions, attendanceDays, errors };
+  return { employees: [...employeesMap.values()], salaryVersions, attendanceDays, bankAccounts: [], tdsDeclarations: [], errors };
 }

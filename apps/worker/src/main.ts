@@ -1,22 +1,8 @@
-/**
+﻿/**
  * The payroll worker.
- *
- * One loop, one rule: a payroll run is a LEASED job. The worker claims a job
- * across all tenants through a single SECURITY DEFINER database function (the
- * only door through row-level security), then does the actual work inside a
- * normal tenant transaction where RLS applies again.
- *
- *  claim_next_job ──▶ withTenant(tenant) ──▶ assemble ──▶ compute ──▶ persist
- *        │                                                        │
- *        └── renew lease every 60s until ──────────────────────────┘
- *                                                                   finish_job
- *
- * Interruptions are expected (the worker runs on Spot): a lease expires, the
- * job becomes claimable again, and the next claim resumes from
- * `payroll_run_steps`. Nothing is ever written twice — every insert is
- * idempotent on its natural key.
  */
 import { hostname } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { log } from '../../api/src/common/logging.js';
 import { computePayrollRun, type ComputeInput, type PayrollPolicy } from '@hrms/payroll-engine';
@@ -25,11 +11,9 @@ import {
   configurePgDateParsers,
   createRunRow,
   loadEffectivePacks,
-  persistRunOutput,
   recordStep,
 } from '@hrms/payroll-runner';
 
-// Calendar dates must stay 'YYYY-MM-DD' strings — see the module comment.
 configurePgDateParsers();
 
 const isProd = process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production';
@@ -54,6 +38,7 @@ const config = {
   leaseSeconds: Number(process.env.WORKER_LEASE_SECONDS ?? 300),
   maxAttempts: Number(process.env.WORKER_MAX_ATTEMPTS ?? 5),
   poolMax: Number(process.env.PG_POOL_MAX ?? 4),
+  chunkSize: Number(process.env.WORKER_CHUNK_SIZE ?? 25),
 };
 
 const DEFAULT_POLICY: PayrollPolicy = {
@@ -75,6 +60,7 @@ interface JobPayload {
   entityId?: string;
   userId?: string;
   requestId?: string;
+  chunkSize?: number;
 }
 
 class WorkerDatabase {
@@ -88,10 +74,6 @@ class WorkerDatabase {
     });
   }
 
-  /**
-   * Work inside a tenant transaction. `set_config(..., true)` is transaction
-   * local, so the context cannot leak to another job on the same connection.
-   */
   async withTenant<T>(tenantId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
@@ -108,11 +90,6 @@ class WorkerDatabase {
     }
   }
 
-  /**
-   * Claim one job across ALL tenants. This is the single cross-tenant door:
-   * the function is SECURITY DEFINER and returns exactly one job's tenant id;
-   * every other query runs under the tenant's own RLS context.
-   */
   async claimNextJob(): Promise<{ id: bigint; tenantId: string; payload: JobPayload; attempts: number } | null> {
     const client = await this.pool.connect();
     try {
@@ -165,7 +142,6 @@ class WorkerDatabase {
     }
   }
 
-  /** Put a job back for another attempt (up to the maximum). */
   async requeue(jobId: bigint, tenantId: string, error: string, attempts: number): Promise<void> {
     await this.withTenant(tenantId, async (client) => {
       const nextStatus = attempts >= config.maxAttempts ? 'FAILED' : 'PENDING';
@@ -178,28 +154,36 @@ class WorkerDatabase {
     });
   }
 
+  async deferJob(jobId: bigint, tenantId: string): Promise<void> {
+    await this.withTenant(tenantId, async (client) => {
+      await client.query(
+        `UPDATE jobs
+            SET status = 'PENDING', worker_id = NULL, lease_until = NULL, attempts = 0, updated_at = now()
+          WHERE id = $1 AND tenant_id = $2`,
+        [jobId.toString(), tenantId],
+      );
+    });
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
   }
 }
 
-/**
- * Run one payroll job. The run row is created by the API when it enqueues; if
- * it is missing (a job queued outside the API) the worker creates it, so a job
- * is always self-sufficient.
- */
 async function runPayrollJob(
   db: WorkerDatabase,
   tenantId: string,
   payload: JobPayload,
-): Promise<{ employees: number }> {
+): Promise<{ employees: number; more: boolean; total: number }> {
   return db.withTenant(tenantId, async (client) => {
-    // 1. What are we computing?
     let runId = payload.runId;
     let periodStart = payload.period?.periodStart;
     let periodEnd = payload.period?.periodEnd;
     let entityId = payload.entityId;
     let employeeIds = payload.employeeIds ?? [];
+    let status: string | undefined;
+    let createdBy: string | null = payload.userId ?? null;
+    let chunkSize = payload.chunkSize ?? config.chunkSize;
 
     if (runId) {
       const run = await client.query<{
@@ -208,14 +192,21 @@ async function runPayrollJob(
         entity_id: string;
         engine_version: string;
         status: string;
+        total_employee_count: number;
+        computed_employee_count: number;
+        chunk_size: number | null;
+        created_by: string | null;
       }>(
-        `SELECT id, period_id, entity_id, engine_version, status
+        `SELECT id, period_id, entity_id, engine_version, status, total_employee_count, computed_employee_count, chunk_size, created_by
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [tenantId, runId],
       );
       const row = run.rows[0];
       if (row) {
         entityId = row.entity_id;
+        status = row.status;
+        chunkSize = row.chunk_size ?? chunkSize;
+        createdBy = row.created_by ?? createdBy;
         const period = await client.query<{ start_date: string; end_date: string }>(
           `SELECT start_date, end_date FROM payroll_periods WHERE tenant_id = $1 AND id = $2`,
           [tenantId, row.period_id],
@@ -232,13 +223,16 @@ async function runPayrollJob(
       throw new Error('job payload has no period and no run to read one from');
     }
 
-    // No employee list = every ACTIVE employee at the location the run covers.
     if (employeeIds.length === 0) {
       const all = await client.query<{ id: string }>(
-        `SELECT id FROM employees WHERE tenant_id = $1 AND status IN ('ACTIVE', 'NOTICE')`,
+        `SELECT id FROM employees WHERE tenant_id = $1 AND status IN ('ACTIVE', 'NOTICE') ORDER BY employee_code`,
         [tenantId],
       );
       employeeIds = all.rows.map((r) => r.id);
+    }
+
+    if (employeeIds.length === 0) {
+      throw new Error('no employees to pay');
     }
 
     if (!runId) {
@@ -268,61 +262,317 @@ async function runPayrollJob(
         tenantId,
         periodId: periodRow.rows[0]!.id,
         entityId,
-        // The actor is the user who queued the run; a worker-initiated run has
-        // no human actor and records NULL (created_by is a uuid column — a
-        // process name would not fit and must not be forced in).
-        userId: payload.userId ?? null,
+        userId: createdBy,
         engineVersion: '0.2.0',
       });
+      status = 'COMPUTING';
     }
+
+    // Terminal or already done: no-op.
+    if (status === 'COMPUTED' || status === 'APPROVED' || status === 'LOCKED' || status === 'PENDING_APPROVAL') {
+      await client.query(
+        `UPDATE payroll_runs SET total_employee_count = $2, computed_employee_count = $2 WHERE tenant_id = $1 AND id = $3`,
+        [tenantId, employeeIds.length, runId],
+      );
+      return { employees: 0, more: false, total: employeeIds.length };
+    }
+
+    // Allow retry of a failed run.
+    if (status === 'FAILED') {
+      await client.query(
+        `UPDATE payroll_runs SET status = 'COMPUTING', failed_at = NULL, failure_reason = NULL WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, runId],
+      );
+    }
+
+    await client.query(
+      `UPDATE payroll_runs
+          SET status = 'COMPUTING',
+              total_employee_count = $2,
+              chunk_size = COALESCE(chunk_size, $3)
+        WHERE tenant_id = $1 AND id = $4`,
+      [tenantId, employeeIds.length, chunkSize, runId],
+    );
+
+    // Already-done employees (resumability).
+    const doneRows = await client.query<{ employee_id: string }>(
+      `SELECT employee_id FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+      [tenantId, runId],
+    );
+    const doneSet = new Set(doneRows.rows.map((r) => r.employee_id));
+    const remaining = employeeIds.filter((id) => !doneSet.has(id));
 
     await recordStep({ client, tenantId, runId, step: 'compute', status: 'RUNNING' });
 
-    // 2. Assemble the inputs and the law.
-    const snapshots = await assembleSnapshots(
-      client,
-      employeeIds,
-      { periodStart, periodEnd },
-    );
+    if (remaining.length === 0) {
+      // Finalize: compute the full result hash and mark the run COMPUTED.
+      const snapshots = await assembleSnapshots(client, employeeIds, { periodStart, periodEnd });
+      const packs = await loadEffectivePacks(client);
+      const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
+        snapshot,
+        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
+        policy: DEFAULT_POLICY,
+        rulePacks: packs,
+      }));
+      const result = computePayrollRun(inputs, packs);
+
+      // Ensure every employee's payment obligation exists (idempotent).
+      for (const r of result.results) {
+        await client.query(
+          `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
+           VALUES ($1, $2, $3, $4, 'OPEN')
+           ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+          [tenantId, runId, r.employeeId, r.netPaise.toString()],
+        );
+      }
+
+      const manifest = {
+        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
+        entityId,
+        policy: null,
+        rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
+        engineVersion: '0.2.0',
+        inputHash: result.runHash,
+        resultHash: result.runHash,
+      };
+
+      await client.query(
+        `UPDATE payroll_runs
+            SET status = 'COMPUTED',
+                snapshot_hash = $2,
+                manifest = $4::jsonb,
+                input_hash = $5,
+                result_hash = $6,
+                computed_employee_count = $7,
+                failed_at = NULL,
+                failure_reason = NULL
+          WHERE tenant_id = $1 AND id = $3`,
+        [
+          tenantId,
+          result.runHash,
+          runId,
+          JSON.stringify(manifest),
+          result.runHash,
+          result.runHash,
+          employeeIds.length,
+        ],
+      );
+
+      await recordStep({
+        client,
+        tenantId,
+        runId,
+        step: 'compute',
+        status: 'DONE',
+        counts: {
+          employees: result.results.length,
+          grossPaise: result.totalGrossPaise.toString(),
+          netPaise: result.totalNetPaise.toString(),
+          blockers: result.blockers.length,
+          warnings: result.warnings.length,
+        },
+      });
+
+      if (createdBy) {
+        await client.query(
+          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
+           VALUES ($1, $2, 'payroll.run.computed', 'payroll_run', $3, $4::jsonb)`,
+          [
+            tenantId,
+            createdBy,
+            runId,
+            JSON.stringify({
+              engineVersion: '0.2.0',
+              employees: result.results.length,
+              runHash: result.runHash,
+              blockers: result.blockers.length,
+            }),
+          ],
+        );
+      }
+
+      return { employees: result.results.length, more: false, total: employeeIds.length };
+    }
+
+    // Process one bounded chunk.
+    const chunkIds = remaining.slice(0, chunkSize);
+    const snapshots = await assembleSnapshots(client, chunkIds, { periodStart, periodEnd });
     const packs = await loadEffectivePacks(client);
     const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
       snapshot,
-      period: {
-        periodStart,
-        periodEnd,
-        financialYear: payload.period?.financialYear ?? '2026-27',
-      },
+      period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
       policy: DEFAULT_POLICY,
       rulePacks: packs,
     }));
-
-    // 3. Compute and persist — one implementation, shared with the API.
     const result = computePayrollRun(inputs, packs);
-    await persistRunOutput({
-      client,
-      tenantId,
-      runId,
-      engineVersion: '0.2.0',
-      inputs,
-      result,
-    });
 
-    await recordStep({
-      client,
-      tenantId,
-      runId,
-      step: 'compute',
-      status: 'DONE',
-      counts: {
-        employees: result.results.length,
-        grossPaise: result.totalGrossPaise.toString(),
-        netPaise: result.totalNetPaise.toString(),
-        blockers: result.blockers.length,
-        warnings: result.warnings.length,
-      },
-    });
+    // Persist chunk outputs (idempotent).
+    for (const input of inputs) {
+      const employeeResult = result.results.find((e) => e.employeeId === input.snapshot.employeeId);
+      if (!employeeResult) continue;
 
-    return { employees: result.results.length };
+      await client.query(
+        `INSERT INTO payroll_inputs_snapshot
+           (tenant_id, run_id, employee_id, input_rev, payload, hash)
+         VALUES ($1, $2, $3, 1, $4::jsonb, $5)
+         ON CONFLICT (tenant_id, run_id, employee_id, input_rev) DO NOTHING`,
+        [
+          tenantId,
+          runId,
+          input.snapshot.employeeId,
+          JSON.stringify(input.snapshot, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
+          employeeResult.inputHash,
+        ],
+      );
+
+      let seq = 0;
+      for (const line of employeeResult.lines) {
+        await client.query(
+          `INSERT INTO payroll_lines
+             (tenant_id, run_id, employee_id, component_code, kind, amount_paisa, qty,
+              rate_paisa, formula_ref, trace, rule_pack_versions, seq)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
+           ON CONFLICT (tenant_id, run_id, employee_id, component_code, seq) DO NOTHING`,
+          [
+            tenantId,
+            runId,
+            input.snapshot.employeeId,
+            line.code,
+            line.kind === 'INFORMATIONAL' ? 'INFO' : line.kind,
+            line.amountPaise.toString(),
+            line.quantity ?? null,
+            line.rate?.toString() ?? null,
+            line.trace?.formula ?? null,
+            JSON.stringify(line.trace ?? {}, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
+            JSON.stringify(employeeResult.rulePackVersions),
+            seq++,
+          ],
+        );
+      }
+
+      await client.query(
+        `INSERT INTO payroll_statements
+           (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
+            employer_cost_paisa, output_hash, result)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+         ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+        [
+          tenantId,
+          runId,
+          input.snapshot.employeeId,
+          employeeResult.grossPaise.toString(),
+          employeeResult.employeeDeductionsPaise.toString(),
+          employeeResult.netPaise.toString(),
+          employeeResult.employerContributionsPaise.toString(),
+          employeeResult.outputHash,
+          JSON.stringify(employeeResult, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
+        ],
+      );
+
+      await client.query(
+        `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
+         VALUES ($1, $2, $3, $4, 'OPEN')
+         ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+        [tenantId, runId, input.snapshot.employeeId, employeeResult.netPaise.toString()],
+      );
+    }
+
+    const newDone = employeeIds.length - remaining.length + chunkIds.length;
+    await client.query(
+      `UPDATE payroll_runs SET computed_employee_count = $2 WHERE tenant_id = $1 AND id = $3`,
+      [tenantId, newDone, runId],
+    );
+
+    const isLastChunk = remaining.length <= chunkIds.length;
+
+    if (isLastChunk) {
+      // Finalize: compute the full result hash and mark the run COMPUTED.
+      const allSnapshots = await assembleSnapshots(client, employeeIds, { periodStart, periodEnd });
+      const allPacks = await loadEffectivePacks(client);
+      const allInputs: ComputeInput[] = allSnapshots.map((snapshot) => ({
+        snapshot,
+        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
+        policy: DEFAULT_POLICY,
+        rulePacks: allPacks,
+      }));
+      const finalResult = computePayrollRun(allInputs, allPacks);
+
+      const manifest = {
+        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
+        entityId,
+        policy: null,
+        rulePacks: allPacks.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
+        engineVersion: '0.2.0',
+        inputHash: finalResult.runHash,
+        resultHash: finalResult.runHash,
+      };
+
+      await client.query(
+        `UPDATE payroll_runs
+            SET status = 'COMPUTED',
+                snapshot_hash = $2,
+                manifest = $4::jsonb,
+                input_hash = $5,
+                result_hash = $6,
+                computed_employee_count = $7,
+                failed_at = NULL,
+                failure_reason = NULL
+          WHERE tenant_id = $1 AND id = $3`,
+        [
+          tenantId,
+          finalResult.runHash,
+          runId,
+          JSON.stringify(manifest),
+          finalResult.runHash,
+          finalResult.runHash,
+          employeeIds.length,
+        ],
+      );
+
+      await recordStep({
+        client,
+        tenantId,
+        runId,
+        step: 'compute',
+        status: 'DONE',
+        counts: {
+          employees: finalResult.results.length,
+          grossPaise: finalResult.totalGrossPaise.toString(),
+          netPaise: finalResult.totalNetPaise.toString(),
+          blockers: finalResult.blockers.length,
+          warnings: finalResult.warnings.length,
+        },
+      });
+
+      if (createdBy) {
+        await client.query(
+          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
+           VALUES ($1, $2, 'payroll.run.computed', 'payroll_run', $3, $4::jsonb)`,
+          [
+            tenantId,
+            createdBy,
+            runId,
+            JSON.stringify({
+              engineVersion: '0.2.0',
+              employees: finalResult.results.length,
+              runHash: finalResult.runHash,
+              blockers: finalResult.blockers.length,
+            }),
+          ],
+        ).catch(() => undefined);
+      }
+    } else {
+      await recordStep({
+        client,
+        tenantId,
+        runId,
+        step: 'compute',
+        status: 'RUNNING',
+        counts: { employeesDone: newDone, employeesTotal: employeeIds.length },
+      });
+    }
+
+    return { employees: chunkIds.length, more: !isLastChunk, total: employeeIds.length };
   });
 }
 
@@ -356,12 +606,6 @@ async function main(): Promise<void> {
   log('info', 'worker stopped');
 }
 
-/**
- * Claim and process exactly one job. Returns false when there is nothing to do.
- *
- * Exported so the whole loop is testable without starting the process: the
- * integration test provisions a tenant, queues a job and calls this once.
- */
 export async function processNextJob(
   db: WorkerDatabase,
   onJobStart?: (jobId: bigint) => void,
@@ -380,7 +624,11 @@ export async function processNextJob(
   const requestId = job.payload?.requestId;
   try {
     const outcome = await runPayrollJob(db, job.tenantId, job.payload);
-    await db.finishJob(job.id, 'DONE');
+    if (outcome.more) {
+      await db.deferJob(job.id, job.tenantId);
+    } else {
+      await db.finishJob(job.id, 'DONE');
+    }
     log('info', 'worker job done', {
       requestId,
       jobId: String(job.id),
@@ -398,9 +646,6 @@ export async function processNextJob(
       error: message,
       durationMs: Date.now() - startedAt,
     });
-    // Retryable: put it back until the attempt limit, then it is FAILED and
-    // visible to a human. A crashed worker loses the lease and the job is
-    // reclaimed automatically.
     await db.requeue(job.id, job.tenantId, message, job.attempts).catch((requeueError) => {
       log('error', 'worker requeue failed', {
         requestId,
@@ -408,17 +653,41 @@ export async function processNextJob(
         error: requeueError instanceof Error ? requeueError.message : String(requeueError),
       });
     });
+    // If exhausted, mark the run FAILED with the reason.
+    if (job.attempts >= config.maxAttempts && job.payload?.runId) {
+      try {
+        await db.withTenant(job.tenantId, async (client) => {
+          await client.query(
+            `UPDATE payroll_runs
+                SET status = 'FAILED', failed_at = now(), failure_reason = $3
+              WHERE tenant_id = $1 AND id = $2 AND status = 'COMPUTING'`,
+            [job.tenantId, job.payload.runId, message.slice(0, 500)],
+          );
+          await recordStep({
+            client,
+            tenantId: job.tenantId,
+            runId: job.payload.runId,
+            step: 'compute',
+            status: 'FAILED',
+            error: message.slice(0, 500),
+          });
+        });
+      } catch (markError) {
+        log('error', 'mark run failed error', { error: markError instanceof Error ? markError.message : String(markError) });
+      }
+    }
   }
   return true;
 }
 
 export { WorkerDatabase, config as workerConfig };
 
-// Start the loop only when run as a process, never on import — the integration
-// test imports processNextJob and drives one job at a time.
 const isEntryPoint =
   process.argv[1] !== undefined &&
-  import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`;
+  // pathToFileURL percent-encodes the path: a path with a space in it ("C:\Program
+  // Files\..." or a project folder with a space) produces a URL that differs
+  // from import.meta.url, and the worker would silently never start.
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isEntryPoint) {
   void main();
 }

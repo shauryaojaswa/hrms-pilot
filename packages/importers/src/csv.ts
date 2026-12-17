@@ -84,3 +84,19 @@ export function col(rec: Record<string, string>, ...names: string[]): string {
   }
   return '';
 }
+
+/**
+ * The header that matched, not the value.
+ *
+ * A caller needs it to tell a rupee column from a paise one: the same field
+ * can be spelled "Declared Rent" (rupees) or "hra_monthly_rent_paisa" (already
+ * paise), and reading the second as if it were the first is a hundredfold
+ * error.
+ */
+export function colKey(rec: Record<string, string>, ...names: string[]): string {
+  for (const n of names) {
+    const key = Object.keys(rec).find((k) => k.toLowerCase() === n.toLowerCase());
+    if (key && rec[key] !== undefined && rec[key] !== '') return key;
+  }
+  return '';
+}

@@ -85,13 +85,13 @@ and every step is timed.**
 
 | Step | What happened | Time |
 |---|---|---|
-| Import | 200 employees, 200 salary versions and 6,000 attendance days from a 6,000-row CSV | 10292 ms |
-| Bank accounts | 200 accounts created and 200 approved (a second person each time) | 3151 ms |
-| **Payroll run** | **200 employees computed, frozen, persisted** | **5233 ms** |
-| Approval | a second user, after acknowledging the warnings (TDS_INPUT_MISSING, BONUS_DAYS_UNKNOWN) | 139 ms |
-| Lock | the run frozen | 55 ms |
-| Bank file | 200 payment lines, control total 468463267 paise | 489 ms |
-| **Total** | the whole cycle | **19360 ms** |
+| Import | 200 employees, 200 salary versions and 6,000 attendance days from a 6,000-row CSV | 8191 ms |
+| Bank accounts | 200 accounts created and 200 approved (a second person each time) | 2899 ms |
+| Payroll run | enqueued, then computed by the worker in bounded chunks of 25 | 48 ms + **9448 ms** |
+| Approval | a second user, after acknowledging the warnings (TDS_INPUT_MISSING, BONUS_DAYS_UNKNOWN) | 162 ms |
+| Lock | the run frozen | 105 ms |
+| Bank file | 200 payment lines, control total 468463267 paise | 723 ms |
+| **Total** | the whole cycle | **12128 ms** |
 
 The money has to add up, and it does:
 
@@ -103,9 +103,10 @@ The money has to add up, and it does:
 | Every statement has lines | ok (1851 lines) |
 | Every line has a trace | ok (1851 traced) |
 
-**What this does not prove.** The run is computed inside the request, not by the worker, so a
-200-employee month is one transaction on one API process: at 5.2 s it is inside any sensible
-target, but the worker path (resumable, chunked, per-tenant fair) is not what was measured.
+**What this does not prove.** The worker path IS what was measured: the run is enqueued,
+computed in chunks of 25 employees, and finalised only on the last chunk. What is not measured
+is a worker under load with several tenants at once, and a run that fails halfway and is
+resumed.
 The CSV carried no TDS declarations, so every employee raised `TDS_INPUT_MISSING`, and no
 establishment type was given, so `BONUS_DAYS_UNKNOWN` was raised as well: both were
 acknowledged by the approver rather than assumed away. The bank file layout is our own CSV
