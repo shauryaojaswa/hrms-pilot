@@ -17,11 +17,12 @@
  * Account numbers: read from employee_bank_accounts (ACTIVE + primary), used
  * only to build the file body, and stored/returned elsewhere exclusively masked.
  */
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
+import { FEATURE, tenantHasFeature } from '../common/feature-flags.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import {
   BANK_FORMATS,
@@ -280,6 +281,15 @@ export class BankService {
     if (!isUuid(batchId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(context.tenantId, async (client) => {
       const row = await this.lockBatch(client, context.tenantId, batchId);
+      // The file may only leave the building once the bank has confirmed the
+      // layout: the formats are ours until then, and an unvalidated file that
+      // moves money is a payment nobody can trace.
+      if (!(await tenantHasFeature(client, context.tenantId, FEATURE.bankPayment))) {
+        throw new ForbiddenException(
+          'Sending a bank file is switched off for this tenant until the bank has confirmed the file layout. ' +
+            'Generate the file to check it, and switch on the bank_payment feature when the bank agrees.',
+        );
+      }
       // Maker-checker: the person who hands the money over must not be the
       // person who built the file. One actor who can both generate and send is
       // one actor who can pay the payroll without a second pair of eyes.

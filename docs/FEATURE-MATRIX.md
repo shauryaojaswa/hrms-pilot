@@ -38,9 +38,9 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
 | Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
-| Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | - | yes | yes | **no bank template** | **UNVERIFIED** - must stay disabled for payment | The layouts are coded but no bank has confirmed them: obtain a template and a validation contact |
+| Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED, gated** | the layouts are coded but no bank has confirmed them: every export says so in its response, and sending a file is switched off for a tenant until the bank_payment feature is on | a bank template and a validation contact |
 | Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
-| Statutory exports (ECR/ESI/PT/LWF/24Q/register) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no portal run** | **UNVERIFIED** — ECR layout corrected; ESI/24Q wrong format | Obtain templates |
+| Statutory exports (ECR/ESI/PT/LWF/24Q/register) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED** | ECR is in the published `#~#` layout; ESI must be an `.xls` with 6 columns and 24Q is fixed-width + FVU (Form 138) - every export response says its layout is unvalidated | portal logins and the exact templates |
 | Compliance calendar / challan status | yes | n/a | yes | yes | - | yes | - | **DONE** | what is due, when and whether it has been filed; the amount comes from the run, never recomputed; a filing keeps its reference and a correction keeps the earlier record; a filing with a different amount shows the difference in paise; the file formats stay marked unverified | - |
 | Parallel-run reconciliation workspace | — | — | — | — | — | — | — | **MISSING** | Phase 2 (the go-live gate) |
 
@@ -71,7 +71,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
 | Server-side authorization on every route | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Role checks added to sensitive reads; scope-level (per-entity) authorisation still to come |
 | Sensitive-data masking / encryption | **PARTIAL** | bank numbers masked; no field encryption | Phase 1 |
-| DPDP workflows (notice/consent/retention/erasure) | **MISSING** | — | Phase 1 |
+| DPDP workflows (notice/consent/retention/erasure) | yes | n/a | yes | yes | - | yes | - | **DONE** | the privacy notice is versioned and a consent records the version; a withdrawal is recorded, never deleted; an access request answers what is held; an erasure request erases the biometric punches and KEEPS the payroll records, with the 8-year books-and-records floor and the law written into the answer | - |
 | Idempotency keys on mutations | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | Payroll runs are idempotent by request hash and payments by obligation ledger; other mutations still need keys |
 | Worker: leased, resumable jobs | **DONE** (logic) | end-to-end job test | Queue real runs (Phase 2) |
 | Deployment env contract (Terraform and code) | yes | n/a | yes | yes | - | yes | - | **DONE** | DATABASE_URL (owner) and APP_DATABASE_URL (app role via PgBouncer) now match on both sides; CI checks it |
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **106 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **110 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

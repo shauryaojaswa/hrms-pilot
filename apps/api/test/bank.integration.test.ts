@@ -214,6 +214,22 @@ describe('bank disbursement', () => {
     const batchId = batch.id;
     const lineId = batch.lines[0]!.id;
 
+    // The file may not leave the building before the bank has confirmed the
+    // layout: the format is ours until then.
+    const blocked = await call(`/v1/bank-files/${batchId}/send`, {
+      method: 'POST',
+      userId: USER_2,
+      roles: ['payroll.bank'],
+    });
+    expect(blocked.status).toBe(403);
+    expect(String(blocked.json?.message ?? '')).toMatch(/bank_payment|confirmed the file layout/i);
+
+    // The tenant switches the payment on - the bank has confirmed the format.
+    await owner.query(
+      `UPDATE tenants SET feature_flags = jsonb_set(feature_flags, '{bank_payment}', 'true'::jsonb) WHERE id = $1`,
+      [tenant],
+    );
+
     // The generator cannot send their own file: one actor who can both build
     // and send is one actor who can pay the payroll without a second pair of
     // eyes.

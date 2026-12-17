@@ -196,7 +196,19 @@ export class ExportsService {
 
   async build(context: TenantContext, kind: ExportKind, runId: string): Promise<ExportFile> {
     const run = await this.loadRun(context, runId);
-    return BUILDERS[kind](run);
+    const file = BUILDERS[kind](run);
+    // Every statutory file says, in the response, that its layout has not been
+    // validated against the portal. A file that looks official but has never
+    // been checked is the most dangerous thing this product can hand a user.
+    return {
+      ...file,
+      verification: {
+        status: 'UNVERIFIED',
+        note:
+          'This layout has not been validated against the portal or the bank. ' +
+          'Check it with the portal before you file it.',
+      },
+    };
   }
 
   private async loadRun(context: TenantContext, runId: string): Promise<ExportRun> {

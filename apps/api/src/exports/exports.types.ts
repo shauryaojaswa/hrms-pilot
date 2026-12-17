@@ -62,4 +62,15 @@ export interface ExportFile {
   filename: string;
   contentType: string;
   content: string;
+  /**
+   * Whether the layout has been validated against the portal.
+   *
+   * `UNVERIFIED` until somebody has checked the file with the portal: a file
+   * that looks official but has never been checked is the most dangerous thing
+   * this product can hand a user.
+   */
+  verification?: {
+    status: 'UNVERIFIED' | 'VERIFIED';
+    note: string;
+  };
 }
