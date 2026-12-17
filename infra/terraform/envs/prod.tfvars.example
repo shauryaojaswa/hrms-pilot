@@ -1,0 +1,28 @@
+# prod: Multi-AZ RDS, PITR, 30-day backups, deletion protection, HTTPS mandatory.
+# Copy to envs/prod.tfvars, fill the domain/cert and apply.
+environment = "prod"
+
+domain_name     = "hrms.example.com"
+certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/22222222-2222-2222-2222-222222222222"
+app_origin      = "" # defaults to https://<domain_name>
+
+image_tag = "v1"
+
+# prod shape: Multi-AZ + PITR are derived from environment == "prod"
+rds_instance_class        = "db.t4g.medium"
+rds_allocated_storage     = 20
+rds_max_allocated_storage = 100
+
+api_desired_count = 1
+api_max_capacity  = 4
+
+worker_desired_count = 1
+worker_max_capacity  = 2
+
+pgbouncer_default_pool_size = 25
+pgbouncer_max_client_conn   = 300
+
+log_retention_days = 90
+alarm_email        = "platform@example.com"
+cognito_domain_prefix = "hrms-prod-example"
+waf_rate_limit     = 2000

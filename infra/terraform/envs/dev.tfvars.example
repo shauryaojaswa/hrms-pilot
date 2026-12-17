@@ -1,0 +1,22 @@
+# dev: cheapest shape. Copy to envs/dev.tfvars and apply with
+#   terraform -chdir=infra/terraform apply -var-file=envs/dev.tfvars
+environment = "dev"
+
+domain_name     = "dev.hrms.example.com"
+certificate_arn = ""                      # HTTP-only is fine for dev
+app_origin      = "http://localhost:3000"  # local SPA
+
+image_tag = "v1"
+
+rds_instance_class       = "db.t4g.micro"
+rds_allocated_storage    = 20
+rds_max_allocated_storage = 100
+
+task_cpu    = 512
+task_memory = 1024
+
+api_desired_count = 1
+api_max_capacity  = 2
+
+log_retention_days = 30
+alarm_email        = ""

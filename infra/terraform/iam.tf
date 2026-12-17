@@ -63,9 +63,9 @@ data "aws_iam_policy_document" "ecs_execution" {
 
   # Only the two database secrets exist for the app; nothing else is readable.
   statement {
-    sid       = "ReadDatabaseSecretsOnly"
-    effect    = "Allow"
-    actions   = ["secretsmanager:GetSecretValue"]
+    sid     = "ReadDatabaseSecretsOnly"
+    effect  = "Allow"
+    actions = ["secretsmanager:GetSecretValue"]
     resources = [
       aws_secretsmanager_secret.database_url.arn,
       aws_secretsmanager_secret.database_direct_url.arn,

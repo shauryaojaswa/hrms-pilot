@@ -7,3 +7,10 @@ dist/
 coverage/
 db/.data/
 typecheck.log
+
+# Terraform provider cache and plan outputs
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log

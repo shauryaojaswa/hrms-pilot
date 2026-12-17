@@ -1,0 +1,413 @@
+# ---------------------------------------------------------------------------
+# ECS Fargate: api, worker, PgBouncer
+#
+# One ECR repository holds the API image; the worker runs the same image with
+# a different command. Everything runs in the private subnets with no public
+# IPs.
+# ---------------------------------------------------------------------------
+
+resource "aws_ecr_repository" "api" {
+  name                 = "${local.name_prefix}-api"
+  image_tag_mutability = "IMMUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
+}
+
+resource "aws_ecr_lifecycle_policy" "api" {
+  repository = aws_ecr_repository.api.name
+
+  policy = jsonencode({
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep only the last 10 images"
+        selection = {
+          tagStatus   = "any"
+          countType   = "imageCountMoreThan"
+          countNumber = 10
+        }
+        action = {
+          type = "expire"
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_ecs_cluster" "main" {
+  name = "${local.name_prefix}-cluster"
+
+  setting {
+    name  = "containerInsights"
+    value = "enabled"
+  }
+}
+
+resource "aws_cloudwatch_log_group" "api" {
+  name              = "/ecs/${local.name_prefix}/api"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_cloudwatch_log_group" "worker" {
+  name              = "/ecs/${local.name_prefix}/worker"
+  retention_in_days = var.log_retention_days
+}
+
+resource "aws_cloudwatch_log_group" "pgbouncer" {
+  name              = "/ecs/${local.name_prefix}/pgbouncer"
+  retention_in_days = var.log_retention_days
+}
+
+# PgBouncer is reachable at pgbouncer.<namespace>:6432 through Cloud Map, so
+# the DATABASE_URL never depends on a task IP.
+resource "aws_service_discovery_private_dns_namespace" "internal" {
+  name        = "${local.name_prefix}.internal"
+  description = "Internal service discovery for ${local.name_prefix}"
+  vpc         = aws_vpc.main.id
+}
+
+resource "aws_service_discovery_service" "pgbouncer" {
+  name = "pgbouncer"
+
+  dns_config {
+    namespace_id = aws_service_discovery_private_dns_namespace.internal.id
+
+    dns_records {
+      ttl  = 10
+      type = "A"
+    }
+
+    routing_policy = "MULTIVALUE"
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Task definitions
+# ---------------------------------------------------------------------------
+
+resource "aws_ecs_task_definition" "api" {
+  family                   = "${local.name_prefix}-api"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_api.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "api"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
+      essential = true
+      cpu       = var.task_cpu
+      memory    = var.task_memory
+
+      portMappings = [
+        {
+          containerPort = var.api_container_port
+          hostPort      = var.api_container_port
+          protocol      = "tcp"
+        }
+      ]
+
+      environment = [
+        { name = "NODE_ENV", value = var.environment },
+        { name = "PORT", value = tostring(var.api_container_port) },
+        { name = "AWS_REGION", value = var.aws_region },
+        { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
+        { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
+        { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },
+        { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
+        { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
+        { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
+      ]
+
+      secrets = [
+        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
+        { name = "DIRECT_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.api.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "api"
+        }
+      }
+
+      healthCheck = {
+        command     = ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:${var.api_container_port}/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+        interval    = 30
+        timeout     = 5
+        retries     = 3
+        startPeriod = 60
+      }
+    }
+  ])
+}
+
+resource "aws_ecs_task_definition" "worker" {
+  family                   = "${local.name_prefix}-worker"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_worker.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "worker"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.image_tag}"
+      essential = true
+      cpu       = var.task_cpu
+      memory    = var.task_memory
+      command   = var.worker_command
+
+      environment = [
+        { name = "NODE_ENV", value = var.environment },
+        { name = "WORKER_MODE", value = "true" },
+        { name = "AWS_REGION", value = var.aws_region },
+        { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
+        { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
+        { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },
+        { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
+        { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
+        { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
+      ]
+
+      secrets = [
+        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
+        { name = "DIRECT_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.worker.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "worker"
+        }
+      }
+    }
+  ])
+}
+
+resource "aws_ecs_task_definition" "pgbouncer" {
+  family                   = "${local.name_prefix}-pgbouncer"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.pgbouncer_cpu
+  memory                   = var.pgbouncer_memory
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "pgbouncer"
+      image     = var.pgbouncer_image
+      essential = true
+      cpu       = var.pgbouncer_cpu
+      memory    = var.pgbouncer_memory
+
+      portMappings = [
+        {
+          containerPort = local.pgbouncer_port
+          hostPort      = local.pgbouncer_port
+          protocol      = "tcp"
+        }
+      ]
+
+      environment = [
+        { name = "DB_HOST", value = aws_db_instance.main.address },
+        { name = "DB_PORT", value = "5432" },
+        { name = "DB_NAME", value = var.db_name },
+        { name = "DB_USER", value = var.db_app_username },
+        # Transaction pooling is mandatory: the app issues
+        # SET LOCAL app.tenant_id per transaction, and session-level state
+        # must never leak between clients.
+        { name = "POOL_MODE", value = "transaction" },
+        { name = "AUTH_TYPE", value = "scram-sha-256" },
+        { name = "MAX_CLIENT_CONN", value = tostring(var.pgbouncer_max_client_conn) },
+        { name = "DEFAULT_POOL_SIZE", value = tostring(var.pgbouncer_default_pool_size) },
+        { name = "MIN_POOL_SIZE", value = "2" },
+        { name = "RESERVE_POOL_SIZE", value = "5" },
+        # rds.force_ssl = 1, so the pooler must speak TLS to Postgres.
+        { name = "SERVER_TLS_SSLMODE", value = "require" },
+        { name = "IGNORE_STARTUP_PARAMETERS", value = "extra_float_digits" },
+        { name = "SERVER_RESET_QUERY", value = "DISCARD ALL" },
+        { name = "LOG_CONNECTIONS", value = "0" },
+        { name = "LOG_DISCONNECTIONS", value = "0" },
+      ]
+
+      secrets = [
+        { name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DB_PASSWORD::" },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.pgbouncer.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "pgbouncer"
+        }
+      }
+    }
+  ])
+}
+
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
+
+resource "aws_ecs_service" "api" {
+  name            = "api"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.api.arn
+  desired_count   = var.api_desired_count
+  launch_type     = "FARGATE"
+
+  health_check_grace_period_seconds = 60
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.api.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.api.arn
+    container_name   = "api"
+    container_port   = var.api_container_port
+  }
+
+  depends_on = [aws_lb_listener_rule.api]
+}
+
+resource "aws_ecs_service" "worker" {
+  name            = "worker"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.worker.arn
+  desired_count   = var.worker_desired_count
+  launch_type     = "FARGATE"
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.worker.id]
+    assign_public_ip = false
+  }
+}
+
+resource "aws_ecs_service" "pgbouncer" {
+  name            = "pgbouncer"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.pgbouncer.arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = aws_subnet.private[*].id
+    security_groups  = [aws_security_group.pgbouncer.id]
+    assign_public_ip = false
+  }
+
+  service_registries {
+    registry_arn = aws_service_discovery_service.pgbouncer.arn
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Autoscaling: CPU target tracking, never below one task (no scale-to-zero).
+# ---------------------------------------------------------------------------
+
+resource "aws_appautoscaling_target" "api" {
+  service_namespace  = "ecs"
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.api.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  min_capacity       = 1
+  max_capacity       = var.api_max_capacity
+}
+
+resource "aws_appautoscaling_policy" "api_cpu" {
+  name               = "${local.name_prefix}-api-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.api.resource_id
+  scalable_dimension = aws_appautoscaling_target.api.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.api.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = 60
+    scale_in_cooldown  = 300
+    scale_out_cooldown = 60
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+resource "aws_appautoscaling_target" "worker" {
+  service_namespace  = "ecs"
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.worker.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  min_capacity       = 1
+  max_capacity       = var.worker_max_capacity
+}
+
+resource "aws_appautoscaling_policy" "worker_cpu" {
+  name               = "${local.name_prefix}-worker-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.worker.resource_id
+  scalable_dimension = aws_appautoscaling_target.worker.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.worker.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = 70
+    scale_in_cooldown  = 300
+    scale_out_cooldown = 60
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_cpu" {
+  alarm_name        = "${local.name_prefix}-api-cpu-high"
+  alarm_description = "API service CPU above 80% for 10 minutes"
+  namespace         = "AWS/ECS"
+  metric_name       = "CPUUtilization"
+  dimensions = {
+    ClusterName = aws_ecs_cluster.main.name
+    ServiceName = aws_ecs_service.api.name
+  }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = 80
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}

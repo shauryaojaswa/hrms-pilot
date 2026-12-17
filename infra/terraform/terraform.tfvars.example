@@ -1,0 +1,45 @@
+# Copy to terraform.tfvars (never commit real values) or pass with -var-file.
+# Every variable from variables.tf is listed here with its default behaviour.
+
+# --- General ---------------------------------------------------------------
+aws_region  = "ap-south-1" # fixed: DPDP data residency (Mumbai only)
+project     = "hrms"       # resource-name prefix
+environment = "dev"        # dev | staging | prod
+
+# --- Networking ------------------------------------------------------------
+vpc_cidr = "10.0.0.0/16" # /20 public, /20 private and /20 database subnets per AZ
+
+# --- Domain, ALB and TLS ---------------------------------------------------
+domain_name     = "hrms.example.com" # SPA host; no https:// prefix
+certificate_arn = ""                # ACM cert ARN in ap-south-1; empty = HTTP-only dev mode
+app_origin      = ""                # empty = https://<domain_name>; set for localhost dev
+
+# --- Images and sizing -----------------------------------------------------
+image_tag          = "v1"                       # immutable ECR tag, never "latest"
+api_container_port = 3000                       # NestJS listen port / ALB target port
+worker_command     = ["node", "dist/worker.js"] # worker entrypoint in the shared image
+pgbouncer_image    = "edoburu/pgbouncer:latest" # pin a concrete tag in real envs
+task_cpu           = 512                       # 0.5 vCPU for api and worker
+task_memory        = 1024                      # 1 GiB for api and worker
+pgbouncer_cpu      = 256
+pgbouncer_memory   = 512
+api_desired_count  = 1
+api_max_capacity   = 4
+worker_desired_count = 1
+worker_max_capacity  = 2
+pgbouncer_default_pool_size = 20
+pgbouncer_max_client_conn   = 200
+
+# --- RDS -------------------------------------------------------------------
+rds_instance_class        = "db.t4g.micro" # prod: db.t4g.medium
+rds_allocated_storage     = 20
+rds_max_allocated_storage  = 100
+db_name                   = "hrms"
+db_master_username        = "hrms_admin"
+db_app_username           = "hrms_app"
+
+# --- Observability, Cognito and WAF ---------------------------------------
+log_retention_days  = 30 # prod: 90
+alarm_email         = ""  # set to receive alarm emails
+cognito_domain_prefix = "" # empty = hrms-<env>-<account id>
+waf_rate_limit      = 2000 # requests per IP per 5 minutes

@@ -100,6 +100,17 @@ variable "image_tag" {
   }
 }
 
+variable "api_container_port" {
+  description = "Port the NestJS API listens on inside the container; used by the ALB target group too."
+  type        = number
+  default     = 3000
+
+  validation {
+    condition     = var.api_container_port > 0 && var.api_container_port < 65536
+    error_message = "api_container_port must be a valid TCP port (1-65535)."
+  }
+}
+
 variable "worker_command" {
   description = "Command that turns the shared API image into the worker process."
   type        = list(string)
@@ -124,7 +135,7 @@ variable "task_cpu" {
 }
 
 variable "task_memory" {
-  description = "Fargate memory (MiB) for the api and worker tasks."
+  description = "Fargate memory (MiB) for the api and worker tasks. Must be a valid Fargate cpu/memory combination (512 CPU supports 1024-4096)."
   type        = number
   default     = 1024
 }

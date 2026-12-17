@@ -1,0 +1,18 @@
+# staging: production-like topology, small instance. Copy to envs/staging.tfvars.
+environment = "staging"
+
+domain_name     = "staging.hrms.example.com"
+certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+app_origin      = "" # defaults to https://<domain_name>
+
+image_tag = "v1"
+
+rds_instance_class        = "db.t4g.micro"
+rds_allocated_storage     = 20
+rds_max_allocated_storage = 100
+
+api_desired_count = 1
+api_max_capacity  = 2
+
+log_retention_days = 30
+alarm_email        = "platform@example.com"

@@ -35,8 +35,9 @@ resource "aws_db_parameter_group" "main" {
 
   # Payroll, statutory ids and payslips must never cross the wire in clear text.
   parameter {
-    name  = "rds.force_ssl"
-    value = "1"
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot"
   }
 
   # PgBouncer compatibility (transaction pooling):
@@ -46,8 +47,9 @@ resource "aws_db_parameter_group" "main" {
   # - a transaction left open must be killed so session state (including
   #   SET LOCAL app.tenant_id) cannot outlive its transaction.
   parameter {
-    name  = "max_prepared_transactions"
-    value = "0"
+    name         = "max_prepared_transactions"
+    value        = "0"
+    apply_method = "pending-reboot"
   }
 
   parameter {
@@ -57,7 +59,7 @@ resource "aws_db_parameter_group" "main" {
 
   parameter {
     name  = "statement_timeout"
-    value = "30000"
+    value = "120000"
   }
 
   parameter {
@@ -109,13 +111,13 @@ resource "aws_db_instance" "main" {
   performance_insights_retention_period = 7
   enabled_cloudwatch_logs_exports       = ["postgresql"]
 
-  auto_minor_version_upgrade = true
+  auto_minor_version_upgrade  = true
   allow_major_version_upgrade = false
   apply_immediately           = !local.is_prod
 
   deletion_protection       = local.is_prod
   skip_final_snapshot       = !local.is_prod
-  final_snapshot_identifier = "${local.name_prefix}-final"
+  final_snapshot_identifier = local.is_prod ? "${local.name_prefix}-final" : null
 
   tags = {
     Name = "${local.name_prefix}-postgres"
