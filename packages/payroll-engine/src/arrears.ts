@@ -1,0 +1,89 @@
+/**
+ * Arrears: the payoff of effective-dated data.
+ *
+ * When a fact changes for a period that is already LOCKED (a backdated salary
+ * revision, an attendance regularisation after the payroll lock), we do not
+ * edit history. We recompute the affected period under ITS OWN rule-pack and
+ * engine versions and post the difference as arrears in the current run.
+ */
+import { paise, type Paise } from '@hrms/money';
+import type { ComponentKind, OneTimeEntry, PayrollResult } from './types.js';
+
+const ZERO = paise(0);
+
+export interface ArrearsDelta {
+  code: string;
+  name: string;
+  kind: ComponentKind;
+  deltaPaise: Paise;
+}
+
+export interface ArrearsResult {
+  employeeId: string;
+  deltas: ArrearsDelta[];
+  netDeltaPaise: Paise;
+}
+
+function aggregate(result: PayrollResult): Map<string, { name: string; kind: ComponentKind; amount: Paise }> {
+  const map = new Map<string, { name: string; kind: ComponentKind; amount: Paise }>();
+  for (const line of result.lines) {
+    if (line.kind === 'INFORMATIONAL') continue;
+    const key = `${line.kind}::${line.code}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.amount = (existing.amount + line.amountPaise) as Paise;
+    } else {
+      map.set(key, { name: line.name, kind: line.kind, amount: line.amountPaise });
+    }
+  }
+  return map;
+}
+
+/**
+ * Difference between what was PAID (locked run) and what SHOULD have been paid
+ * (recomputation with corrected facts, same rule-pack versions).
+ */
+export function diffPayrollResults(locked: PayrollResult, recomputed: PayrollResult): ArrearsResult {
+  const before = aggregate(locked);
+  const after = aggregate(recomputed);
+  const keys = new Set([...before.keys(), ...after.keys()]);
+  const deltas: ArrearsDelta[] = [];
+
+  for (const key of [...keys].sort()) {
+    const old = before.get(key);
+    const now = after.get(key);
+    const delta = ((now?.amount ?? ZERO) - (old?.amount ?? ZERO)) as Paise;
+    if (delta === ZERO) continue;
+    const reference = now ?? old!;
+    deltas.push({ code: reference.name === '' ? key : key.split('::')[1]!, name: reference.name, kind: reference.kind, deltaPaise: delta });
+  }
+
+  return {
+    employeeId: locked.employeeId,
+    deltas,
+    netDeltaPaise: (recomputed.netPaise - locked.netPaise) as Paise,
+  };
+}
+
+/**
+ * Convert arrears deltas into one-time entries for the CURRENT open run.
+ *
+ * Statutory bases are deliberately excluded: PF/ESI on arrears follow the
+ * rules of the period in which arrears are PAID, and the rule-pack decides
+ * that — not a blanket assumption here.
+ */
+export function arrearsToOneTimeEntries(result: ArrearsResult, periodLabel: string): OneTimeEntry[] {
+  return result.deltas
+    .filter((delta) => delta.kind === 'EARNING' || delta.kind === 'DEDUCTION')
+    .map((delta) => ({
+      code: `ARREARS_${delta.code}`,
+      name: `Arrears — ${delta.name} (${periodLabel})`,
+      kind: delta.kind === 'EARNING' ? ('EARNING' as const) : ('DEDUCTION' as const),
+      amountPaise: delta.deltaPaise < ZERO ? ((-delta.deltaPaise) as Paise) : delta.deltaPaise,
+      // Arrears of salary are wages when paid; the exact wage character of the
+      // original line is not carried on PayrollLine, so earnings use the
+      // general wages character. Deduction entries never enter the wage pool.
+      character: delta.kind === 'EARNING' ? ('SPECIAL_ALLOWANCE' as const) : ('REIMBURSEMENT' as const),
+      tdsWage: delta.kind === 'EARNING',
+    }));
+}

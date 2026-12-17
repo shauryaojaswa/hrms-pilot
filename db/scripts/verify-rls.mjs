@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+// RLS verifier — proves tenant isolation at the database layer.
+//
+//   1. STRUCTURE  every table carrying tenant_id has RLS enabled AND forced, and a policy.
+//   2. ISOLATION  two tenants are provisioned and populated, then exercised as the app role
+//                 (SET LOCAL ROLE hrms_app) — ALL INSIDE ONE TRANSACTION THAT IS ROLLED BACK,
+//                 so the database is left untouched:
+//                   • with no tenant context: 0 rows everywhere
+//                   • context A sees only A's rows; never B's private rule packs
+//                   • A cannot INSERT a row stamped tenant B (WITH CHECK)
+//                   • A cannot reference tenant B's parent row (FK + RLS)
+//                   • A cannot UPDATE/DELETE tenant B's rows
+//                   • append-only tables reject UPDATE/DELETE
+//                   • audit_log hash chain works and is tenant-scoped
+//                   • hrms_app cannot create tenants or global rule packs directly
+//
+// Env:
+//   DATABASE_URL      owner/migration role  (default postgres://postgres:hrms_dev_only@localhost:5432/hrms)
+//   APP_DATABASE_URL  runtime app role      (default postgres://hrms_app:hrms_app_dev_only@localhost:5432/hrms)
+import pg from 'pg';
+
+const ownerUrl =
+  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:5432/hrms';
+const appUrl =
+  process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:5432/hrms';
+
+const db = new pg.Client({ connectionString: ownerUrl });
+
+const failures = [];
+let checks = 0;
+function check(condition, message) {
+  checks += 1;
+  if (condition) {
+    console.log(`  ok   ${message}`);
+  } else {
+    failures.push(message);
+    console.log(`  FAIL ${message}`);
+  }
+}
+
+/** Runs a query that MUST fail with an error matching `pattern`. Never aborts the transaction. */
+async function expectError(run, pattern, message) {
+  checks += 1;
+  await db.query('SAVEPOINT expect_error');
+  try {
+    await run();
+    await db.query('ROLLBACK TO SAVEPOINT expect_error');
+    failures.push(message);
+    console.log(`  FAIL ${message} (no error raised)`);
+  } catch (error) {
+    await db.query('ROLLBACK TO SAVEPOINT expect_error');
+    const text = String(error?.message ?? error);
+    if (pattern.test(text)) {
+      console.log(`  ok   ${message}`);
+    } else {
+      failures.push(message);
+      console.log(`  FAIL ${message} (unexpected error: ${text})`);
+    }
+  }
+}
+
+const setTenant = (id) => db.query(`SELECT set_config('app.tenant_id', $1, true)`, [id ?? '']);
+
+await db.connect();
+
+try {
+  // Confirm the runtime app role can actually log in.
+  const appProbe = new pg.Client({ connectionString: appUrl });
+  await appProbe.connect();
+  const who = (await appProbe.query('SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user')).rows[0];
+  await appProbe.end();
+  check(who.u === 'hrms_app' && !who.rolsuper && !who.rolbypassrls, `app role logs in as hrms_app (super=${who.rolsuper}, bypassrls=${who.rolbypassrls})`);
+
+  // ── 1. STRUCTURE ───────────────────────────────────────────────
+  console.log('\nSTRUCTURE');
+  const structure = await db.query(`
+    SELECT c.relname AS table_name,
+           c.relrowsecurity AS rls_enabled,
+           c.relforcerowsecurity AS rls_forced,
+           (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'r'
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute a
+        WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
+      )
+    ORDER BY c.relname
+  `);
+  check(structure.rows.length >= 35, `found ${structure.rows.length} tenant-scoped tables`);
+  for (const row of structure.rows) {
+    const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
+    check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
+  }
+
+  const globalTables = await db.query(`
+    SELECT c.relname FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'r'
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+        WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
+      )
+    ORDER BY c.relname
+  `);
+  const allowedGlobal = new Set(['schema_migrations', 'rule_packs']);
+  for (const row of globalTables.rows) {
+    check(allowedGlobal.has(row.table_name), `non-tenant table ${row.table_name} is an expected global table`);
+  }
+
+  // ── 2. ISOLATION — one transaction, rolled back at the end ────
+  console.log('\nISOLATION');
+  await db.query('BEGIN');
+  const tenantA = (await db.query(`SELECT provision_tenant('__verify_tenant_A') AS id`)).rows[0].id;
+  const tenantB = (await db.query(`SELECT provision_tenant('__verify_tenant_B') AS id`)).rows[0].id;
+  check(Boolean(tenantA) && Boolean(tenantB) && tenantA !== tenantB, 'provision_tenant created two tenants');
+
+  const seed = async (tenant, tag) => {
+    const entity = (
+      await db.query(
+        `INSERT INTO legal_entities (tenant_id, name) VALUES ($1, $2) RETURNING id`,
+        [tenant, `Entity ${tag}`],
+      )
+    ).rows[0].id;
+    const location = (
+      await db.query(
+        `INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1, $2, $3, 'MH') RETURNING id`,
+        [tenant, entity, `Office ${tag}`],
+      )
+    ).rows[0].id;
+    const employee = (
+      await db.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1, $2, $3, '1990-01-01', 'FEMALE', '2024-01-01', $4) RETURNING id`,
+        [tenant, `E-${tag}`, `Employee ${tag}`, location],
+      )
+    ).rows[0].id;
+    const period = (
+      await db.query(
+        `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date) VALUES ($1, 2026, 4, '2026-04-01', '2026-04-30') RETURNING id`,
+        [tenant],
+      )
+    ).rows[0].id;
+    const run = (
+      await db.query(
+        `INSERT INTO payroll_runs (tenant_id, period_id, entity_id, engine_version) VALUES ($1, $2, $3, 'verify') RETURNING id`,
+        [tenant, period, entity],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO attendance_punches (tenant_id, employee_id, device_punch_id, occurred_at)
+       VALUES ($1, $2, $3, '2026-04-01T03:30:00Z')`,
+      [tenant, employee, `punch-${tag}`],
+    );
+    await db.query(
+      `INSERT INTO payroll_lines (tenant_id, run_id, employee_id, component_code, kind, amount_paisa)
+       VALUES ($1, $2, $3, 'BASIC', 'EARNING', 5000000)`,
+      [tenant, run, employee],
+    );
+    await db.query(
+      `INSERT INTO rule_packs (tenant_id, code, version, effective_from, payload)
+       VALUES ($1, 'PT', $2, '2026-04-01', '{}'::jsonb)`,
+      [tenant, `private-${tag}`],
+    );
+    return { entity, location, employee, period, run };
+  };
+  await seed(tenantA, 'A');
+  const b = await seed(tenantB, 'B');
+  await db.query(
+    `INSERT INTO rule_packs (tenant_id, code, state, version, effective_from, payload)
+     VALUES (NULL, 'PF', 'IN', 'verify-global', '2000-01-01', '{}'::jsonb)`,
+  );
+
+  // Everything below runs as the non-privileged runtime role.
+  await db.query('SET LOCAL ROLE hrms_app');
+
+  // 2a. No tenant context → zero rows everywhere.
+  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'rule_packs']) {
+    const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
+    check(rows[0].n === 0, `no context: ${table} returns 0 rows (got ${rows[0].n})`);
+  }
+
+  // 2b. Context = A → only A's rows.
+  await setTenant(tenantA);
+  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs']) {
+    const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
+    const expected = table === 'rule_packs' ? 2 : 1; // own private pack + global PF pack
+    check(rows[0].n === expected, `tenant A context: ${table} has ${expected} row(s) (got ${rows[0].n})`);
+  }
+  {
+    const { rows } = await db.query(`SELECT count(*)::int AS n FROM rule_packs WHERE tenant_id = $1`, [tenantB]);
+    check(rows[0].n === 0, `tenant A cannot see tenant B's private rule pack`);
+  }
+
+  // 2c. A cannot stamp a row as B (WITH CHECK).
+  await expectError(
+    () => db.query(`INSERT INTO departments (tenant_id, name) VALUES ($1, 'Smuggled')`, [tenantB]),
+    /row-level security/i,
+    'tenant A cannot INSERT a department stamped tenant B (with-check)',
+  );
+
+  // 2d. A cannot point a child row at B's parent (FK + RLS).
+  await expectError(
+    () => db.query(
+      `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+       VALUES ($1, 'E-X', 'Cross Tenant', '1990-01-01', 'MALE', '2024-01-01', $2)`,
+      [tenantA, b.location],
+    ),
+    /foreign key|row-level security/i,
+    'tenant A cannot attach an employee to tenant B work location',
+  );
+
+  // 2e. A cannot update or delete B's rows — 0 rows affected.
+  {
+    const upd = await db.query(`UPDATE employees SET full_name = 'Hacked' WHERE tenant_id = $1`, [tenantB]);
+    check(upd.rowCount === 0, `tenant A UPDATE on tenant B employees affects 0 rows (got ${upd.rowCount})`);
+    const del = await db.query(`DELETE FROM payroll_lines WHERE tenant_id = $1`, [tenantB]);
+    check(del.rowCount === 0, `tenant A DELETE on tenant B payroll_lines affects 0 rows (got ${del.rowCount})`);
+  }
+
+  // 2f. Append-only tables reject mutations even on own rows.
+  await expectError(
+    () => db.query(`UPDATE payroll_lines SET amount_paisa = 1 WHERE tenant_id = $1`, [tenantA]),
+    /append-only|permission denied/i,
+    'UPDATE on payroll_lines is rejected',
+  );
+  await expectError(
+    () => db.query(`DELETE FROM payroll_lines WHERE tenant_id = $1`, [tenantA]),
+    /append-only|permission denied/i,
+    'DELETE on payroll_lines is rejected',
+  );
+  await expectError(
+    () => db.query(`UPDATE audit_log SET action = 'x' WHERE tenant_id = $1`, [tenantA]),
+    /append-only|permission denied/i,
+    'UPDATE on audit_log is rejected',
+  );
+  await expectError(
+    () => db.query(`UPDATE attendance_punches SET punch_type = 'IN' WHERE tenant_id = $1`, [tenantA]),
+    /append-only|permission denied/i,
+    'UPDATE on attendance_punches is rejected',
+  );
+
+  // 2g. Audit hash chain works under the app role and is tenant-scoped.
+  await db.query(`INSERT INTO audit_log (tenant_id, action, entity) VALUES ($1, 'verify.first', 'test')`, [tenantA]);
+  await db.query(`INSERT INTO audit_log (tenant_id, action, entity) VALUES ($1, 'verify.second', 'test')`, [tenantA]);
+  {
+    const { rows } = await db.query(
+      `SELECT action, prev_hash, entry_hash FROM audit_log WHERE tenant_id = $1 ORDER BY id`,
+      [tenantA],
+    );
+    check(rows.length === 2, 'audit_log accepts app inserts');
+    check(rows[0].prev_hash === null && rows[0].entry_hash !== null, 'first audit entry chains from null');
+    check(rows[1].prev_hash === rows[0].entry_hash && rows[1].entry_hash !== rows[0].entry_hash, 'second audit entry chains to the first');
+  }
+
+  // 2h. Privilege boundaries.
+  await expectError(
+    () => db.query(`INSERT INTO tenants (name) VALUES ('Rogue')`),
+    /permission denied|row-level security/i,
+    'hrms_app cannot insert tenants directly (only via provision_tenant)',
+  );
+  await expectError(
+    () => db.query(`INSERT INTO rule_packs (tenant_id, code, version, effective_from, payload) VALUES (NULL, 'PF', 'rogue', '2026-01-01', '{}'::jsonb)`),
+    /row-level security|permission denied/i,
+    'hrms_app cannot insert global rule packs',
+  );
+
+  // ── cleanup: undo everything ──────────────────────────────────
+  await db.query('ROLLBACK');
+  const leftover = await db.query(`SELECT count(*)::int AS n FROM tenants WHERE name LIKE '__verify_tenant_%'`);
+  check(leftover.rows[0].n === 0, 'rollback left no verification tenants behind');
+} catch (error) {
+  try {
+    await db.query('ROLLBACK');
+  } catch {
+    /* not in a transaction */
+  }
+  failures.push(`aborted: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(error);
+} finally {
+  await db.end();
+}
+
+console.log(`\n${checks} checks, ${failures.length} failure(s).`);
+if (failures.length > 0) {
+  for (const failure of failures) console.error(` - ${failure}`);
+  process.exitCode = 1;
+} else {
+  console.log('RLS verification PASSED.');
+}

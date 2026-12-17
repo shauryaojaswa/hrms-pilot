@@ -1,0 +1,312 @@
+/**
+ * Shared domain types for the payroll engine.
+ *
+ * Everything the engine consumes is a FROZEN SNAPSHOT — it never reads a
+ * database, a clock, or an environment variable. Same input ⇒ same output.
+ */
+import type { Paise } from '@hrms/money';
+
+export type ComponentKind = 'EARNING' | 'DEDUCTION' | 'EMPLOYER' | 'INFORMATIONAL';
+
+/** How a computed amount is rounded before it becomes money. */
+export type RoundingPolicy =
+  | 'PAISE_HALF_UP'
+  | 'PAISE_HALF_EVEN'
+  | 'RUPEE_HALF_UP'
+  | 'RUPEE_CEIL'
+  | 'RUPEE_FLOOR';
+
+/**
+ * What a component IS, legally. Under the Code on Wages s.2(y) / Code on
+ * Social Security s.2(88) the CHARACTER of a payment decides whether it is
+ * wages, and therefore whether PF/ESI/bonus/gratuity apply.
+ *
+ * The mapping character → class lives in the WAGES rule-pack, not here: the
+ * law can reclassify a character without a code change.
+ */
+export type WageCharacter =
+  // Always wages (the s.2(y) inclusions + anything not enumerated as excluded)
+  | 'BASIC'
+  | 'DEARNESS_ALLOWANCE'
+  | 'RETAINING_ALLOWANCE'
+  | 'SPECIAL_ALLOWANCE'
+  // Excluded from wages, but in the 50% test pool (s.2(y) clauses (a)–(i))
+  | 'STATUTORY_BONUS'
+  | 'HOUSE_ACCOMMODATION'
+  | 'AMENITY_VALUE'
+  | 'CONVEYANCE'
+  | 'SPECIAL_EXPENSE'
+  | 'HRA'
+  | 'AWARD_SETTLEMENT'
+  | 'OVERTIME'
+  | 'COMMISSION'
+  // In the denominator of the 50% test but never added back (clauses (j),(k))
+  | 'GRATUITY'
+  | 'RETRENCHMENT'
+  // Not wages at all (MoLE FAQ: incentives, ESOP, variable pay, reimbursements)
+  | 'VARIABLE_PAY'
+  | 'ESOP'
+  | 'REIMBURSEMENT';
+
+/** Classification of a character under the WAGES rule-pack. */
+export type WageClass = 'CORE' | 'EXCLUDED' | 'DENOMINATOR_ONLY' | 'OUTSIDE';
+
+export type ExemptionKind =
+  | 'NONE'
+  | 'HRA'
+  | 'LTA'
+  | 'CHILDREN_EDUCATION'
+  | 'HOSTEL'
+  | 'TRANSPORT_DISABLED'
+  | 'UNIFORM'
+  | 'FOOD'
+  | 'GIFT'
+  | 'MEDICAL_REIMBURSEMENT';
+
+export interface ComponentDef {
+  code: string;
+  name: string;
+  kind: ComponentKind;
+  /** FIXED = amount comes from the employee's salary version; FORMULA = derived. */
+  source: 'FIXED' | 'FORMULA';
+  /** Required when source === 'FORMULA'. Expression over other component codes. */
+  formula?: string;
+  rounding: RoundingPolicy;
+  /** Apply LOP / service proration to this component. */
+  prorate: boolean;
+  /** Absorbs the rounding residual so component sums tie out exactly. */
+  balancing: boolean;
+  /** Legal character — drives the wage-base computation. */
+  character: WageCharacter;
+  /** Tax exemption character (old regime only for HRA/LTA/medical). */
+  exemptUnder: ExemptionKind;
+}
+
+export interface SalaryStructure {
+  code: string;
+  name: string;
+  components: ComponentDef[];
+}
+
+// ───────────────────────── Attendance ─────────────────────────
+
+export type DayStatus =
+  | 'PRESENT'
+  | 'HALF_DAY'
+  | 'ABSENT'
+  | 'WEEKLY_OFF'
+  | 'HOLIDAY'
+  | 'PAID_LEAVE'
+  | 'LOP_LEAVE'
+  | 'ON_DUTY'
+  | 'WFH'
+  | 'MATERNITY';
+
+/** One row of the attendance sheet — the biometric-derived truth for a day. */
+export interface AttendanceDay {
+  /** YYYY-MM-DD */
+  date: string;
+  status: DayStatus;
+  workedMinutes: number;
+  otMinutes: number;
+}
+
+/**
+ * The attendance → payroll contract in aggregate form. Produced by the
+ * attendance sheet and consumed by the engine. Day counts, never money.
+ */
+export interface AttendanceSummary {
+  presentDays: number;
+  /** Each half day contributes 0.5 LOP days. */
+  halfDays: number;
+  /** Unauthorised absence — 1.0 LOP each. */
+  absentDays: number;
+  /** Approved leave without pay — 1.0 LOP each. */
+  lopLeaveDays: number;
+  paidLeaveDays: number;
+  weeklyOffDays: number;
+  holidayDays: number;
+  onDutyDays: number;
+  otMinutes: number;
+}
+
+export interface OneTimeEntry {
+  code: string;
+  name: string;
+  kind: 'EARNING' | 'DEDUCTION';
+  amountPaise: Paise;
+  /** Legal character — decides whether it enters the wage base. */
+  character: WageCharacter;
+  tdsWage: boolean;
+}
+
+export interface LoanEmi {
+  code: string;
+  name: string;
+  amountPaise: Paise;
+}
+
+export interface TdsDeductions {
+  section80C?: Paise;
+  section80D?: Paise;
+  section80CCD1B?: Paise;
+  section80G?: Paise;
+  section80TTA?: Paise;
+  section80E?: Paise;
+  section80GG?: Paise;
+}
+
+export interface TdsInput {
+  regime: 'NEW' | 'OLD';
+  /** Months of the financial year already processed (0 for April). */
+  monthsElapsedBefore: number;
+  /** Taxable salary (after exemptions) of those prior months. */
+  ytdTaxablePaise: Paise;
+  /** TDS already deducted in those prior months. */
+  ytdTdsPaise: Paise;
+  /** Professional tax already deducted (deductible u/s 16(iii) → s.19 ITA 2025). */
+  ytdPtPaise: Paise;
+  previousEmployerIncomePaise: Paise;
+  previousEmployerTdsPaise: Paise;
+  /** Annual declared deductions (old regime only). */
+  deductions: TdsDeductions;
+  hra: { monthlyRentPaise: Paise; city: string } | null;
+  /** Children count for per-child allowance caps (Rule 280(2)). */
+  childrenCount: number;
+  /**
+   * Annual exemption claims by kind (LTA, gift, medical…). Monthly exemptions
+   * are computed by the engine from component amounts and pack caps.
+   */
+  annualClaims: Partial<Record<ExemptionKind, Paise>>;
+  /** Projected annual employer NPS contribution (s.124 ITA 2025). */
+  annualEmployerNpsPaise: Paise;
+}
+
+export interface EmployeeSnapshot {
+  employeeId: string;
+  employeeCode: string;
+  /** YYYY-MM-DD */
+  joinDate: string;
+  exitDate: string | null;
+  /** State code for PT/LWF, e.g. 'KA', 'MH', 'TN'. */
+  state: string;
+  /** Local body for states where PT is levied by municipalities (Tamil Nadu). */
+  localBody: string | null;
+  structure: SalaryStructure;
+  /** Monthly amounts for FIXED components (paise). */
+  monthly: Record<string, Paise>;
+  attendance: AttendanceSummary;
+  /**
+   * Day-level sheet rows. Optional, but REQUIRED for exact results when a
+   * rule-pack changes mid-period (e.g. the 17 Sep 2026 PF ceiling change).
+   */
+  days: AttendanceDay[] | null;
+  oneTime: OneTimeEntry[];
+  loans: LoanEmi[];
+  pf: {
+    /** Covered under EPF at all. */
+    applicable: boolean;
+    /** CEILING = contribute on wages capped at the ceiling; ACTUAL = on full wages. */
+    wageBasis: 'CEILING' | 'ACTUAL';
+    /**
+     * EPS membership. Under EPS 2026 this is decided by wages at the date of
+     * joining (or at implementation of a ceiling change), NOT by current wages:
+     * an above-ceiling employee gets no EPS and the full 12% goes to EPF.
+     */
+    epsEligible: boolean;
+    vpfRate: string | null;
+  };
+  esi: { applicable: boolean };
+  pt: {
+    exempt: boolean;
+    exemptReason?: string;
+    gender: 'MALE' | 'FEMALE' | 'OTHER';
+    ageYears: number | null;
+  };
+  lwf: { exempt: boolean; /** Managerial/supervisory staff — several states exclude them above a wage threshold. */ supervisory: boolean };
+  gratuity: { eligible: boolean; yearsOfService: string };
+  /**
+   * Statutory bonus eligibility needs days worked in the accounting year
+   * (≥30 days) — the engine cannot infer it from one period's sheet.
+   */
+  bonus: { daysWorkedInYear: number | null };
+  tds: TdsInput | null;
+}
+
+export interface PayrollPolicy {
+  /** FIXED_DIVISOR = gross × (1 − LOP/divisor); CALENDAR_DAYS = payable/daysInPeriod. */
+  lopModel: 'FIXED_DIVISOR' | 'CALENDAR_DAYS';
+  lopDivisor: number;
+  /** Overtime daily rate = wages ÷ otDivisorDays (Central Rules: 26). */
+  otDivisorDays: number;
+  otHoursPerDay: number;
+  /** String rate, e.g. '2' for double wages. */
+  otMultiplier: string;
+  wageFloorEnabled: boolean;
+  gratuityProvisionRate: string;
+  bonusProvisionRate: string;
+  /** Optional floor for a NET-pay breach warning. */
+  minimumNetPaise: Paise | null;
+}
+
+export interface PeriodContext {
+  /** YYYY-MM-DD, inclusive */
+  periodStart: string;
+  periodEnd: string;
+  /** e.g. '2026-27' */
+  financialYear: string;
+}
+
+export interface TraceNode {
+  rule: string;
+  formula?: string;
+  inputs?: Record<string, string | number | boolean | null>;
+  rulePack?: { code: string; version: string };
+  rounding?: string;
+  notes?: string[];
+  children?: TraceNode[];
+}
+
+export interface PayrollLine {
+  code: string;
+  name: string;
+  kind: ComponentKind;
+  amountPaise: Paise;
+  quantity?: string;
+  rate?: Paise;
+  trace: TraceNode;
+}
+
+export type ExceptionSeverity = 'BLOCKER' | 'WARNING';
+
+export interface PayrollException {
+  code: string;
+  severity: ExceptionSeverity;
+  message: string;
+}
+
+export interface PayrollResult {
+  employeeId: string;
+  employeeCode: string;
+  lines: PayrollLine[];
+  grossPaise: Paise;
+  employeeDeductionsPaise: Paise;
+  netPaise: Paise;
+  employerContributionsPaise: Paise;
+  /** How much pay was lost to LOP / non-service days (informational). */
+  lopImpactPaise: Paise;
+  payableDays: string;
+  lopDays: string;
+  factor: string;
+  /** Statutory "wages" (s.2(88)) used for PF/ESI/bonus/gratuity. */
+  statutoryWagesPaise: Paise;
+  /** Wages for the equal-pay / payment-of-wages limb (second proviso to s.2(y)). */
+  paymentWagesPaise: Paise;
+  /** Wages add-back triggered by the 50% rule (0 when not triggered). */
+  wageAddBackPaise: Paise;
+  rulePackVersions: Record<string, string>;
+  engineVersion: string;
+  inputHash: string;
+  outputHash: string;
+  exceptions: PayrollException[];
+}

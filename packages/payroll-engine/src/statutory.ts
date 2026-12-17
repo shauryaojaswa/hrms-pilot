@@ -1,0 +1,496 @@
+/**
+ * Statutory engines. Every rate, ceiling, slab and rounding rule comes from a
+ * rule-pack — this file contains only the SHAPE of the calculation, which is
+ * what the law does not change every year.
+ *
+ * PF and ESI are computed PER SEGMENT because a pack can change mid-period
+ * (the 17 Sep 2026 PF ceiling is the live example: 1–16 Sep at ₹15,000,
+ * 17–30 Sep at ₹25,000, each segment rounded separately, one ECR).
+ */
+import {
+  Decimal,
+  RoundingMode,
+  fromDecimal,
+  paise,
+  roundDecimalToRupee,
+  toDecimal,
+  type Paise,
+} from '@hrms/money';
+import type { PayrollLine, TraceNode } from './types.js';
+import {
+  RulePackError,
+  type BonusPayload,
+  type EsiPayload,
+  type GratuityPayload,
+  type LwfPayload,
+  type PfPayload,
+  type PtPayload,
+  type PtVariant,
+  type RulePack,
+} from './rulepacks.js';
+
+const ZERO = paise(0);
+
+function packRef(pack: RulePack): { code: string; version: string } {
+  return { code: pack.code, version: pack.version };
+}
+
+function line(
+  code: string,
+  name: string,
+  kind: PayrollLine['kind'],
+  amountPaise: Paise,
+  trace: TraceNode,
+): PayrollLine {
+  return { code, name, kind, amountPaise, trace };
+}
+
+// ───────────────────────────── PF ─────────────────────────────
+
+export interface PfSegmentInput {
+  from: string;
+  to: string;
+  /** Statutory wages attributable to this segment. */
+  wagesPaise: Paise;
+  pack: RulePack<PfPayload>;
+}
+
+export interface PfInput {
+  applicable: boolean;
+  wageBasis: 'CEILING' | 'ACTUAL';
+  epsEligible: boolean;
+  vpfRate: string | null;
+  segments: readonly PfSegmentInput[];
+}
+
+export interface PfResult {
+  employeePaise: Paise;
+  employerPaise: Paise;
+  epsPaise: Paise;
+  epfPaise: Paise;
+  edliPaise: Paise;
+  /** Raw admin charge before the establishment-level monthly minimum. */
+  adminRawPaise: Paise;
+  edliAdminPaise: Paise;
+  vpfPaise: Paise;
+  lines: PayrollLine[];
+}
+
+export function computePf(input: PfInput): PfResult {
+  const empty: PfResult = {
+    employeePaise: ZERO,
+    employerPaise: ZERO,
+    epsPaise: ZERO,
+    epfPaise: ZERO,
+    edliPaise: ZERO,
+    adminRawPaise: ZERO,
+    edliAdminPaise: ZERO,
+    vpfPaise: ZERO,
+    lines: [],
+  };
+  if (!input.applicable || input.segments.length === 0) return empty;
+
+  let employee = ZERO;
+  let employerTotal = ZERO;
+  let eps = ZERO;
+  let edli = ZERO;
+  let adminRaw = ZERO;
+  let edliAdmin = ZERO;
+  let vpf = ZERO;
+  const segmentTraces: TraceNode[] = [];
+
+  for (const segment of input.segments) {
+    const { payload } = segment.pack;
+    const wages = toDecimal(segment.wagesPaise);
+    const ceiling = toDecimal(payload.wageCeilingPaise);
+    const contributionWage = input.wageBasis === 'CEILING' ? Decimal.min(wages, ceiling) : wages;
+
+    const round = (value: Decimal): Paise =>
+      payload.rounding === 'RUPEE_HALF_UP'
+        ? roundDecimalToRupee(value, RoundingMode.HALF_UP)
+        : fromDecimal(value, RoundingMode.HALF_UP);
+
+    const segmentEmployee = round(contributionWage.mul(payload.employeeRate));
+    const segmentEmployer = round(contributionWage.mul(payload.employerRate));
+
+    // EPS is computed on wages capped at the EPS ceiling, and only for members
+    // whose wages did not exceed the ceiling at joining / implementation.
+    const epsWage = Decimal.min(wages, toDecimal(payload.epsWageCeilingPaise));
+    const epsRaw = round(epsWage.mul(payload.epsRate));
+    const segmentEps = input.epsEligible ? (epsRaw > segmentEmployer ? segmentEmployer : epsRaw) : ZERO;
+
+    const edliWage = Decimal.min(wages, toDecimal(payload.edliWageCeilingPaise));
+    const segmentEdli = round(edliWage.mul(payload.edliRate));
+    const segmentEdliAdmin = round(edliWage.mul(payload.edliAdminRate));
+    const segmentAdmin = round(contributionWage.mul(payload.adminRate));
+    const segmentVpf = input.vpfRate ? round(contributionWage.mul(input.vpfRate)) : ZERO;
+
+    employee = (employee + segmentEmployee) as Paise;
+    employerTotal = (employerTotal + segmentEmployer) as Paise;
+    eps = (eps + segmentEps) as Paise;
+    edli = (edli + segmentEdli) as Paise;
+    edliAdmin = (edliAdmin + segmentEdliAdmin) as Paise;
+    adminRaw = (adminRaw + segmentAdmin) as Paise;
+    vpf = (vpf + segmentVpf) as Paise;
+
+    segmentTraces.push({
+      rule: 'PF.segment',
+      rulePack: packRef(segment.pack),
+      rounding: payload.rounding,
+      inputs: {
+        from: segment.from,
+        to: segment.to,
+        wagesPaise: segment.wagesPaise.toString(),
+        wageBasis: input.wageBasis,
+        contributionWagePaise: fromDecimal(contributionWage).toString(),
+        wageCeilingPaise: payload.wageCeilingPaise.toString(),
+        epsEligible: input.epsEligible,
+        employeePaise: segmentEmployee.toString(),
+        employerPaise: segmentEmployer.toString(),
+        epsPaise: segmentEps.toString(),
+        edliPaise: segmentEdli.toString(),
+      },
+      notes: input.epsEligible
+        ? []
+        : ['Not an EPS member — the full employer share goes to EPF.'],
+    });
+  }
+
+  const epf = (employerTotal - eps) as Paise;
+  const baseTrace: TraceNode = {
+    rule: 'PF',
+    formula: 'Σ over segments of round(contributionWage × rate)',
+    children: segmentTraces,
+  };
+
+  const lines: PayrollLine[] = [
+    line('PF_EMPLOYEE', 'Provident Fund (Employee)', 'DEDUCTION', employee, {
+      ...baseTrace,
+      formula: 'Σ segments round(contributionWage × employeeRate)',
+    }),
+    line('PF_EMPLOYER_EPS', 'Pension Fund (Employer)', 'EMPLOYER', eps, {
+      ...baseTrace,
+      formula: 'Σ segments round(min(wages, epsCeiling) × epsRate) — EPS members only',
+    }),
+    line('PF_EMPLOYER_EPF', 'Provident Fund (Employer)', 'EMPLOYER', epf, {
+      ...baseTrace,
+      formula: 'employerTotal − EPS',
+    }),
+    line('EDLI', 'EDLI Contribution', 'EMPLOYER', edli, {
+      ...baseTrace,
+      formula: 'Σ segments round(min(wages, edliCeiling) × edliRate)',
+    }),
+    line('PF_ADMIN', 'EPF Admin Charges', 'EMPLOYER', adminRaw, {
+      ...baseTrace,
+      formula: 'Σ segments round(contributionWage × adminRate)',
+      notes: [
+        'Establishment-level monthly minimum (₹500 with contributing members, ₹75 without) is applied at run level.',
+      ],
+    }),
+  ];
+  if (edliAdmin > ZERO) {
+    lines.push(
+      line('EDLI_ADMIN', 'EDLI Admin Charges', 'EMPLOYER', edliAdmin, {
+        ...baseTrace,
+        formula: 'Σ segments round(min(wages, edliCeiling) × edliAdminRate)',
+      }),
+    );
+  }
+  if (vpf > ZERO) {
+    lines.push(
+      line('VPF', 'Voluntary Provident Fund', 'DEDUCTION', vpf, {
+        ...baseTrace,
+        formula: `Σ segments round(contributionWage × ${input.vpfRate})`,
+      }),
+    );
+  }
+
+  return {
+    employeePaise: employee,
+    employerPaise: employerTotal,
+    epsPaise: eps,
+    epfPaise: epf,
+    edliPaise: edli,
+    adminRawPaise: adminRaw,
+    edliAdminPaise: edliAdmin,
+    vpfPaise: vpf,
+    lines,
+  };
+}
+
+// ───────────────────────────── ESI ─────────────────────────────
+
+export interface EsiSegmentInput {
+  from: string;
+  to: string;
+  wagesPaise: Paise;
+  pack: RulePack<EsiPayload>;
+}
+
+export interface EsiInput {
+  applicable: boolean;
+  segments: readonly EsiSegmentInput[];
+}
+
+export interface EsiResult {
+  employeePaise: Paise;
+  employerPaise: Paise;
+  crossedLimit: boolean;
+  lines: PayrollLine[];
+}
+
+export function computeEsi(input: EsiInput): EsiResult {
+  if (!input.applicable || input.segments.length === 0) {
+    return { employeePaise: ZERO, employerPaise: ZERO, crossedLimit: false, lines: [] };
+  }
+
+  let employee = ZERO;
+  let employer = ZERO;
+  let crossedLimit = false;
+  const traces: TraceNode[] = [];
+
+  for (const segment of input.segments) {
+    const { payload } = segment.pack;
+    const wages = toDecimal(segment.wagesPaise);
+    // Each share is rounded UP to the next higher rupee.
+    const segmentEmployee = roundDecimalToRupee(wages.mul(payload.employeeRate), RoundingMode.CEIL);
+    const segmentEmployer = roundDecimalToRupee(wages.mul(payload.employerRate), RoundingMode.CEIL);
+    employee = (employee + segmentEmployee) as Paise;
+    employer = (employer + segmentEmployer) as Paise;
+    if (segment.wagesPaise > payload.wageLimitPaise) crossedLimit = true;
+    traces.push({
+      rule: 'ESI.segment',
+      rulePack: packRef(segment.pack),
+      rounding: 'RUPEE_CEIL (next higher rupee, each share separately)',
+      inputs: {
+        from: segment.from,
+        to: segment.to,
+        wagesPaise: segment.wagesPaise.toString(),
+        wageLimitPaise: payload.wageLimitPaise.toString(),
+        employeePaise: segmentEmployee.toString(),
+        employerPaise: segmentEmployer.toString(),
+      },
+    });
+  }
+
+  const trace: TraceNode = {
+    rule: 'ESI',
+    formula: 'Σ segments ceil_rupee(wages × rate)',
+    children: traces,
+    notes: crossedLimit
+      ? ['Wages exceed the ESI limit — coverage continues only to the end of the contribution period (Apr–Sep / Oct–Mar).']
+      : [],
+  };
+
+  return {
+    employeePaise: employee,
+    employerPaise: employer,
+    crossedLimit,
+    lines: [
+      line('ESI_EMPLOYEE', 'ESI (Employee)', 'DEDUCTION', employee, trace),
+      line('ESI_EMPLOYER', 'ESI (Employer)', 'EMPLOYER', employer, trace),
+    ],
+  };
+}
+
+// ───────────────────────────── PT ─────────────────────────────
+
+export interface PtInput {
+  grossPaise: Paise;
+  statutoryWagesPaise: Paise;
+  exempt: boolean;
+  exemptReason?: string;
+  gender: 'MALE' | 'FEMALE' | 'OTHER';
+  ageYears: number | null;
+  /** Calendar month of the period (1-12) — decides whether the charge falls here. */
+  month: number;
+  pack: RulePack<PtPayload>;
+}
+
+export interface PtResult {
+  amountPaise: Paise;
+  lines: PayrollLine[];
+}
+
+function selectVariant(variants: readonly PtVariant[], input: PtInput): PtVariant | null {
+  for (const variant of variants) {
+    if (variant.gender !== null && variant.gender !== input.gender) continue;
+    if (variant.ageMinYears !== null && (input.ageYears === null || input.ageYears < variant.ageMinYears)) continue;
+    if (variant.ageMaxYears !== null && (input.ageYears === null || input.ageYears >= variant.ageMaxYears)) continue;
+    return variant;
+  }
+  return null;
+}
+
+export function computePt(input: PtInput): PtResult {
+  const { payload } = input.pack;
+  if (input.exempt) {
+    return {
+      amountPaise: ZERO,
+      lines: [
+        line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
+          rule: 'PT.exempt',
+          rulePack: packRef(input.pack),
+          notes: [input.exemptReason ?? 'Employee is exempt from professional tax.'],
+        }),
+      ],
+    };
+  }
+
+  const variant = selectVariant(payload.variants, input);
+  if (!variant) {
+    return {
+      amountPaise: ZERO,
+      lines: [
+        line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
+          rule: 'PT.noVariant',
+          rulePack: packRef(input.pack),
+          inputs: { gender: input.gender, ageYears: input.ageYears },
+          notes: ['No PT variant matches this employee — verify the pack covers this gender/age combination.'],
+        }),
+      ],
+    };
+  }
+  if (!variant.chargeMonths.includes(input.month)) {
+    return { amountPaise: ZERO, lines: [] };
+  }
+
+  const basisAmount = variant.basis === 'GROSS' ? input.grossPaise : input.statutoryWagesPaise;
+  const multiplier = variant.slabBasis === 'MONTHLY' ? 1 : variant.slabBasis === 'HALF_YEARLY' ? 6 : 12;
+  const slabInput = (basisAmount * BigInt(multiplier)) as Paise;
+
+  const slab = variant.slabs.find(
+    (s) => slabInput >= s.minPaise && (s.maxPaise === null || slabInput <= s.maxPaise),
+  );
+  if (!slab) {
+    throw new RulePackError(
+      `PT pack ${input.pack.version} has no slab covering ${slabInput.toString()} paise (${variant.slabBasis}). ` +
+        `The pack is malformed.`,
+    );
+  }
+
+  const specialMonth = variant.monthOverride !== null && variant.monthOverride.month === input.month;
+  const amount = specialMonth && slab.overrideAmountPaise !== undefined ? slab.overrideAmountPaise : slab.amountPaise;
+
+  return {
+    amountPaise: amount,
+    lines: [
+      line('PT', 'Professional Tax', 'DEDUCTION', amount, {
+        rule: 'PT.slab',
+        rulePack: packRef(input.pack),
+        formula: `slab(${variant.basis} × ${multiplier})`,
+        inputs: {
+          basis: variant.basis,
+          basisAmountPaise: basisAmount.toString(),
+          slabBasis: variant.slabBasis,
+          slabInputPaise: slabInput.toString(),
+          slabMinPaise: slab.minPaise.toString(),
+          slabMaxPaise: slab.maxPaise === null ? null : slab.maxPaise.toString(),
+          frequency: variant.frequency,
+          month: input.month,
+        },
+        notes:
+          specialMonth && slab.overrideAmountPaise !== undefined
+            ? [`Month override applied (${slab.overrideAmountPaise.toString()} paise).`]
+            : [],
+      }),
+    ],
+  };
+}
+
+// ───────────────────────────── LWF ─────────────────────────────
+
+export interface LwfInput {
+  grossPaise: Paise;
+  exempt: boolean;
+  supervisory: boolean;
+  month: number;
+  pack: RulePack<LwfPayload>;
+}
+
+export function computeLwf(input: LwfInput): PayrollLine[] {
+  const { payload } = input.pack;
+  if (input.exempt) return [];
+  if (!payload.chargeMonths.includes(input.month)) return [];
+  if (payload.wageThresholdPaise !== null && input.grossPaise > payload.wageThresholdPaise) return [];
+  if (payload.supervisoryExclusionAbovePaise !== null && input.supervisory) {
+    if (input.grossPaise > payload.supervisoryExclusionAbovePaise) return [];
+  }
+
+  const cap = (amount: Paise, capPaise: Paise | null): Paise =>
+    capPaise !== null && amount > capPaise ? capPaise : amount;
+  const share = (
+    rate: string | null,
+    flatPaise: Paise,
+    capPaise: Paise | null,
+  ): Paise =>
+    rate === null
+      ? flatPaise
+      : cap(
+          roundDecimalToRupee(toDecimal(input.grossPaise).mul(rate), RoundingMode.HALF_UP),
+          capPaise,
+        );
+  const employeeAmount = share(payload.employeeRate, payload.employeePaise, payload.employeeCapPaise);
+  const employerAmount = share(payload.employerRate, payload.employerPaise, payload.employerCapPaise);
+
+  const trace: TraceNode = {
+    rule: 'LWF',
+    rulePack: packRef(input.pack),
+    inputs: {
+      grossPaise: input.grossPaise.toString(),
+      frequency: payload.frequency,
+      month: input.month,
+      employeeAmountPaise: employeeAmount.toString(),
+      employerAmountPaise: employerAmount.toString(),
+    },
+  };
+  const lines: PayrollLine[] = [];
+  if (employeeAmount > ZERO) {
+    lines.push(line('LWF_EMPLOYEE', 'Labour Welfare Fund (Employee)', 'DEDUCTION', employeeAmount, trace));
+  }
+  if (employerAmount > ZERO) {
+    lines.push(line('LWF_EMPLOYER', 'Labour Welfare Fund (Employer)', 'EMPLOYER', employerAmount, trace));
+  }
+  return lines;
+}
+
+// ───────────────────── Gratuity & bonus provisions ─────────────────────
+
+export function computeGratuityProvision(args: {
+  gratuityBasePaise: Paise;
+  rate: string;
+  eligible: boolean;
+  pack: RulePack<GratuityPayload>;
+}): PayrollLine[] {
+  if (!args.eligible) return [];
+  const amount = fromDecimal(toDecimal(args.gratuityBasePaise).mul(args.rate), RoundingMode.HALF_UP);
+  return [
+    line('GRATUITY_PROVISION', 'Gratuity Provision', 'EMPLOYER', amount, {
+      rule: 'GRATUITY.provision',
+      rulePack: packRef(args.pack),
+      formula: `round(wages × ${args.rate})`,
+      inputs: { gratuityBasePaise: args.gratuityBasePaise.toString(), rate: args.rate },
+      notes: [
+        'Provision only — payout is wages × 15 ÷ 26 × completed years at separation.',
+        'Tax exemption still follows basic+DA (not yet aligned with the Code wage base) — flag to tax.',
+      ],
+    }),
+  ];
+}
+
+export function computeBonusProvision(args: {
+  bonusBasePaise: Paise;
+  rate: string;
+  pack: RulePack<BonusPayload>;
+}): PayrollLine[] {
+  const amount = fromDecimal(toDecimal(args.bonusBasePaise).mul(args.rate), RoundingMode.HALF_UP);
+  return [
+    line('BONUS_PROVISION', 'Statutory Bonus Provision', 'EMPLOYER', amount, {
+      rule: 'BONUS.provision',
+      rulePack: packRef(args.pack),
+      formula: `round(bonusBase × ${args.rate})`,
+      inputs: { bonusBasePaise: args.bonusBasePaise.toString(), rate: args.rate },
+      notes: ['Provision only — actual bonus is paid per the Code on Wages cycle.'],
+    }),
+  ];
+}

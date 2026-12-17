@@ -1,0 +1,778 @@
+/**
+ * The payroll engine entry point.
+ *
+ * computeEmployeePayroll() is a PURE function: no database, no clock, no
+ * network, no randomness. Given the same snapshot, policy, rule-packs and
+ * engine version it produces byte-identical output — which is what makes the
+ * golden dataset, parallel runs and crash-resume provable rather than hopeful.
+ *
+ * Order of operations (deliberate, because several steps feed each other):
+ *   1. period math            days → proration factor
+ *   2. structure evaluation   monthly amounts, topological order
+ *   3. proration              LOP / service factor, rounding reconciliation
+ *   4. overtime               rate from wages EXCLUDING overtime (see note)
+ *   5. statutory wages        s.2(88) base incl. overtime in the 50% test
+ *   6. PF / ESI               per rule-pack SEGMENT (mid-period law changes)
+ *   7. PT / LWF               state packs, charge months
+ *   8. TDS                    annual projection, regime-aware
+ *   9. other deductions, provisions, totals, exceptions, hashes
+ */
+import {
+  Decimal,
+  RoundingMode,
+  fromDecimal,
+  paise,
+  toDecimal,
+  type Paise,
+} from '@hrms/money';
+import { orderComponents } from './dag.js';
+import { evaluateFormula } from './formula.js';
+import { hashObject } from './hash.js';
+import { computePeriodMath, computeSegmentPayableDays, monthOf } from './period.js';
+import {
+  resolveRulePack,
+  resolveRulePackSegments,
+  type BonusPayload,
+  type EsiPayload,
+  type GratuityPayload,
+  type LwfPayload,
+  type PfPayload,
+  type PtPayload,
+  type RulePack,
+  type TdsPayload,
+  type WagesPayload,
+} from './rulepacks.js';
+import {
+  computeBonusProvision,
+  computeEsi,
+  computeGratuityProvision,
+  computeLwf,
+  computePf,
+  computePt,
+  type EsiSegmentInput,
+  type PfSegmentInput,
+} from './statutory.js';
+import { computeHraExemption, computeMonthlyTds } from './tds.js';
+import { computeStatutoryWages, type WageItem } from './wages.js';
+import type {
+  EmployeeSnapshot,
+  ExemptionKind,
+  PayrollException,
+  PayrollLine,
+  PayrollPolicy,
+  PayrollResult,
+  PeriodContext,
+  RoundingPolicy,
+} from './types.js';
+
+export const ENGINE_VERSION = '0.2.0';
+
+export class PayrollError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PayrollError';
+  }
+}
+
+export interface ComputeInput {
+  snapshot: EmployeeSnapshot;
+  period: PeriodContext;
+  policy: PayrollPolicy;
+  rulePacks: readonly RulePack[];
+  engineVersion?: string;
+}
+
+const ZERO = paise(0);
+
+function applyRounding(value: Decimal, policy: RoundingPolicy): Paise {
+  switch (policy) {
+    case 'PAISE_HALF_UP':
+      return fromDecimal(value, RoundingMode.HALF_UP);
+    case 'PAISE_HALF_EVEN':
+      return fromDecimal(value, RoundingMode.HALF_EVEN);
+    case 'RUPEE_HALF_UP':
+      return (fromDecimal(value.div(100), RoundingMode.HALF_UP) * 100n) as Paise;
+    case 'RUPEE_CEIL':
+      return (fromDecimal(value.div(100), RoundingMode.CEIL) * 100n) as Paise;
+    case 'RUPEE_FLOOR':
+      return (fromDecimal(value.div(100), RoundingMode.FLOOR) * 100n) as Paise;
+  }
+}
+
+export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
+  const engineVersion = input.engineVersion ?? ENGINE_VERSION;
+  const { snapshot, period, policy } = input;
+  const lines: PayrollLine[] = [];
+  const exceptions: PayrollException[] = [];
+  const versions: Record<string, string> = {};
+
+  const inputHash = hashObject({
+    snapshot,
+    period,
+    policy,
+    rulePacks: input.rulePacks,
+    engineVersion,
+  });
+
+  // ── 1. Period arithmetic ────────────────────────────────────────────────
+  const math = computePeriodMath(period, snapshot, policy);
+  if (!math.attendanceMatches) {
+    exceptions.push({
+      code: 'ATTENDANCE_DAY_MISMATCH',
+      severity: 'BLOCKER',
+      message:
+        `Attendance sheet accounts for ${math.attendanceDayCount.toString()} days, but the employee ` +
+        `was in service for ${math.serviceDays} day(s) in this period. The sheet and the payroll ` +
+        `period disagree — fix the sheet before running payroll.`,
+    });
+  }
+
+  // ── 2. Rule-packs ───────────────────────────────────────────────────────
+  const asOf = period.periodEnd;
+  const wagesPack = resolveRulePack<WagesPayload>(input.rulePacks, 'WAGES', asOf);
+  const tdsPack = resolveRulePack<TdsPayload>(input.rulePacks, 'TDS', asOf);
+  const ptPack = resolveRulePack<PtPayload>(
+    input.rulePacks,
+    'PT',
+    asOf,
+    snapshot.state,
+    snapshot.localBody,
+  );
+  const lwfPack = resolveRulePack<LwfPayload>(input.rulePacks, 'LWF', asOf, snapshot.state);
+  const gratuityPack = resolveRulePack<GratuityPayload>(input.rulePacks, 'GRATUITY', asOf);
+  const bonusPack = resolveRulePack<BonusPayload>(input.rulePacks, 'BONUS', asOf);
+
+  versions.WAGES = wagesPack.version;
+  versions.TDS = tdsPack.version;
+  versions.PT = `${ptPack.version}@${snapshot.state}${snapshot.localBody ? `/${snapshot.localBody}` : ''}`;
+  versions.LWF = `${lwfPack.version}@${snapshot.state}`;
+  versions.GRATUITY = gratuityPack.version;
+  versions.BONUS = bonusPack.version;
+
+  // ── 3. Evaluate the salary structure at FULL monthly values ─────────────
+  const ordered = orderComponents(snapshot.structure.components);
+  const scope: Record<string, Decimal> = {
+    DAYS_IN_PERIOD: new Decimal(math.daysInPeriod),
+    SERVICE_DAYS: new Decimal(math.serviceDays),
+    LOP_DAYS: math.lopDays,
+    PAYABLE_DAYS: math.payableDays,
+    OT_HOURS: math.otHours,
+    PRORATION_FACTOR: math.factor,
+  };
+  for (const { def } of ordered) {
+    if (def.source === 'FIXED') {
+      const amount = snapshot.monthly[def.code];
+      if (amount === undefined) {
+        throw new PayrollError(`Missing monthly amount for fixed component "${def.code}"`);
+      }
+      scope[def.code] = toDecimal(amount);
+    } else {
+      scope[def.code] = evaluateFormula(def.formula!, scope);
+    }
+  }
+
+  // ── 4. Proration ────────────────────────────────────────────────────────
+  const earnings = ordered.filter(({ def }) => def.kind === 'EARNING');
+  const proratable = earnings.filter(({ def }) => def.prorate);
+
+  const monthlyProratableTotal = proratable.reduce(
+    (total, { def }) => total.plus(scope[def.code]!),
+    new Decimal(0),
+  );
+  const expectedProrated = fromDecimal(monthlyProratableTotal.mul(math.factor), RoundingMode.HALF_UP);
+
+  const amounts = new Map<string, Paise>();
+  const notes = new Map<string, string[]>();
+  let actualProrated = ZERO;
+  let lopImpact = new Decimal(0);
+
+  for (const { def } of earnings) {
+    const monthly = scope[def.code]!;
+    const amount = def.prorate
+      ? applyRounding(monthly.mul(math.factor), def.rounding)
+      : applyRounding(monthly, def.rounding);
+    amounts.set(def.code, amount);
+    if (def.prorate) {
+      actualProrated = (actualProrated + amount) as Paise;
+      lopImpact = lopImpact.plus(monthly.minus(toDecimal(amount)));
+    }
+  }
+
+  // Rounding reconciliation: component sums must tie out to the proration
+  // target EXACTLY. The residual lands on a declared balancing component, or
+  // on a visible ROUNDING_ADJUSTMENT line — never silently absorbed.
+  const residual = (expectedProrated - actualProrated) as Paise;
+  if (residual !== ZERO) {
+    const balancing = earnings.find(
+      ({ def }) => def.balancing && def.prorate && (amounts.get(def.code)! + residual) >= ZERO,
+    );
+    if (balancing) {
+      const current = amounts.get(balancing.def.code)!;
+      amounts.set(balancing.def.code, (current + residual) as Paise);
+      notes.set(balancing.def.code, [
+        `Rounding residual of ${residual.toString()} paise applied to keep earnings reconciled.`,
+      ]);
+    } else {
+      lines.push({
+        code: 'ROUNDING_ADJUSTMENT',
+        name: 'Rounding Adjustment',
+        kind: 'EARNING',
+        amountPaise: residual,
+        trace: {
+          rule: 'PRORATION.reconcile',
+          formula: 'expectedProrated − Σ rounded components',
+          inputs: {
+            expectedProratedPaise: expectedProrated.toString(),
+            actualProratedPaise: actualProrated.toString(),
+            residualPaise: residual.toString(),
+          },
+          notes: ['Included in gross and taxable salary; excluded from the statutory wage base.'],
+        },
+      });
+    }
+  }
+
+  for (const { def } of earnings) {
+    const amount = amounts.get(def.code)!;
+    const monthly = scope[def.code]!;
+    lines.push({
+      code: def.code,
+      name: def.name,
+      kind: 'EARNING',
+      amountPaise: amount,
+      trace: {
+        rule: def.source === 'FORMULA' ? 'EARNING.formula' : 'EARNING.fixed',
+        formula: def.source === 'FORMULA' ? def.formula : undefined,
+        rounding: def.rounding,
+        inputs: {
+          monthlyPaise: fromDecimal(monthly).toString(),
+          prorated: def.prorate,
+          factor: math.factor.toString(),
+          payableDays: math.payableDays.toString(),
+          character: def.character,
+        },
+        notes: notes.get(def.code) ?? [],
+      },
+    });
+  }
+
+  // ── 5. Overtime ─────────────────────────────────────────────────────────
+  // The OT rate is computed on "wages" (s.2(88)), which itself depends on
+  // overtime (OT is in the 50% denominator). We resolve this with a DEFINED
+  // order rather than iteration: rate first from wages excluding OT, then the
+  // final wage base including OT. Second-order effects are flagged for the SME.
+  const wageItemsNoOt: WageItem[] = [
+    ...earnings.map(({ def }) => ({
+      code: def.code,
+      character: def.character,
+      amountPaise: amounts.get(def.code)!,
+    })),
+    ...snapshot.oneTime
+      .filter((e) => e.kind === 'EARNING')
+      .map((e) => ({ code: e.code, character: e.character, amountPaise: e.amountPaise })),
+  ];
+  const wagesNoOt = computeStatutoryWages(wageItemsNoOt, wagesPack);
+
+  const otRatePerHour = toDecimal(wagesNoOt.statutoryWagesPaise)
+    .div(policy.otDivisorDays)
+    .div(policy.otHoursPerDay)
+    .mul(policy.otMultiplier);
+  const otAmount = fromDecimal(otRatePerHour.mul(math.otHours), RoundingMode.HALF_UP);
+
+  if (otAmount > ZERO) {
+    lines.push({
+      code: 'OVERTIME',
+      name: 'Overtime',
+      kind: 'EARNING',
+      amountPaise: otAmount,
+      quantity: math.otHours.toString(),
+      rate: fromDecimal(otRatePerHour, RoundingMode.HALF_UP),
+      trace: {
+        rule: 'OVERTIME',
+        formula: `(wages ÷ ${policy.otDivisorDays} ÷ ${policy.otHoursPerDay}) × ${policy.otMultiplier} × otHours`,
+        inputs: {
+          wagesExcludingOtPaise: wagesNoOt.statutoryWagesPaise.toString(),
+          otMinutes: snapshot.attendance.otMinutes,
+          otHours: math.otHours.toString(),
+          multiplier: policy.otMultiplier,
+        },
+        notes: [
+          'Overtime is excluded from wages (s.2(y)(h)) but counts in the 50% denominator test.',
+        ],
+      },
+    });
+  }
+
+  // ── 6. One-time earnings ────────────────────────────────────────────────
+  for (const entry of snapshot.oneTime.filter((e) => e.kind === 'EARNING')) {
+    lines.push({
+      code: entry.code,
+      name: entry.name,
+      kind: 'EARNING',
+      amountPaise: entry.amountPaise,
+      trace: {
+        rule: 'EARNING.oneTime',
+        inputs: { amountPaise: entry.amountPaise.toString(), character: entry.character },
+        notes: ['One-time entry — not prorated.'],
+      },
+    });
+  }
+
+  // ── 7. Statutory wages (final, including overtime) ──────────────────────
+  const wageItems: WageItem[] =
+    otAmount > ZERO
+      ? [...wageItemsNoOt, { code: 'OVERTIME', character: 'OVERTIME' as const, amountPaise: otAmount }]
+      : wageItemsNoOt;
+  const wages = computeStatutoryWages(wageItems, wagesPack);
+
+  if (wages.addBackPaise > ZERO) {
+    lines.push({
+      code: 'WAGE_ADD_BACK',
+      name: 'Wages Add-back (50% rule)',
+      kind: 'INFORMATIONAL',
+      amountPaise: wages.addBackPaise,
+      trace: wages.trace,
+    });
+  }
+
+  const grossPaise = lines
+    .filter((l) => l.kind === 'EARNING')
+    .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
+
+  // Taxable salary for TDS: all structure earnings, overtime and the rounding
+  // adjustment, plus one-time earnings the snapshot marks as taxable.
+  const tdsTaxablePaise = (
+    earnings.reduce((total, { def }) => (total + amounts.get(def.code)!) as Paise, ZERO) +
+    otAmount +
+    lines
+      .filter((l) => l.code === 'ROUNDING_ADJUSTMENT')
+      .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO) +
+    snapshot.oneTime
+      .filter((e) => e.kind === 'EARNING' && e.tdsWage)
+      .reduce((total, e) => (total + e.amountPaise) as Paise, ZERO)
+  ) as Paise;
+
+  // ── 8. PF and ESI, per rule-pack segment ────────────────────────────────
+  const allocate = (
+    total: Paise,
+    segments: { from: string; to: string }[],
+  ): { from: string; to: string; amountPaise: Paise }[] => {
+    if (segments.length === 0) return [];
+    if (math.payableDays.lte(0)) {
+      return segments.map((s) => ({ ...s, amountPaise: ZERO }));
+    }
+    const allocations: { from: string; to: string; amountPaise: Paise }[] = [];
+    let allocated = ZERO;
+    segments.forEach((segment, index) => {
+      if (index === segments.length - 1) {
+        // Last segment absorbs the rounding residual so Σ == total exactly.
+        allocations.push({ ...segment, amountPaise: (total - allocated) as Paise });
+        return;
+      }
+      const seg = computeSegmentPayableDays({
+        days: snapshot.days,
+        from: segment.from,
+        to: segment.to,
+        joinDate: snapshot.joinDate,
+        exitDate: snapshot.exitDate,
+        totalPayableDays: math.payableDays,
+        daysInPeriod: math.daysInPeriod,
+      });
+      if (!seg.exact) {
+        exceptions.push({
+          code: 'SEGMENT_APPORTIONED',
+          severity: 'WARNING',
+          message:
+            `No day-level attendance rows — segment wages for ${segment.from}..${segment.to} were ` +
+            `apportioned by day count. Supply snapshot.days for exact mid-period rule changes.`,
+        });
+      }
+      const share = fromDecimal(
+        toDecimal(total).mul(seg.payableDays).div(math.payableDays),
+        RoundingMode.HALF_UP,
+      );
+      allocated = (allocated + share) as Paise;
+      allocations.push({ ...segment, amountPaise: share });
+    });
+    return allocations;
+  };
+
+  const pfSegments = resolveRulePackSegments<PfPayload>(
+    input.rulePacks,
+    'PF',
+    period.periodStart,
+    period.periodEnd,
+  );
+  versions.PF = pfSegments.map((s) => s.pack.version).join('+');
+  const pfAllocated = allocate(
+    wages.statutoryWagesPaise,
+    pfSegments.map((s) => ({ from: s.from, to: s.to })),
+  );
+  const pf = computePf({
+    applicable: snapshot.pf.applicable,
+    wageBasis: snapshot.pf.wageBasis,
+    epsEligible: snapshot.pf.epsEligible,
+    vpfRate: snapshot.pf.vpfRate,
+    segments: pfAllocated.map((allocation, index) => ({
+      from: allocation.from,
+      to: allocation.to,
+      wagesPaise: allocation.amountPaise,
+      pack: pfSegments[index]!.pack,
+    })) as PfSegmentInput[],
+  });
+  lines.push(...pf.lines);
+
+  const esiSegments = resolveRulePackSegments<EsiPayload>(
+    input.rulePacks,
+    'ESI',
+    period.periodStart,
+    period.periodEnd,
+  );
+  versions.ESI = esiSegments.map((s) => s.pack.version).join('+');
+  // The ESI base is a DATA choice: the Code says s.2(88) wages, the (stale)
+  // ESIC portal still says gross including HRA/OT/conveyance.
+  const esiBase =
+    esiSegments[0]!.pack.payload.base === 'GROSS_EARNINGS' ? grossPaise : wages.statutoryWagesPaise;
+  const esiAllocated = allocate(
+    esiBase,
+    esiSegments.map((s) => ({ from: s.from, to: s.to })),
+  );
+  const esi = computeEsi({
+    applicable: snapshot.esi.applicable,
+    segments: esiAllocated.map((allocation, index) => ({
+      from: allocation.from,
+      to: allocation.to,
+      wagesPaise: allocation.amountPaise,
+      pack: esiSegments[index]!.pack,
+    })) as EsiSegmentInput[],
+  });
+  lines.push(...esi.lines);
+  if (esi.crossedLimit) {
+    exceptions.push({
+      code: 'ESI_LIMIT_CROSSED',
+      severity: 'WARNING',
+      message:
+        'Wages exceed the ESI limit — coverage continues only until the end of the contribution ' +
+        'period (Apr–Sep / Oct–Mar). Confirm the eligibility flag.',
+    });
+  }
+
+  // ── 9. PT and LWF ───────────────────────────────────────────────────────
+  const month = monthOf(period.periodEnd);
+  const pt = computePt({
+    grossPaise,
+    statutoryWagesPaise: wages.statutoryWagesPaise,
+    exempt: snapshot.pt.exempt,
+    exemptReason: snapshot.pt.exemptReason,
+    gender: snapshot.pt.gender,
+    ageYears: snapshot.pt.ageYears,
+    month,
+    pack: ptPack,
+  });
+  lines.push(...pt.lines);
+
+  lines.push(
+    ...computeLwf({
+      grossPaise,
+      exempt: snapshot.lwf.exempt,
+      supervisory: snapshot.lwf.supervisory,
+      month,
+      pack: lwfPack,
+    }),
+  );
+
+  // ── 10. Income tax ──────────────────────────────────────────────────────
+  if (snapshot.tds) {
+    const monthlyExemptions: Partial<Record<ExemptionKind, Paise>> = {};
+    const addExemption = (kind: ExemptionKind, amount: Paise) => {
+      monthlyExemptions[kind] = ((monthlyExemptions[kind] ?? ZERO) + amount) as Paise;
+    };
+
+    const hraReceived = earnings
+      .filter(({ def }) => def.exemptUnder === 'HRA')
+      .reduce((total, { def }) => (total + amounts.get(def.code)!) as Paise, ZERO);
+
+    for (const { def } of earnings) {
+      if (def.exemptUnder === 'NONE') continue;
+      const amount = amounts.get(def.code)!;
+
+      if (def.exemptUnder === 'HRA') {
+        addExemption(
+          'HRA',
+          snapshot.tds.hra
+            ? computeHraExemption({
+                hraReceivedPaise: hraReceived,
+                monthlySalaryPaise: wages.basicDaPaise,
+                monthlyRentPaise: snapshot.tds.hra.monthlyRentPaise,
+                city: snapshot.tds.hra.city,
+                pack: tdsPack,
+              })
+            : ZERO,
+        );
+        continue;
+      }
+
+      const rule = tdsPack.payload.exemptions[def.exemptUnder];
+      let cap = rule.monthlyCapPaise;
+      if (cap !== null && rule.perChild) {
+        const children = rule.maxChildren === null
+          ? snapshot.tds.childrenCount
+          : Math.min(snapshot.tds.childrenCount, rule.maxChildren);
+        cap = (cap * BigInt(Math.max(0, children))) as Paise;
+      }
+      addExemption(def.exemptUnder, cap === null ? amount : amount < cap ? amount : cap);
+    }
+
+    const tds = computeMonthlyTds({
+      input: snapshot.tds,
+      currentMonthTaxablePaise: tdsTaxablePaise,
+      monthlyExemptions,
+      currentMonthPtPaise: pt.amountPaise,
+      projectedAnnualSalaryPaise: fromDecimal(toDecimal(wages.basicDaPaise).mul(12), RoundingMode.HALF_UP),
+      pack: tdsPack,
+    });
+    lines.push({
+      code: 'TDS',
+      name: 'Income Tax (TDS)',
+      kind: 'DEDUCTION',
+      amountPaise: tds.tdsPaise,
+      trace: tds.trace,
+    });
+  } else if (tdsTaxablePaise > ZERO) {
+    exceptions.push({
+      code: 'TDS_INPUT_MISSING',
+      severity: 'WARNING',
+      message: 'Employee has taxable salary but no TDS declaration — no tax deducted this period.',
+    });
+  }
+
+  // ── 11. Loans and one-time deductions ───────────────────────────────────
+  for (const emi of snapshot.loans) {
+    lines.push({
+      code: emi.code,
+      name: emi.name,
+      kind: 'DEDUCTION',
+      amountPaise: emi.amountPaise,
+      trace: { rule: 'LOAN.emi', inputs: { amountPaise: emi.amountPaise.toString() } },
+    });
+  }
+  for (const entry of snapshot.oneTime.filter((e) => e.kind === 'DEDUCTION')) {
+    lines.push({
+      code: entry.code,
+      name: entry.name,
+      kind: 'DEDUCTION',
+      amountPaise: entry.amountPaise,
+      trace: { rule: 'DEDUCTION.oneTime', inputs: { amountPaise: entry.amountPaise.toString() } },
+    });
+  }
+
+  // ── 11b. Deduction cap (Code on Wages s.18(3)) ──────────────────────────
+  // Non-statutory deductions (loans, advances, penalties) cannot exceed the
+  // configured share of wages. Deductions under other laws (TDS, PF, ESI) are
+  // outside the cap by the section's own proviso. The engine does NOT silently
+  // reduce pay: it flags the excess so payroll can carry it forward.
+  const STATUTORY_DEDUCTIONS = new Set(['PF_EMPLOYEE', 'VPF', 'ESI_EMPLOYEE', 'PT', 'LWF_EMPLOYEE', 'TDS']);
+  const nonStatutoryDeductions = lines
+    .filter((l) => l.kind === 'DEDUCTION' && !STATUTORY_DEDUCTIONS.has(l.code))
+    .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
+  const deductionCap = fromDecimal(
+    toDecimal(wages.statutoryWagesPaise).mul(wagesPack.payload.deductionCapRatio),
+    RoundingMode.HALF_UP,
+  );
+  if (nonStatutoryDeductions > deductionCap) {
+    const excess = (nonStatutoryDeductions - deductionCap) as Paise;
+    exceptions.push({
+      code: 'DEDUCTION_CAP_EXCEEDED',
+      severity: 'WARNING',
+      message:
+        `Non-statutory deductions (${nonStatutoryDeductions.toString()} paise) exceed the ` +
+        `${wagesPack.payload.deductionCapRatio} cap on wages (${deductionCap.toString()} paise). ` +
+        `Carry ${excess.toString()} paise forward — s.18(3) read with Rule 13, Wages (Central) Rules 2026.`,
+    });
+    lines.push({
+      code: 'DEDUCTION_CARRY_FORWARD',
+      name: 'Deduction Carry-forward (excess over cap)',
+      kind: 'INFORMATIONAL',
+      amountPaise: excess,
+      trace: {
+        rule: 'WAGES.deductionCap',
+        rulePack: { code: wagesPack.code, version: wagesPack.version },
+        inputs: {
+          nonStatutoryDeductionsPaise: nonStatutoryDeductions.toString(),
+          capPaise: deductionCap.toString(),
+          excessPaise: excess.toString(),
+        },
+        notes: ['Not deducted this period — recover in a subsequent wage period.'],
+      },
+    });
+  }
+
+  // ── 12. Employer provisions ─────────────────────────────────────────────
+  lines.push(
+    ...computeGratuityProvision({
+      gratuityBasePaise: wages.statutoryWagesPaise,
+      rate: policy.gratuityProvisionRate,
+      eligible: snapshot.gratuity.eligible,
+      pack: gratuityPack,
+    }),
+  );
+
+  const bonusEligibleByWages =
+    wages.statutoryWagesPaise <= bonusPack.payload.eligibilityWageCeilingPaise;
+  const bonusEligibleByDays =
+    snapshot.bonus.daysWorkedInYear === null || snapshot.bonus.daysWorkedInYear >= bonusPack.payload.eligibilityDays;
+  if (snapshot.bonus.daysWorkedInYear === null) {
+    exceptions.push({
+      code: 'BONUS_DAYS_UNKNOWN',
+      severity: 'WARNING',
+      message:
+        'Days worked in the accounting year not supplied — the 30-day statutory bonus eligibility ' +
+        'test could not be applied.',
+    });
+  }
+  if (bonusEligibleByWages && bonusEligibleByDays) {
+    const bonusBase =
+      wages.statutoryWagesPaise > bonusPack.payload.calculationWageCeilingPaise
+        ? bonusPack.payload.calculationWageCeilingPaise
+        : wages.statutoryWagesPaise;
+    lines.push(
+      ...computeBonusProvision({
+        bonusBasePaise: bonusBase,
+        rate: policy.bonusProvisionRate,
+        pack: bonusPack,
+      }),
+    );
+  }
+
+  // ── 13. LOP impact (explainability, not a deduction) ────────────────────
+  const lopImpactPaise = fromDecimal(lopImpact, RoundingMode.HALF_UP);
+  if (lopImpactPaise > ZERO) {
+    lines.push({
+      code: 'LOP_IMPACT',
+      name: 'Loss of Pay (impact)',
+      kind: 'INFORMATIONAL',
+      amountPaise: lopImpactPaise,
+      trace: {
+        rule: 'PRORATION.lop',
+        formula: 'Σ(monthly − prorated) over proratable earnings',
+        inputs: {
+          lopDays: math.lopDays.toString(),
+          nonServiceDays: math.nonServiceDays,
+          divisor: policy.lopModel === 'CALENDAR_DAYS' ? math.daysInPeriod : policy.lopDivisor,
+        },
+        notes: ['Shown for explanation — earnings are already prorated, so this is NOT deducted again.'],
+      },
+    });
+  }
+
+  // ── 14. Totals and exceptions ───────────────────────────────────────────
+  const employeeDeductionsPaise = lines
+    .filter((l) => l.kind === 'DEDUCTION')
+    .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
+  const employerContributionsPaise = lines
+    .filter((l) => l.kind === 'EMPLOYER')
+    .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
+  const netPaise = (grossPaise - employeeDeductionsPaise) as Paise;
+
+  if (netPaise < ZERO) {
+    exceptions.push({
+      code: 'NEGATIVE_NET',
+      severity: 'BLOCKER',
+      message: `Net pay is negative (${netPaise.toString()} paise). Deductions exceed earnings.`,
+    });
+  }
+  if (policy.minimumNetPaise !== null && netPaise < policy.minimumNetPaise) {
+    exceptions.push({
+      code: 'MINIMUM_NET_BREACH',
+      severity: 'WARNING',
+      message: `Net pay is below the configured floor of ${policy.minimumNetPaise.toString()} paise.`,
+    });
+  }
+
+  const outputHash = hashObject({
+    lines: lines.map((l) => ({ code: l.code, kind: l.kind, amountPaise: l.amountPaise })),
+    grossPaise,
+    employeeDeductionsPaise,
+    netPaise,
+    employerContributionsPaise,
+  });
+
+  return {
+    employeeId: snapshot.employeeId,
+    employeeCode: snapshot.employeeCode,
+    lines,
+    grossPaise,
+    employeeDeductionsPaise,
+    netPaise,
+    employerContributionsPaise,
+    lopImpactPaise,
+    payableDays: math.payableDays.toString(),
+    lopDays: math.lopDays.toString(),
+    factor: math.factor.toString(),
+    statutoryWagesPaise: wages.statutoryWagesPaise,
+    paymentWagesPaise: wages.paymentWagesPaise,
+    wageAddBackPaise: wages.addBackPaise,
+    rulePackVersions: versions,
+    engineVersion,
+    inputHash,
+    outputHash,
+    exceptions,
+  };
+}
+
+export interface RunResult {
+  results: PayrollResult[];
+  totalGrossPaise: Paise;
+  totalDeductionsPaise: Paise;
+  totalNetPaise: Paise;
+  totalEmployerPaise: Paise;
+  /** Raw EPF admin charges before the establishment-level monthly minimum. */
+  pfAdminRawPaise: Paise;
+  /** Shortfall that must be topped up to meet the establishment minimum (0 when not binding). */
+  pfAdminTopUpPaise: Paise;
+  blockers: { employeeCode: string; code: string; message: string }[];
+  warnings: { employeeCode: string; code: string; message: string }[];
+  runHash: string;
+}
+
+/** Compute a whole run. Any BLOCKER means the run cannot be approved. */
+export function computePayrollRun(
+  inputs: readonly ComputeInput[],
+  rulePacks: readonly RulePack[],
+): RunResult {
+  const results = inputs.map(computeEmployeePayroll);
+  const blockers: RunResult['blockers'] = [];
+  const warnings: RunResult['warnings'] = [];
+  for (const result of results) {
+    for (const exception of result.exceptions) {
+      const target = exception.severity === 'BLOCKER' ? blockers : warnings;
+      target.push({ employeeCode: result.employeeCode, code: exception.code, message: exception.message });
+    }
+  }
+
+  const pfAdminRawPaise = results.reduce((total, result) => {
+    const admin = result.lines.find((l) => l.code === 'PF_ADMIN');
+    return (total + (admin?.amountPaise ?? ZERO)) as Paise;
+  }, ZERO);
+
+  // Establishment-level minimum: ₹500 with contributing members, ₹75 without.
+  const hasContributingMember = results.some((r) => r.lines.some((l) => l.code === 'PF_EMPLOYEE'));
+  const pfPack = resolveRulePack<PfPayload>(rulePacks, 'PF', inputs[0]?.period.periodEnd ?? '');
+  const minimum = hasContributingMember
+    ? pfPack.payload.adminMinWithMembersPaise
+    : pfPack.payload.adminMinWithoutMembersPaise;
+  const pfAdminTopUpPaise = pfAdminRawPaise < minimum ? ((minimum - pfAdminRawPaise) as Paise) : ZERO;
+
+  return {
+    results,
+    totalGrossPaise: results.reduce((t, r) => (t + r.grossPaise) as Paise, ZERO),
+    totalDeductionsPaise: results.reduce((t, r) => (t + r.employeeDeductionsPaise) as Paise, ZERO),
+    totalNetPaise: results.reduce((t, r) => (t + r.netPaise) as Paise, ZERO),
+    totalEmployerPaise: results.reduce((t, r) => (t + r.employerContributionsPaise) as Paise, ZERO),
+    pfAdminRawPaise,
+    pfAdminTopUpPaise,
+    blockers,
+    warnings,
+    runHash: hashObject(results.map((r) => r.outputHash)),
+  };
+}
