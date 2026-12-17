@@ -106,7 +106,7 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,156 passed**, 24 files |
+| Unit + integration | `npm test` | **3,178 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **97 checks, 0 failures** |

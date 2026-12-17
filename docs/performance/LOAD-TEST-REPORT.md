@@ -85,13 +85,13 @@ and every step is timed.**
 
 | Step | What happened | Time |
 |---|---|---|
-| Import | 200 employees, 200 salary versions and 6,000 attendance days from a 6,000-row CSV | 8191 ms |
-| Bank accounts | 200 accounts created and 200 approved (a second person each time) | 2899 ms |
-| Payroll run | enqueued, then computed by the worker in bounded chunks of 25 | 48 ms + **9448 ms** |
-| Approval | a second user, after acknowledging the warnings (TDS_INPUT_MISSING, BONUS_DAYS_UNKNOWN) | 162 ms |
-| Lock | the run frozen | 105 ms |
-| Bank file | 200 payment lines, control total 468463267 paise | 723 ms |
-| **Total** | the whole cycle | **12128 ms** |
+| Import | 200 employees, 200 salary versions and 6,000 attendance days from a 6,000-row CSV | 8843 ms |
+| Bank accounts | 200 accounts created and 200 approved (a second person each time) | 3448 ms |
+| Payroll run | enqueued, then computed by the worker in bounded chunks of 25 | 64 ms + **6283 ms** |
+| Approval | a second user, after acknowledging the warnings (TDS_INPUT_MISSING, BONUS_DAYS_UNKNOWN) | 109 ms |
+| Lock | the run frozen | 97 ms |
+| Bank file | 200 payment lines, control total 468463267 paise | 379 ms |
+| **Total** | the whole cycle | **19222 ms** |
 
 The money has to add up, and it does:
 

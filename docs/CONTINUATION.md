@@ -93,13 +93,14 @@ shadow-calculation mode: no approval-to-payment, no statutory filing.
 
 | Step | Time |
 |---|---|
-| Import: 200 employees, 200 salary versions, 6,000 attendance days from a 6,000-row CSV | 10.3 s |
-| 200 bank accounts, each created and approved by a second person | 3.2 s |
-| **The payroll run: 200 employees computed, frozen, persisted** | **5.2 s** |
-| Approval by a second user, after acknowledging the warnings | 139 ms |
-| Lock | 55 ms |
-| Bank file: 200 payment lines | 489 ms |
-| **The whole cycle** | **19.4 s** |
+| Import: 200 employees, 200 salary versions, 6,000 attendance days from a 6,000-row CSV | 8.8 s |
+| 200 bank accounts, each created and approved by a second person | 3.4 s |
+| The payroll run: enqueued | 64 ms |
+| **The payroll run: computed by the worker, in chunks of 25 employees** | **6.3 s** |
+| Approval by a second user, after acknowledging the warnings | 109 ms |
+| Lock | 97 ms |
+| Bank file: 200 payment lines | 379 ms |
+| **The whole cycle** | **19.2 s** |
 
 The money checks all pass: one statement per employee, the statements add up to the run, the
 bank's control total is the net, every statement has lines and every line has a trace.
@@ -112,10 +113,10 @@ bank's control total is the net, every statement has lines and every line has a 
 | Mid-period salary revision: the period is paid in slices and the line trace shows which slice produced which amount | `packages/payroll-engine/src/compute.ts`, `packages/payroll-runner/src/assembler.ts` |
 | Arrears from a backdated revision: separate, traced lines, paid exactly once (a retry or a later period cannot pay them twice) | `packages/payroll-engine/src/arrears.ts`, migration 0024 |
 
-**What Phase 2 still needs:** the heavy run on the worker (the 200-employee run is still computed
-inside the request); the import must also bring **bank accounts and TDS declarations** (without
-them every imported employee raises `TDS_INPUT_MISSING` until a person declares it); off-cycle
-runs, mid-month exit and full-and-final; the compliance calendar and filing status.
+**What Phase 2 still needs:** a worker under load with several tenants at once, and a run that
+fails halfway and is resumed (both measured, neither done); the pilot's own file carried no bank
+or TDS columns, so those import paths are covered by their own tests only; off-cycle runs,
+mid-month exit and full-and-final; the compliance calendar and filing status.
 ## 1. Where things stand (verified, not claimed)
 
 | Check | Result |
