@@ -28,11 +28,11 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Payroll run: compute + persist + statements | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ incl. live HTTP flow | — | **DONE** | Worker-queued runs (Phase 2) |
 | Payroll preview | n/a | ✔ | ✔ | — | ✔ | ✔ | — | **DONE** (bounded ≤100) | — |
 | Maker-checker approval | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **PARTIAL** — blockers are not yet a gate | Stop-ship #2 (agent lane) |
-| Payroll lock | ✔ | n/a | **MISSING endpoint** | — | UI calls it | — | — | **PARTIAL** | Add endpoint + contract (Phase 0) |
-| Blockers as financial gates | — | — | — | — | — | — | — | **MISSING** | Stop-ship #2 (agent lane) |
-| Duplicate-obligation prevention / idempotency | partial | n/a | — | — | — | — | — | **MISSING** | Stop-ship #3 (agent lane) |
-| Complete snapshot (one-time, loans, TDS declarations) | tables exist | ✔ | **hard-coded empty** | same | — | — | — | **PARTIAL** | Stop-ship #4 (agent lane) |
-| Frozen run manifest (packs, policy, hashes) | partial | n/a | partial | partial | — | — | — | **PARTIAL** | Stop-ship #11 (agent lane) |
+| Payroll lock | yes | n/a | yes | - | yes | yes | - | **DONE** | Lock re-checks blockers and net pay; only an APPROVED run locks |
+| Blockers as financial gates | - | yes | yes | yes | yes | yes | - | **DONE** | Approval and lock refuse blockers, negative net and invalid state; warnings need an audited acknowledgement |
+| Duplicate-obligation prevention / idempotency | yes | n/a | yes | yes | - | yes | - | **DONE** | Request-hash idempotency, one active run per tenant/period/entity, supersession status, per-employee payment-obligation ledger, serialised bank batches |
+| Complete snapshot (one-time, loans, TDS declarations) | yes | yes | yes | yes | - | yes | - | **DONE** | Saved TDS declarations and one-time entries enter the same computation path; missing salary or attendance is refused, never assumed |
+| Frozen run manifest (packs, policy, hashes) | yes | n/a | yes | yes | - | yes | - | **DONE** | Period, entity, policy, resolved pack versions, engine version and input/result hashes persisted on the run; retries verify the frozen hash |
 | Arrears / retro recomputation | — | ✔ (helper) | — | — | — | — | — | **MISSING** | Phase 2 |
 | Loans / advances / F&F / off-cycle runs | tables | — | — | — | — | — | — | **MISSING** | Phase 2 |
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
@@ -68,15 +68,15 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
 | Maker-checker (bank, payroll, rule-pack) | **PARTIAL** | rule-pack approver is caller-supplied | Stop-ship #6 |
 | Production login (Cognito OIDC + PKCE, HttpOnly session) | **MISSING** | pasted-JWT + localStorage dev flow only | Phase 1 (agent lane) |
-| Dev headers impossible in production | **MISSING** | `AUTH_MODE` defaults to `dev` | Stop-ship #1 (agent lane) |
-| Server-side authorization on every route | **PARTIAL** | several reads lack role requirements | Stop-ship #6 |
+| Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
+| Server-side authorization on every route | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Role checks added to sensitive reads; scope-level (per-entity) authorisation still to come |
 | Sensitive-data masking / encryption | **PARTIAL** | bank numbers masked; no field encryption | Phase 1 |
 | DPDP workflows (notice/consent/retention/erasure) | **MISSING** | — | Phase 1 |
 | Idempotency keys on mutations | **PARTIAL** | notifications only | Stop-ship #3 |
 | Worker: leased, resumable jobs | **DONE** (logic) | end-to-end job test | Queue real runs (Phase 2) |
-| Deployment env contract (Terraform ↔ code) | **MISMATCHED** | secret names differ; image entrypoints unproven | Stop-ship #1 (agent lane) |
+| Deployment env contract (Terraform and code) | yes | n/a | yes | yes | - | yes | - | **DONE** | DATABASE_URL (owner) and APP_DATABASE_URL (app role via PgBouncer) now match on both sides; CI checks it |
 | Web hosting path in Terraform | **MISSING** | Terraform deploys API/worker only | Phase 1 |
-| CI (tests, RLS, builds, Terraform) | **PARTIAL** | workflow exists; DB job unproven | Stop-ship #12 (agent lane) |
+| CI (tests, RLS, builds, Terraform) | yes | n/a | n/a | n/a | yes | yes | - | **DONE** | Typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + smoke test, Terraform fmt/init/validate |
 | Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
 | Observability (structured logs, alerts) | **PARTIAL** | error logging only | Phase 1 |
 | Backup / PITR restore drill | **MISSING** | RDS configured, never drilled | Phase 5 |

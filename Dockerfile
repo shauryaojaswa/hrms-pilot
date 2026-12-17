@@ -35,7 +35,7 @@ COPY apps/worker/package.json ./apps/worker/package.json
 # Install dev dependencies (esbuild is one) for the app + its workspace
 # dependencies only — never the web app's Next.js/React tree.
 ARG APP=api
-RUN npm ci --no-audit --no-fund --include-workspace-root \
+RUN npm ci --no-audit --no-fund --prefer-offline --fetch-retries=5 --fetch-retry-maxtimeout=120000 --include-workspace-root \
     --workspace=@hrms/api --workspace=@hrms/worker \
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
