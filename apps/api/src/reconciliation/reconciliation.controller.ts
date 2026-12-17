@@ -37,24 +37,13 @@ export class ReconciliationController {
   }
 }
 
-function extractCsv(body: unknown): string {
-  if (typeof body === 'string') return body;
-  if (body !== null && typeof body === 'object') {
-    const value = (body as { csv?: unknown }).csv;
-    if (typeof value === 'string') return value;
-  }
-  throw new BadRequestException('send the CSV as JSON with a "csv" field');
-}
-
 function parseImport(body: unknown): ImportRequest {
   if (body !== null && typeof body === 'object') {
     const b = body as { runId?: unknown; fileName?: unknown; csv?: unknown };
     if (typeof b.runId === 'string' && typeof b.csv === 'string') {
       return { runId: b.runId, fileName: typeof b.fileName === 'string' ? b.fileName : undefined, csv: b.csv };
     }
-    // allow csv as whole body string? no
   }
-  // maybe body is string csv but runId in query not available; reject
   throw new BadRequestException('body must be JSON with runId and csv');
 }
 

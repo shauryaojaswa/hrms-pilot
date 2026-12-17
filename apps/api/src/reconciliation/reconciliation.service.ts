@@ -1,6 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type pg from 'pg';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -31,10 +30,12 @@ function parsePaiseInteger(value: string): bigint {
 function parseRupees(value: string): bigint {
   const v = value.trim();
   // exact decimal -> paise
-  if (!/^-?\d+(\.\d{1,2})?$/.test(v)) throw new BadRequestException(`amount is not a valid rupee number: ${value}`);
+  if (!/^-?\d+(\.\d{1,2})?$/.test(v)) {
+    throw new BadRequestException(`amount is not a valid rupee number: ${value}`);
+  }
   const neg = v.startsWith('-');
   const body = neg ? v.slice(1) : v;
-  const [intPart, fracPart = ''] = body.split('.');
+  const [intPart = '0', fracPart = ''] = body.split('.');
   const frac = (fracPart + '00').slice(0, 2);
   const paise = BigInt(intPart) * 100n + BigInt(frac || '0');
   return neg ? -paise : paise;

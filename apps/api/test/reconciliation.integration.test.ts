@@ -45,8 +45,8 @@ async function cleanupTenant(tenantId: string) {
 
 beforeAll(async () => {
   await owner.connect();
-  tenantA = (await owner.query(`SELECT provision_tenant('rec_tenant_a') AS id`)).rows[0].id;
-  tenantB = (await owner.query(`SELECT provision_tenant('rec_tenant_b') AS id`)).rows[0].id;
+  tenantA = (await owner.query(`SELECT provision_tenant('it_rec_a') AS id`)).rows[0].id;
+  tenantB = (await owner.query(`SELECT provision_tenant('it_rec_b') AS id`)).rows[0].id;
 
   const entity = (await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1, 'IT Pvt Ltd') RETURNING id`, [tenantA])).rows[0].id;
   const location = (await owner.query(`INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1, $2, 'IT Mumbai', 'MH') RETURNING id`, [tenantA, entity])).rows[0].id;
@@ -98,8 +98,6 @@ describe('reconciliation', () => {
     const detail = await call(`/v1/payroll/runs/${runId}`, { tenantId: tenantA, userId: USER_1, roles: ['payroll.view', 'payroll.run'] });
     expect(detail.status).toBe(200);
     const stmt = detail.json.statements[0];
-    const lines = detail.json.lines.filter((l: any) => l.employee_id === stmt.employee_id || true);
-    const compCols: Record<string, string> = {};
     // aggregate lines by component
     const agg: Record<string, bigint> = {};
     for (const l of detail.json.lines) {

@@ -16,6 +16,8 @@ export interface ArrearsDelta {
   name: string;
   kind: ComponentKind;
   deltaPaise: Paise;
+  beforePaise?: Paise;
+  afterPaise?: Paise;
 }
 
 export interface ArrearsResult {
@@ -55,7 +57,14 @@ export function diffPayrollResults(locked: PayrollResult, recomputed: PayrollRes
     const delta = ((now?.amount ?? ZERO) - (old?.amount ?? ZERO)) as Paise;
     if (delta === ZERO) continue;
     const reference = now ?? old!;
-    deltas.push({ code: reference.name === '' ? key : key.split('::')[1]!, name: reference.name, kind: reference.kind, deltaPaise: delta });
+    deltas.push({
+      code: reference.name === '' ? key : key.split('::')[1]!,
+      name: reference.name,
+      kind: reference.kind,
+      deltaPaise: delta,
+      beforePaise: (old?.amount ?? ZERO) as Paise,
+      afterPaise: (now?.amount ?? ZERO) as Paise,
+    });
   }
 
   return {
@@ -72,7 +81,11 @@ export function diffPayrollResults(locked: PayrollResult, recomputed: PayrollRes
  * rules of the period in which arrears are PAID, and the rule-pack decides
  * that — not a blanket assumption here.
  */
-export function arrearsToOneTimeEntries(result: ArrearsResult, periodLabel: string): OneTimeEntry[] {
+export function arrearsToOneTimeEntries(
+  result: ArrearsResult,
+  periodLabel: string,
+  meta?: { version?: string | null; periodStart?: string; periodEnd?: string },
+): OneTimeEntry[] {
   return result.deltas
     .filter((delta) => delta.kind === 'EARNING' || delta.kind === 'DEDUCTION')
     .map((delta) => ({
@@ -85,5 +98,44 @@ export function arrearsToOneTimeEntries(result: ArrearsResult, periodLabel: stri
       // general wages character. Deduction entries never enter the wage pool.
       character: delta.kind === 'EARNING' ? ('SPECIAL_ALLOWANCE' as const) : ('REIMBURSEMENT' as const),
       tdsWage: delta.kind === 'EARNING',
+      trace: {
+        rule: 'ARREARS',
+        formula: 'revised - paid',
+        inputs: {
+          periodLabel,
+          version: meta?.version ?? null,
+          beforePaise: (delta.beforePaise ?? ZERO).toString(),
+          afterPaise: (delta.afterPaise ?? ZERO).toString(),
+          deltaPaise: delta.deltaPaise.toString(),
+        },
+        arrears: {
+          version: meta?.version ?? null,
+          periodLabel,
+          periodStart: meta?.periodStart,
+          periodEnd: meta?.periodEnd,
+          beforePaise: (delta.beforePaise ?? ZERO).toString(),
+          afterPaise: (delta.afterPaise ?? ZERO).toString(),
+          deltaPaise: delta.deltaPaise.toString(),
+        },
+        notes: [
+          `Arrears for ${delta.name}: paid ${(delta.beforePaise ?? ZERO).toString()} paise, due ${(delta.afterPaise ?? ZERO).toString()} paise, delta ${delta.deltaPaise.toString()} paise.`,
+        ],
+      },
     }));
+}
+
+/**
+ * Paid-once rule for arrears:
+ *  - An arrears is identified by (employee, revision valid_from, source period).
+ *  - It is paid only if no salary_revision_arrears row exists for that key.
+ *  - The row is written when the run that contains the arrears line is persisted.
+ *  - A retry of the same run is idempotent (persistRunOutput refuses to re-write).
+ *  - A later period's run must not re-inject an arrears whose key already exists.
+ */
+export function arrearsDedupKey(
+  employeeId: string,
+  revisionValidFrom: string,
+  sourcePeriodId: string | null = null,
+): string {
+  return employeeId + '|' + revisionValidFrom + '|' + (sourcePeriodId ?? '');
 }

@@ -138,6 +138,7 @@ export interface OneTimeEntry {
   /** Legal character — decides whether it enters the wage base. */
   character: WageCharacter;
   tdsWage: boolean;
+  trace?: TraceNode;
 }
 
 export interface LoanEmi {
@@ -182,6 +183,25 @@ export interface TdsInput {
   annualEmployerNpsPaise: Paise;
 }
 
+export interface SalarySlice {
+  from?: string;
+  to?: string;
+  validFrom?: string;
+  validTo?: string | null;
+  effectiveFrom?: string;
+  effectiveTo?: string | null;
+  structure: SalaryStructure;
+  monthly: Record<string, Paise>;
+  label?: string;
+  version?: {
+    structure: SalaryStructure;
+    monthly: Record<string, Paise>;
+    validFrom?: string;
+    validTo?: string | null;
+    label?: string;
+  };
+}
+
 export interface EmployeeSnapshot {
   employeeId: string;
   employeeCode: string;
@@ -195,6 +215,11 @@ export interface EmployeeSnapshot {
   structure: SalaryStructure;
   /** Monthly amounts for FIXED components (paise). */
   monthly: Record<string, Paise>;
+  salarySlices?: SalarySlice[];
+  salaryVersions?: SalarySlice[];
+  slices?: SalarySlice[];
+  versions?: SalarySlice[];
+  revisions?: SalarySlice[];
   attendance: AttendanceSummary;
   /**
    * Day-level sheet rows. Optional, but REQUIRED for exact results when a
@@ -265,6 +290,16 @@ export interface TraceNode {
   rounding?: string;
   notes?: string[];
   children?: TraceNode[];
+  slices?: { from: string; to: string; amountPaise: string; factor?: string }[];
+  arrears?: {
+    version?: string | null;
+    periodLabel?: string;
+    periodStart?: string;
+    periodEnd?: string;
+    beforePaise?: string;
+    afterPaise?: string;
+    deltaPaise?: string;
+  };
 }
 
 export interface PayrollLine {

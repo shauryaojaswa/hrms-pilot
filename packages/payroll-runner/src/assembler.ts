@@ -53,6 +53,7 @@ interface SalaryVersionRow {
   ctc_paisa: string;
   components: { components?: ComponentDef[]; monthly?: Record<string, string> };
   valid_from: string;
+  valid_to: string | null;
 }
 
 interface AttendanceRow {
@@ -172,13 +173,13 @@ export async function assembleSnapshots(
 
   const ids = employees.rows.map((row) => row.id);
   const salaryVersions = await client.query<SalaryVersionRow>(
-    `SELECT employee_id, structure_id, ctc_paisa, components, valid_from
+    `SELECT employee_id, structure_id, ctc_paisa, components, valid_from, valid_to
        FROM employee_salary_versions
       WHERE employee_id = ANY($1::uuid[])
         AND valid_from <= $2
-        AND (valid_to IS NULL OR valid_to >= $2)
-      ORDER BY employee_id, valid_from DESC`,
-    [ids, period.periodEnd],
+        AND (valid_to IS NULL OR valid_to >= $3)
+      ORDER BY employee_id, valid_from ASC`,
+    [ids, period.periodEnd, period.periodStart],
   );
   const attendance = await client.query<AttendanceRow>(
     `SELECT employee_id, day_date, status, worked_minutes, ot_minutes
@@ -210,11 +211,11 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
-  const versionByEmployee = new Map<string, SalaryVersionRow>();
+  const versionsByEmployee = new Map<string, SalaryVersionRow[]>();
   for (const row of salaryVersions.rows) {
-    if (!versionByEmployee.has(row.employee_id)) {
-      versionByEmployee.set(row.employee_id, row);
-    }
+    const list = versionsByEmployee.get(row.employee_id) ?? [];
+    list.push(row);
+    versionsByEmployee.set(row.employee_id, list);
   }
   const daysByEmployee = new Map<string, AttendanceRow[]>();
   for (const row of attendance.rows) {
@@ -237,15 +238,17 @@ export async function assembleSnapshots(
 
   const assembled: EmployeeSnapshot[] = [];
   for (const employee of employees.rows) {
-    const version = versionByEmployee.get(employee.id);
-    if (!version) {
-      // A missing salary version is the user's problem to fix, not a server
-      // fault: say which employee and which date, as a 400.
+    const versions = versionsByEmployee.get(employee.id) ?? [];
+    if (versions.length === 0) {
       throw new PayrollInputError(
-        `Employee ${employee.employee_code} has no salary version effective on ${period.periodEnd}. ` +
+        `Employee ${employee.employee_code} has no salary version effective in ${period.periodStart}..${period.periodEnd}. ` +
           'Add a salary version for the period before running payroll.',
       );
     }
+    // Version effective at period end drives the top-level (single-version) path.
+    const version = versions.reduce((latest, v) =>
+      v.valid_from > latest.valid_from ? v : latest,
+    );
     const flags = employee.statutory_flags ?? {};
     const days = daysByEmployee.get(employee.id) ?? [];
     if (days.length === 0) {
@@ -276,6 +279,39 @@ export async function assembleSnapshots(
       monthly[code] = BigInt(text) as Paise;
     }
 
+    // Effective-dated slices for mid-period revisions.
+    const salarySlices = versions.map((v) => {
+      const m: Record<string, Paise> = {};
+      for (const [code, amount] of Object.entries(v.components.monthly ?? {})) {
+        const text = String(amount).trim();
+        if (!/^-?\d+$/.test(text)) {
+          throw new Error(
+            `Employee ${employee.employee_code}: monthly amount for ${code} must be integer paise, got "${amount}".`,
+          );
+        }
+        m[code] = BigInt(text) as Paise;
+      }
+      const from = v.valid_from > period.periodStart ? v.valid_from : period.periodStart;
+      const to =
+        v.valid_to === null || v.valid_to === undefined
+          ? period.periodEnd
+          : v.valid_to < period.periodEnd
+            ? v.valid_to
+            : period.periodEnd;
+      return {
+        from,
+        to,
+        validFrom: v.valid_from,
+        validTo: v.valid_to,
+        structure: {
+          code: 'SALARY_VERSION',
+          name: `Salary version ${v.valid_from}`,
+          components: v.components.components ?? [],
+        },
+        monthly: m,
+      };
+    }).filter((s) => s.from <= s.to);
+
     assembled.push({
       employeeId: employee.id,
       employeeCode: employee.employee_code,
@@ -289,6 +325,11 @@ export async function assembleSnapshots(
         components: version.components.components ?? [],
       },
       monthly,
+      salarySlices,
+      salaryVersions: salarySlices,
+      slices: salarySlices,
+      versions: salarySlices,
+      revisions: salarySlices,
       attendance: summariseAttendance(days),
       days: dayRows.length > 0 ? dayRows : null,
       oneTime: (oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({

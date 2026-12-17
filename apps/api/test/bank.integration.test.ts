@@ -212,7 +212,7 @@ describe('bank disbursement', () => {
 
   it('will not let the person who built the file send it', async () => {
     const batchId = batch.id;
-    const lineId = batch.lines[0].id;
+    const lineId = batch.lines[0]!.id;
 
     // The generator cannot send their own file: one actor who can both build
     // and send is one actor who can pay the payroll without a second pair of

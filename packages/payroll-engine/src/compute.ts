@@ -28,7 +28,7 @@ import {
 import { orderComponents } from './dag.js';
 import { evaluateFormula } from './formula.js';
 import { hashObject } from './hash.js';
-import { computePeriodMath, computeSegmentPayableDays, monthOf } from './period.js';
+import { computePeriodMath, computeSegmentPayableDays, daysBetween, monthOf } from './period.js';
 import {
   resolveRulePack,
   resolveRulePackSegments,
@@ -125,9 +125,190 @@ function basisPeriodFor(
   return null;
 }
 
+type SalarySliceLike = { from: string; to: string; structure: any; monthly: any; label?: string };
+
+function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLike[]): PayrollResult {
+  const { period, policy } = input;
+  const snapshot = input.snapshot;
+  const math = computePeriodMath(period, snapshot, policy);
+
+  // Per-slice payable days and factor.
+  const sliceMeta = slices.map((sl) => {
+    const seg = computeSegmentPayableDays({
+      days: snapshot.days,
+      from: sl.from,
+      to: sl.to,
+      joinDate: snapshot.joinDate,
+      exitDate: snapshot.exitDate,
+      totalPayableDays: math.payableDays,
+      daysInPeriod: math.daysInPeriod,
+    });
+    const cal = daysBetween(sl.from, sl.to);
+    const lop = new Decimal(cal).minus(seg.payableDays);
+    const calShare = new Decimal(cal).div(math.daysInPeriod);
+    const sliceFactor = policy.lopModel === 'CALENDAR_DAYS'
+      ? seg.payableDays.div(math.daysInPeriod)
+      : calShare.minus(lop.div(policy.lopDivisor));
+    const clamped = sliceFactor.lt(0) ? new Decimal(0) : sliceFactor.gt(1) ? new Decimal(1) : sliceFactor;
+    const nonProrateFactor = calShare;
+    return { sl, seg, cal, lop, sliceFactor: clamped, nonProrateFactor, exact: seg.exact };
+  });
+
+  // Evaluate each slice's structure and accumulate blended monthly amounts per component.
+  const totals = new Map<string, Paise>();
+  const sliceAmounts: Map<string, Paise>[] = slices.map(() => new Map<string, Paise>());
+  let totalLopImpact = new Decimal(0);
+
+  for (let i = 0; i < slices.length; i++) {
+    const sl = slices[i]!;
+    const meta = sliceMeta[i]!;
+    const ordered = orderComponents(sl.structure.components);
+    const scope: Record<string, Decimal> = {
+      DAYS_IN_PERIOD: new Decimal(math.daysInPeriod),
+      SERVICE_DAYS: new Decimal(math.serviceDays),
+      LOP_DAYS: math.lopDays,
+      PAYABLE_DAYS: math.payableDays,
+      OT_HOURS: math.otHours,
+      PRORATION_FACTOR: math.factor,
+    };
+    for (const { def } of ordered) {
+      if (def.source === 'FIXED') {
+        const amount = sl.monthly[def.code];
+        if (amount === undefined) {
+          throw new PayrollError(`Missing monthly amount for fixed component "${def.code}"`);
+        }
+        scope[def.code] = toDecimal(amount);
+      } else {
+        scope[def.code] = evaluateFormula(def.formula!, scope);
+      }
+    }
+
+    for (const { def } of ordered) {
+      if (def.kind !== 'EARNING') continue;
+      const monthly = scope[def.code]!;
+      const factor = def.prorate ? meta.sliceFactor : meta.nonProrateFactor;
+      const amount = applyRounding(monthly.mul(factor), def.rounding);
+      const prev = totals.get(def.code) ?? ZERO;
+      totals.set(def.code, (prev + amount) as Paise);
+      sliceAmounts[i]!.set(def.code, amount);
+      if (def.prorate) {
+        totalLopImpact = totalLopImpact.plus(monthly.minus(toDecimal(amount)));
+      }
+    }
+  }
+
+  // Build a blended snapshot whose components are FIXED (amounts already prorated).
+  const blendedStructure = cloneStructureWithFixed(slices);
+  const blendedMonthly: Record<string, Paise> = {};
+  for (const [code, amt] of totals) blendedMonthly[code] = amt;
+
+  const blendedSnapshot: EmployeeSnapshot = {
+    ...snapshot,
+    structure: blendedStructure,
+    monthly: blendedMonthly,
+    salarySlices: undefined,
+    salaryVersions: undefined,
+    slices: undefined,
+    versions: undefined,
+    revisions: undefined,
+  };
+
+  const result = computeEmployeePayroll({
+    snapshot: blendedSnapshot,
+    period,
+    policy,
+    rulePacks: input.rulePacks,
+    engineVersion: input.engineVersion,
+  });
+
+  // Annotate trace with per-slice breakdown.
+  for (const line of result.lines) {
+    if (!totals.has(line.code)) continue;
+    const slicesTrace = slices.map((sl, i) => ({
+      from: sl!.from,
+      to: sl!.to,
+      amountPaise: (sliceAmounts[i]!.get(line.code) ?? ZERO).toString(),
+      factor: sliceMeta[i]!.sliceFactor.toString(),
+    }));
+    line.trace = {
+      ...line.trace,
+      slices: slicesTrace,
+      notes: [
+        ...(line.trace?.notes ?? []),
+        ...slicesTrace.map((s) => `${s.from}..${s.to}: ${s.amountPaise} paise`),
+      ],
+      children: slicesTrace.map((s) => ({
+        rule: 'EARNING.slice',
+        inputs: { from: s.from, to: s.to, amountPaise: s.amountPaise, factor: s.factor },
+      })),
+    };
+  }
+
+  result.lopImpactPaise = fromDecimal(totalLopImpact, RoundingMode.HALF_UP);
+  return result;
+}
+
+// �"?�"? Salary slice resolution �"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?�"?
+function resolveSalarySlices(snapshot: EmployeeSnapshot, period: PeriodContext): SalarySliceLike[] | null {
+  const candidates = [
+    (snapshot as any).salarySlices,
+    (snapshot as any).salaryVersions,
+    (snapshot as any).slices,
+    (snapshot as any).versions,
+    (snapshot as any).revisions,
+  ];
+  let raw: any = null;
+  for (const c of candidates) {
+    if (Array.isArray(c) && c.length > 0) {
+      raw = c;
+      break;
+    }
+  }
+  if (!raw) return null;
+
+  type Out = { from: string; to: string; structure: any; monthly: any; label?: string };
+  const out: Out[] = [];
+  for (const entry of raw) {
+    const src = entry?.version ?? entry;
+    const structure = src?.structure ?? entry?.structure;
+    const monthly = src?.monthly ?? entry?.monthly;
+    if (!structure || !monthly) continue;
+    const fromRaw = entry?.from ?? entry?.validFrom ?? entry?.effectiveFrom ?? src?.validFrom ?? src?.effectiveFrom ?? period.periodStart;
+    const toRaw = entry?.to ?? entry?.validTo ?? entry?.effectiveTo ?? src?.validTo ?? src?.effectiveTo;
+    const from = fromRaw > period.periodStart ? fromRaw : period.periodStart;
+    const to = (toRaw === null || toRaw === undefined)
+      ? period.periodEnd
+      : (toRaw < period.periodEnd ? toRaw : period.periodEnd);
+    if (from > to) continue;
+    out.push({ from, to, structure, monthly, label: entry?.label ?? src?.label });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function cloneStructureWithFixed(slices: SalarySliceLike[]): any {
+  const codes = new Set<string>();
+  for (const sl of slices) for (const c of sl.structure.components) codes.add(c.code);
+  const byCode = new Map<string, any>();
+  for (const sl of slices) for (const c of sl.structure.components) if (!byCode.has(c.code)) byCode.set(c.code, c);
+  const components = [...codes].map((code) => {
+    const def = byCode.get(code);
+    return { ...def, source: 'FIXED', prorate: false };
+  });
+  return { code: 'BLENDED', name: 'Blended salary slices', components };
+}
+
 export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   const engineVersion = input.engineVersion ?? ENGINE_VERSION;
-  const { snapshot, period, policy } = input;
+  const resolvedSlices = resolveSalarySlices(input.snapshot, input.period);
+  if (resolvedSlices && resolvedSlices.length > 1) {
+    return computeEmployeePayrollSliced(input, resolvedSlices);
+  }
+  let snapshot = input.snapshot;
+  if (resolvedSlices && resolvedSlices.length === 1) {
+    snapshot = { ...snapshot, structure: resolvedSlices[0]!.structure, monthly: resolvedSlices[0]!.monthly };
+  }
+  const period = input.period;
+  const policy = input.policy;
   const lines: PayrollLine[] = [];
   const exceptions: PayrollException[] = [];
   const versions: Record<string, string> = {};
@@ -364,7 +545,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       name: entry.name,
       kind: 'EARNING',
       amountPaise: entry.amountPaise,
-      trace: {
+      trace: entry.trace ?? {
         rule: 'EARNING.oneTime',
         inputs: { amountPaise: entry.amountPaise.toString(), character: entry.character },
         notes: ['One-time entry — not prorated.'],
@@ -644,7 +825,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       name: entry.name,
       kind: 'DEDUCTION',
       amountPaise: entry.amountPaise,
-      trace: { rule: 'DEDUCTION.oneTime', inputs: { amountPaise: entry.amountPaise.toString() } },
+      trace: entry.trace ?? { rule: 'DEDUCTION.oneTime', inputs: { amountPaise: entry.amountPaise.toString() } },
     });
   }
 
