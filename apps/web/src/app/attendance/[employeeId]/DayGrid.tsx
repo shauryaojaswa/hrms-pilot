@@ -32,6 +32,28 @@ import {
 } from '../_components/data';
 import { StatusChip } from '../_components/StatusChip';
 
+interface RegularizationRequest {
+  id: string;
+  employeeId: string;
+  employeeCode?: string;
+  fullName?: string;
+  date: string;
+  requestedStatus: DayStatus;
+  requestedWorkedMinutes: number;
+  requestedOtMinutes: number;
+  reason: string;
+  requestedBy: string;
+  requestedAt: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  decidedBy?: string | null;
+  decidedAt?: string | null;
+  decisionNote?: string | null;
+  originalStatus?: DayStatus | null;
+  originalWorkedMinutes?: number | null;
+  originalOtMinutes?: number | null;
+  appliedAt?: string | null;
+}
+
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export interface DayGridProps {
@@ -59,6 +81,14 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const [regularizations, setRegularizations] = useState<RegularizationRequest[]>([]);
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regReason, setRegReason] = useState('');
+  const [regNote, setRegNote] = useState('');
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regActionId, setRegActionId] = useState<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -83,6 +113,24 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
       cancelled = true;
     };
   }, [employeeId, period.start, period.end, tick]);
+
+  const loadRegularizations = useCallback(async () => {
+    setRegLoading(true);
+    setRegError(null);
+    try {
+      const res = await api.get<RegularizationRequest[] | { items?: RegularizationRequest[] }>(
+        `/v1/attendance/regularizations?employeeId=${encodeURIComponent(employeeId)}`,
+      );
+      const items = Array.isArray(res) ? res : (res.items ?? []);
+      setRegularizations(items);
+    } catch (reason: unknown) {
+      setRegError(errorMessage(reason));
+    } finally {
+      setRegLoading(false);
+    }
+  }, [employeeId]);
+
+  useEffect(() => { void loadRegularizations(); }, [loadRegularizations, tick]);
 
   const dirtyDates = useMemo(
     () =>
@@ -111,6 +159,7 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
       const existing = days[date];
       setEditing(date);
       setDraftErrors({});
+      setRegReason('');
       setDraft(
         existing
           ? { ...existing }
@@ -177,6 +226,58 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
       setSaving(false);
     }
   }, [dirtyDates, days, employeeId, toast]);
+
+  const submitRegularization = useCallback(async () => {
+    if (!draft) return;
+    const errors: Record<string, string> = {};
+    if (!Number.isInteger(draft.workedMinutes) || draft.workedMinutes < 0 || draft.workedMinutes > 1440) {
+      errors.workedMinutes = 'Worked minutes must be a whole number between 0 and 1440.';
+    }
+    if (!Number.isInteger(draft.otMinutes) || draft.otMinutes < 0 || draft.otMinutes > 1440) {
+      errors.otMinutes = 'OT minutes must be a whole number between 0 and 1440.';
+    }
+    if (!regReason.trim()) {
+      errors.reason = 'A reason is required for a regularization request.';
+    }
+    setDraftErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+    setRegSubmitting(true);
+    try {
+      await api.post('/v1/attendance/regularizations', {
+        employeeId,
+        date: draft.date,
+        status: draft.status,
+        workedMinutes: draft.workedMinutes,
+        otMinutes: draft.otMinutes,
+        reason: regReason.trim(),
+      });
+      toast.push('Regularization request raised. A second person must approve it before payroll uses it.', 'success');
+      setEditing(null);
+      setDraft(null);
+      setRegReason('');
+      await loadRegularizations();
+    } catch (reason: unknown) {
+      toast.push(`Could not raise regularization: ${errorMessage(reason)}`, 'error');
+    } finally {
+      setRegSubmitting(false);
+    }
+  }, [draft, regReason, employeeId, toast, loadRegularizations]);
+
+  const decideRegularization = useCallback(async (id: string, decision: 'approve' | 'reject') => {
+    setRegActionId(id);
+    try {
+      await api.post(`/v1/attendance/regularizations/${encodeURIComponent(id)}/${decision}`, { note: regNote.trim() || undefined });
+      toast.push(decision === 'approve' ? 'Regularization approved and applied to the day.' : 'Regularization rejected.', 'success');
+      setRegNote('');
+      await loadRegularizations();
+      // Refresh sheet because an approval changes the day row.
+      if (decision === 'approve') setTick((v) => v + 1);
+    } catch (reason: unknown) {
+      toast.push(`Could not ${decision}: ${errorMessage(reason)}`, 'error');
+    } finally {
+      setRegActionId(null);
+    }
+  }, [regNote, toast, loadRegularizations]);
 
   return (
     <div>
@@ -313,6 +414,86 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
               <StatusChip key={status} status={status} />
             ))}
           </div>
+
+          <div className="card mt-6 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold">Regularization requests</h2>
+                <p className="text-xs text-[var(--muted)]">
+                  A correction changes the day only after a different person approves it. Pending requests do not affect payroll.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Field
+                  label="Decision note (optional)"
+                  value={regNote}
+                  onChange={(event) => setRegNote(event.target.value)}
+                  placeholder="Note for approve/reject"
+                />
+              </div>
+            </div>
+            {regError ? <div className="mb-3"><ErrorBanner message={regError} onRetry={() => void loadRegularizations()} /></div> : null}
+            {regLoading ? (
+              <div className="grid gap-2">{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+            ) : regularizations.length === 0 ? (
+              <p className="text-sm text-[var(--muted)]">No regularization requests for this employee.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm" style={{ borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr className="text-left text-xs uppercase tracking-wide text-[var(--muted)]">
+                      <th className="py-2 pr-3">Date</th>
+                      <th className="py-2 pr-3">Requested change</th>
+                      <th className="py-2 pr-3">Original</th>
+                      <th className="py-2 pr-3">Reason</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 pr-3">Requested by</th>
+                      <th className="py-2 pr-3">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {regularizations.map((r) => (
+                      <tr key={r.id} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td className="py-2 pr-3 tabular-nums">{formatDate(r.date)}</td>
+                        <td className="py-2 pr-3">
+                          <span className="font-medium">{STATUS_LABEL[r.requestedStatus] ?? r.requestedStatus}</span>
+                          <span className="text-[var(--muted)]"> · {r.requestedWorkedMinutes}m / OT {r.requestedOtMinutes}m</span>
+                        </td>
+                        <td className="py-2 pr-3 text-[var(--muted)]">
+                          {r.originalStatus ? `${STATUS_LABEL[r.originalStatus] ?? r.originalStatus} · ${r.originalWorkedMinutes ?? 0}m / OT ${r.originalOtMinutes ?? 0}m` : '—'}
+                        </td>
+                        <td className="py-2 pr-3">{r.reason}</td>
+                        <td className="py-2 pr-3">
+                          <Badge tone={r.status === 'APPROVED' ? 'success' : r.status === 'REJECTED' ? 'danger' : 'warning'}>
+                            {r.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2 pr-3 text-xs text-[var(--muted)]">
+                          <div>{r.requestedBy.slice(0, 8)}…</div>
+                          <div>{new Date(r.requestedAt).toLocaleString()}</div>
+                          {r.decidedBy ? <div className="mt-1">decided by {r.decidedBy.slice(0, 8)}…</div> : null}
+                        </td>
+                        <td className="py-2 pr-3">
+                          {r.status === 'PENDING' ? (
+                            <div className="flex gap-2">
+                              <Button size="sm" onClick={() => void decideRegularization(r.id, 'approve')} loading={regActionId === r.id} disabled={regActionId !== null && regActionId !== r.id}>
+                                Approve
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => void decideRegularization(r.id, 'reject')} loading={regActionId === r.id} disabled={regActionId !== null && regActionId !== r.id}>
+                                Reject
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[var(--muted)]">{r.appliedAt ? `Applied ${new Date(r.appliedAt).toLocaleString()}` : r.decidedAt ? new Date(r.decidedAt).toLocaleString() : '—'}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </>
       )}
 
@@ -334,7 +515,10 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
             >
               Cancel
             </Button>
-            <Button onClick={applyDraft}>Apply</Button>
+            <Button variant="secondary" onClick={applyDraft} disabled={regSubmitting}>Apply to sheet</Button>
+            <Button onClick={submitRegularization} loading={regSubmitting}>
+              Submit regularization request
+            </Button>
           </>
         }
       >
@@ -384,9 +568,17 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                 }
               />
             </div>
+            <Field
+              label="Reason (required for regularization)"
+              value={regReason}
+              error={draftErrors.reason}
+              onChange={(event) => setRegReason(event.target.value)}
+              placeholder="Why is this correction needed?"
+            />
             <p className="text-xs text-[var(--muted)]">
-              Times are saved as timestamps with your browser&apos;s offset. Worked and OT minutes are what
-              payroll reads. Changes stay on this screen until you press <strong>Save all</strong>.
+              <strong>Apply to sheet</strong> stages a direct edit (saved with Save all).{' '}
+              <strong>Submit regularization request</strong> raises a maker-checker request: the day does not
+              change until a different person approves it. A reason is mandatory for regularization.
             </p>
           </div>
         ) : null}

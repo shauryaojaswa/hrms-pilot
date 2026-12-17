@@ -56,7 +56,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Shifts / rosters / holidays | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | the holiday calendar reaches the payroll: a public holiday the sheet does not carry is a HOLIDAY, not an absence, so the employee is paid for it | the shift roster and the weekly-off pattern are not applied to the sheet |
 | Leave types / ledger / accrual | yes | n/a | yes | yes | - | yes | - | **DONE** | leave types with accrual, eligibility, carry-forward and lapse; the ledger is append-only and the balance is the sum of it; an approved request makes the day PAID_LEAVE so the employee is paid for it; encashment is paid through the payroll and is NOT wages (it does not dilute the 50 % add-back) | - |
 | Leave request -> approve -> payroll | yes | n/a | yes | yes | - | yes | - | **DONE** | the ledger is append-only, the balance is its sum, an approved request makes the day PAID_LEAVE so the employee is paid for it, and the carry-forward and lapse rules are enforced | - |
-| Regularization with maker-checker | — | — | — | — | — | **MISSING** | Phase 3 |
+| Regularization with maker-checker | yes | n/a | yes | yes | - | yes | - | **DONE** | a manager raises a request with a reason; a SECOND person approves it; only the approval changes the day, unlocking the locked day and re-locking it in the same transaction with the original values kept; a PENDING request never changes what the payroll pays | - |
 | Cross-midnight / timezone day computation | ✔ (library) | — | — | ✔ | — | **PARTIAL** | Phase 3 |
 
 ## 3. Platform, security and operations
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **115 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **116 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+﻿import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { DayStatus } from '@hrms/payroll-engine';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -51,6 +51,15 @@ export interface AttendanceSummaryApi {
   holidayDays: number;
   onDutyDays: number;
   otMinutes: number;
+}
+
+export interface CreateRegularizationRequest {
+  employeeId: string;
+  date: string;
+  status: DayStatus;
+  workedMinutes: number;
+  otMinutes?: number;
+  reason: string;
 }
 
 @Injectable()
@@ -266,6 +275,394 @@ export class AttendanceService {
       );
       return { locked: rowCount ?? 0 };
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Regularizations (maker-checker)
+  // ---------------------------------------------------------------------------
+
+  async listRegularizations(
+    context: TenantContext,
+    filters: { employeeId?: string; status?: string; from?: string; to?: string },
+  ) {
+    if (filters.employeeId !== undefined && !isUuid(filters.employeeId)) {
+      throw new BadRequestException('employeeId must be a uuid');
+    }
+    if (filters.status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(filters.status)) {
+      throw new BadRequestException('status must be PENDING, APPROVED or REJECTED');
+    }
+    if (filters.from !== undefined && !saneDate(filters.from)) {
+      throw new BadRequestException('from must be a YYYY-MM-DD date');
+    }
+    if (filters.to !== undefined && !saneDate(filters.to)) {
+      throw new BadRequestException('to must be a YYYY-MM-DD date');
+    }
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const conditions: string[] = [];
+      const params: unknown[] = [];
+      if (filters.employeeId) { params.push(filters.employeeId); conditions.push(`r.employee_id = $${params.length}`); }
+      if (filters.status) { params.push(filters.status); conditions.push(`r.status = $${params.length}`); }
+      if (filters.from) { params.push(filters.from); conditions.push(`r.day_date >= $${params.length}`); }
+      if (filters.to) { params.push(filters.to); conditions.push(`r.day_date <= $${params.length}`); }
+      const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const { rows } = await client.query<any>(
+        `SELECT r.id, r.employee_id, e.employee_code, e.full_name, r.day_date,
+                r.requested_status, r.requested_worked_minutes, r.requested_ot_minutes,
+                r.reason, r.requested_by, r.requested_at,
+                r.status, r.decided_by, r.decided_at, r.decision_note,
+                r.original_status, r.original_worked_minutes, r.original_ot_minutes,
+                r.original_first_in_at, r.original_last_out_at, r.original_locked_at,
+                r.applied_at
+           FROM attendance_regularizations r
+           JOIN employees e ON e.tenant_id = r.tenant_id AND e.id = r.employee_id
+          ${where}
+          ORDER BY r.requested_at DESC, r.day_date DESC`,
+        params,
+      );
+      return rows.map((r) => this.mapRegularization(r));
+    });
+  }
+
+  async createRegularization(context: TenantContext, body: CreateRegularizationRequest) {
+    if (!isUuid(body.employeeId)) throw new BadRequestException('employeeId must be a uuid');
+    if (!saneDate(body.date)) throw new BadRequestException('date must be a YYYY-MM-DD date');
+    if (!isValidDayStatus(body.status)) throw new BadRequestException(`unknown status "${body.status}"`);
+    if (!isNonNegInt(body.workedMinutes)) throw new BadRequestException('workedMinutes must be a non-negative integer');
+    const ot = body.otMinutes ?? 0;
+    if (!isNonNegInt(ot)) throw new BadRequestException('otMinutes must be a non-negative integer');
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length === 0) throw new BadRequestException('reason is required');
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      // Ensure employee belongs to tenant (RLS also protects, but give a clear error).
+      const emp = await client.query<{ id: string }>(
+        `SELECT id FROM employees WHERE id = $1`,
+        [body.employeeId],
+      );
+      if (!emp.rows[0]) throw new NotFoundException('employee not found');
+
+      // Capture original day state at request time (the correction is not a rewrite).
+      const day = await client.query<any>(
+        `SELECT status, worked_minutes, ot_minutes, first_in_at, last_out_at, locked_at
+           FROM attendance_days
+          WHERE employee_id = $1 AND day_date = $2`,
+        [body.employeeId, body.date],
+      );
+      const original = day.rows[0] ?? null;
+
+      // Prevent conflicting pending requests for the same employee/day.
+      const pending = await client.query<{ id: string }>(
+        `SELECT id FROM attendance_regularizations
+          WHERE employee_id = $1 AND day_date = $2 AND status = 'PENDING'
+          LIMIT 1`,
+        [body.employeeId, body.date],
+      );
+      if (pending.rows[0]) {
+        throw new BadRequestException('a pending regularization already exists for this employee and date');
+      }
+
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO attendance_regularizations
+           (tenant_id, employee_id, day_date,
+            requested_status, requested_worked_minutes, requested_ot_minutes, reason,
+            requested_by, status,
+            original_status, original_worked_minutes, original_ot_minutes,
+            original_first_in_at, original_last_out_at, original_locked_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'PENDING',$9,$10,$11,$12,$13,$14)
+         RETURNING id`,
+        [
+          context.tenantId, body.employeeId, body.date,
+          body.status, body.workedMinutes, ot, reason,
+          context.userId,
+          original?.status ?? null,
+          original ? Number(original.worked_minutes ?? 0) : null,
+          original ? Number(original.ot_minutes ?? 0) : null,
+          original?.first_in_at ?? null,
+          original?.last_out_at ?? null,
+          original?.locked_at ?? null,
+        ],
+      );
+      const id = inserted.rows[0]!.id;
+
+      await this.audit(client, context, 'attendance.regularization.requested', id, null, {
+        employeeId: body.employeeId,
+        date: body.date,
+        requested: { status: body.status, workedMinutes: body.workedMinutes, otMinutes: ot },
+        reason,
+        original: original ? {
+          status: original.status,
+          workedMinutes: Number(original.worked_minutes ?? 0),
+          otMinutes: Number(original.ot_minutes ?? 0),
+          lockedAt: original.locked_at,
+        } : null,
+      });
+
+      const { rows } = await client.query<any>(
+        `SELECT r.id, r.employee_id, e.employee_code, e.full_name, r.day_date,
+                r.requested_status, r.requested_worked_minutes, r.requested_ot_minutes,
+                r.reason, r.requested_by, r.requested_at,
+                r.status, r.decided_by, r.decided_at, r.decision_note,
+                r.original_status, r.original_worked_minutes, r.original_ot_minutes,
+                r.original_first_in_at, r.original_last_out_at, r.original_locked_at,
+                r.applied_at
+           FROM attendance_regularizations r
+           JOIN employees e ON e.tenant_id = r.tenant_id AND e.id = r.employee_id
+          WHERE r.id = $1`,
+        [id],
+      );
+      return this.mapRegularization(rows[0]);
+    });
+  }
+
+  async approveRegularization(context: TenantContext, id: string, decisionNote?: string) {
+    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
+    const note = typeof decisionNote === 'string' ? decisionNote.trim() : '';
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const reqRes = await client.query<any>(
+        `SELECT r.id, r.employee_id, r.day_date, r.requested_status, r.requested_worked_minutes,
+                r.requested_ot_minutes, r.reason, r.requested_by, r.status,
+                r.original_status, r.original_worked_minutes, r.original_ot_minutes,
+                r.original_first_in_at, r.original_last_out_at, r.original_locked_at
+           FROM attendance_regularizations r
+          WHERE r.id = $1
+          FOR UPDATE`,
+        [id],
+      );
+      const req = reqRes.rows[0];
+      if (!req) throw new NotFoundException('regularization not found');
+      if (req.status !== 'PENDING') {
+        throw new BadRequestException(`regularization is ${req.status}; only a PENDING request can be approved`);
+      }
+      if (req.requested_by === context.userId) {
+        throw new BadRequestException('Maker-checker: the approver must be a different user from the requester.');
+      }
+
+      // Read the current day row (the truth at approval time).
+      const dayRes = await client.query<any>(
+        `SELECT status, worked_minutes, ot_minutes, first_in_at, last_out_at, locked_at
+           FROM attendance_days
+          WHERE employee_id = $1 AND day_date = $2
+          FOR UPDATE`,
+        [req.employee_id, req.day_date],
+      );
+      const current = dayRes.rows[0] ?? null;
+      const wasLocked = current?.locked_at != null;
+
+      // Apply the correction. A locked day may only be unlocked; so unlock first,
+      // then write the corrected values and re-lock in the same transaction.
+      if (current) {
+        if (wasLocked) {
+          await client.query(
+            `UPDATE attendance_days SET locked_at = NULL
+              WHERE employee_id = $1 AND day_date = $2 AND locked_at IS NOT NULL`,
+            [req.employee_id, req.day_date],
+          );
+        }
+        await client.query(
+          `UPDATE attendance_days
+              SET status = $3,
+                  worked_minutes = $4,
+                  ot_minutes = $5,
+                  computed_version = 'regularization',
+                  computed_at = now(),
+                  locked_at = CASE WHEN $6::boolean THEN now() ELSE locked_at END
+            WHERE employee_id = $1 AND day_date = $2`,
+          [
+            req.employee_id,
+            req.day_date,
+            req.requested_status,
+            Number(req.requested_worked_minutes),
+            Number(req.requested_ot_minutes),
+            wasLocked,
+          ],
+        );
+      } else {
+        // No day row existed; insert the corrected day (not locked).
+        await client.query(
+          `INSERT INTO attendance_days
+             (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version, computed_at)
+           VALUES ($1,$2,$3,$4,$5,$6,'regularization',now())`,
+          [
+            context.tenantId,
+            req.employee_id,
+            req.day_date,
+            req.requested_status,
+            Number(req.requested_worked_minutes),
+            Number(req.requested_ot_minutes),
+          ],
+        );
+      }
+
+      // Mark the request approved with the original values as they were at application time.
+      await client.query(
+        `UPDATE attendance_regularizations
+            SET status = 'APPROVED',
+                decided_by = $2,
+                decided_at = now(),
+                decision_note = $3,
+                original_status = $4,
+                original_worked_minutes = $5,
+                original_ot_minutes = $6,
+                original_first_in_at = $7,
+                original_last_out_at = $8,
+                original_locked_at = $9,
+                applied_at = now()
+          WHERE id = $1`,
+        [
+          id,
+          context.userId,
+          note || null,
+          current?.status ?? req.original_status ?? null,
+          current ? Number(current.worked_minutes ?? 0) : (req.original_worked_minutes ?? null),
+          current ? Number(current.ot_minutes ?? 0) : (req.original_ot_minutes ?? null),
+          current?.first_in_at ?? req.original_first_in_at ?? null,
+          current?.last_out_at ?? req.original_last_out_at ?? null,
+          current?.locked_at ?? req.original_locked_at ?? null,
+        ],
+      );
+
+      await this.audit(client, context, 'attendance.regularization.approved', id,
+        {
+          status: current?.status ?? null,
+          workedMinutes: current ? Number(current.worked_minutes ?? 0) : null,
+          otMinutes: current ? Number(current.ot_minutes ?? 0) : null,
+          lockedAt: current?.locked_at ?? null,
+        },
+        {
+          employeeId: req.employee_id,
+          date: String(req.day_date),
+          status: req.requested_status,
+          workedMinutes: Number(req.requested_worked_minutes),
+          otMinutes: Number(req.requested_ot_minutes),
+          reason: req.reason,
+          requestedBy: req.requested_by,
+          approvedBy: context.userId,
+          unlockedAndRelocked: wasLocked,
+        },
+      );
+
+      const { rows } = await client.query<any>(
+        `SELECT r.id, r.employee_id, e.employee_code, e.full_name, r.day_date,
+                r.requested_status, r.requested_worked_minutes, r.requested_ot_minutes,
+                r.reason, r.requested_by, r.requested_at,
+                r.status, r.decided_by, r.decided_at, r.decision_note,
+                r.original_status, r.original_worked_minutes, r.original_ot_minutes,
+                r.original_first_in_at, r.original_last_out_at, r.original_locked_at,
+                r.applied_at
+           FROM attendance_regularizations r
+           JOIN employees e ON e.tenant_id = r.tenant_id AND e.id = r.employee_id
+          WHERE r.id = $1`,
+        [id],
+      );
+      return this.mapRegularization(rows[0]);
+    });
+  }
+
+  async rejectRegularization(context: TenantContext, id: string, decisionNote?: string) {
+    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
+    const note = typeof decisionNote === 'string' ? decisionNote.trim() : '';
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const reqRes = await client.query<any>(
+        `SELECT id, employee_id, day_date, requested_status, requested_worked_minutes, requested_ot_minutes,
+                reason, requested_by, status
+           FROM attendance_regularizations
+          WHERE id = $1
+          FOR UPDATE`,
+        [id],
+      );
+      const req = reqRes.rows[0];
+      if (!req) throw new NotFoundException('regularization not found');
+      if (req.status !== 'PENDING') {
+        throw new BadRequestException(`regularization is ${req.status}; only a PENDING request can be rejected`);
+      }
+      if (req.requested_by === context.userId) {
+        throw new BadRequestException('Maker-checker: the approver must be a different user from the requester.');
+      }
+
+      await client.query(
+        `UPDATE attendance_regularizations
+            SET status = 'REJECTED', decided_by = $2, decided_at = now(), decision_note = $3
+          WHERE id = $1`,
+        [id, context.userId, note || null],
+      );
+
+      await this.audit(client, context, 'attendance.regularization.rejected', id,
+        { status: 'PENDING' },
+        {
+          employeeId: req.employee_id,
+          date: String(req.day_date),
+          requested: { status: req.requested_status, workedMinutes: Number(req.requested_worked_minutes), otMinutes: Number(req.requested_ot_minutes) },
+          reason: req.reason,
+          requestedBy: req.requested_by,
+          rejectedBy: context.userId,
+          decisionNote: note || null,
+        },
+      );
+
+      const { rows } = await client.query<any>(
+        `SELECT r.id, r.employee_id, e.employee_code, e.full_name, r.day_date,
+                r.requested_status, r.requested_worked_minutes, r.requested_ot_minutes,
+                r.reason, r.requested_by, r.requested_at,
+                r.status, r.decided_by, r.decided_at, r.decision_note,
+                r.original_status, r.original_worked_minutes, r.original_ot_minutes,
+                r.original_first_in_at, r.original_last_out_at, r.original_locked_at,
+                r.applied_at
+           FROM attendance_regularizations r
+           JOIN employees e ON e.tenant_id = r.tenant_id AND e.id = r.employee_id
+          WHERE r.id = $1`,
+        [id],
+      );
+      return this.mapRegularization(rows[0]);
+    });
+  }
+
+  private mapRegularization(r: any) {
+    return {
+      id: r.id,
+      employeeId: r.employee_id,
+      employeeCode: r.employee_code,
+      fullName: r.full_name,
+      date: String(r.day_date),
+      requestedStatus: r.requested_status,
+      requestedWorkedMinutes: Number(r.requested_worked_minutes ?? 0),
+      requestedOtMinutes: Number(r.requested_ot_minutes ?? 0),
+      reason: r.reason,
+      requestedBy: r.requested_by,
+      requestedAt: r.requested_at,
+      status: r.status,
+      decidedBy: r.decided_by,
+      decidedAt: r.decided_at,
+      decisionNote: r.decision_note,
+      originalStatus: r.original_status,
+      originalWorkedMinutes: r.original_worked_minutes == null ? null : Number(r.original_worked_minutes),
+      originalOtMinutes: r.original_ot_minutes == null ? null : Number(r.original_ot_minutes),
+      originalFirstInAt: r.original_first_in_at ? new Date(r.original_first_in_at).toISOString() : null,
+      originalLastOutAt: r.original_last_out_at ? new Date(r.original_last_out_at).toISOString() : null,
+      originalLockedAt: r.original_locked_at ? new Date(r.original_locked_at).toISOString() : null,
+      appliedAt: r.applied_at ? new Date(r.applied_at).toISOString() : null,
+    };
+  }
+
+  private async audit(
+    client: any,
+    context: TenantContext,
+    action: string,
+    entityId: string,
+    before: Record<string, unknown> | null,
+    after: Record<string, unknown>,
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, before, after)
+       VALUES ($1, $2, $3, 'attendance_regularization', $4, $5::jsonb, $6::jsonb)`,
+      [
+        context.tenantId,
+        context.userId,
+        action,
+        entityId,
+        before === null ? null : JSON.stringify(before),
+        JSON.stringify(after),
+      ],
+    );
   }
 }
 

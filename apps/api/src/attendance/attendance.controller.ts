@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+﻿import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
@@ -68,5 +68,48 @@ export class AttendanceController {
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
     return toJsonSafe(await this.svc.lockPeriod(context, body.periodStart, body.periodEnd));
+  }
+
+  // --- Regularizations (maker-checker) ---
+
+  @Get('regularizations')
+  async listRegularizations(
+    @Tenant() context: TenantContext,
+    @Query('employeeId') employeeId?: string,
+    @Query('status') status?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.svc.listRegularizations(context, { employeeId, status, from, to }));
+  }
+
+  @Post('regularizations')
+  async createRegularization(
+    @Tenant() context: TenantContext,
+    @Body() body: { employeeId: string; date: string; status: any; workedMinutes: number; otMinutes?: number; reason: string },
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.svc.createRegularization(context, body));
+  }
+
+  @Post('regularizations/:id/approve')
+  async approveRegularization(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Body() body: { note?: string } = {},
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.svc.approveRegularization(context, id, body?.note));
+  }
+
+  @Post('regularizations/:id/reject')
+  async rejectRegularization(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Body() body: { note?: string } = {},
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.svc.rejectRegularization(context, id, body?.note));
   }
 }
