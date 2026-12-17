@@ -1,0 +1,270 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import { api } from '@/lib/api';
+import { rupees } from '@/lib/format';
+import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, ConfirmDialog } from '../../_components/ui';
+import { TotalsCards } from '../../_components/TotalsCards';
+import { VarianceStrip } from '../../_components/VarianceStrip';
+import { LineTable } from '../../_components/LineTable';
+import { ExceptionList } from '../../_components/ExceptionList';
+import { ExportMenu } from '../../_components/ExportMenu';
+import { ApproveDialog } from '../../_components/ApproveDialog';
+import type { PayrollResult, RunSummary, RunDetail, ExceptionItem } from '../../_components/types';
+
+export default function RunDetailPage() {
+  const params = useParams();
+  const id = String(params?.id);
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [run, setRun] = useState<RunSummary | null>(null);
+  const [results, setResults] = useState<PayrollResult[]>([]);
+  const [prevTotals, setPrevTotals] = useState<{ gross: string; deductions: string; net: string; employer: string } | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<'code' | 'gross' | 'net'>('code');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [approveOpen, setApproveOpen] = useState(false);
+  const [lockOpen, setLockOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [locking, setLocking] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res: any = await api.get(`/v1/payroll/runs/${id}`);
+      const r = (res?.run ?? res) as RunSummary;
+      setRun(r);
+      let resList: PayrollResult[] = [];
+      if (Array.isArray(res?.results)) resList = res.results;
+      else if (Array.isArray(res?.statements)) {
+        resList = res.statements.map((s: any) => ({
+          employeeId: s.employeeId ?? s.id,
+          employeeCode: s.employeeCode ?? s.code ?? '',
+          lines: s.lines ?? [],
+          grossPaise: String(s.grossPaise ?? '0'),
+          employeeDeductionsPaise: String(s.employeeDeductionsPaise ?? s.deductionsPaise ?? '0'),
+          netPaise: String(s.netPaise ?? '0'),
+          employerContributionsPaise: String(s.employerContributionsPaise ?? s.employerPaise ?? '0'),
+          lopImpactPaise: String(s.lopImpactPaise ?? '0'),
+          payableDays: String(s.payableDays ?? ''),
+          lopDays: String(s.lopDays ?? ''),
+          factor: String(s.factor ?? ''),
+          statutoryWagesPaise: String(s.statutoryWagesPaise ?? '0'),
+          paymentWagesPaise: String(s.paymentWagesPaise ?? '0'),
+          wageAddBackPaise: String(s.wageAddBackPaise ?? '0'),
+          rulePackVersions: s.rulePackVersions ?? {},
+          engineVersion: s.engineVersion ?? r.engineVersion,
+          inputHash: s.inputHash ?? '',
+          outputHash: s.outputHash ?? '',
+          exceptions: s.exceptions ?? [],
+        }));
+      } else if (Array.isArray(res?.lines) && res.lines[0]?.employeeId) {
+        const map = new Map<string, PayrollResult>();
+        for (const l of res.lines) {
+          if (!map.has(l.employeeId)) {
+            map.set(l.employeeId, {
+              employeeId: l.employeeId,
+              employeeCode: l.employeeCode ?? '',
+              lines: [],
+              grossPaise: '0', employeeDeductionsPaise: '0', netPaise: '0',
+              employerContributionsPaise: '0', lopImpactPaise: '0',
+              payableDays: '', lopDays: '', factor: '',
+              statutoryWagesPaise: '0', paymentWagesPaise: '0', wageAddBackPaise: '0',
+              rulePackVersions: {}, engineVersion: r.engineVersion, inputHash: '', outputHash: '', exceptions: [],
+            });
+          }
+          map.get(l.employeeId)!.lines.push(l);
+        }
+        resList = Array.from(map.values());
+      }
+      setResults(resList);
+
+      // previous run totals
+      const rr: any = r;
+      let prev: any = rr.previousRun ?? null;
+      if (!prev && rr.previousRunId) {
+        try {
+          const pres: any = await api.get(`/v1/payroll/runs/${rr.previousRunId}`);
+          prev = pres?.run ?? pres;
+        } catch {}
+      }
+      if (!prev) {
+        // try runs list to find a run with earlier createdAt
+        try {
+          const listRes: any = await api.get('/v1/payroll/runs');
+          const items: RunSummary[] = listRes?.items ?? listRes ?? [];
+          const others = items.filter((x) => x.runId !== r.runId);
+          if (others.length > 0) {
+            // pick most recent before by runId? fallback: first
+            others.sort((a, b) => (a.runId < b.runId ? 1 : -1));
+            prev = others[0];
+          }
+        } catch {}
+      }
+      if (prev) {
+        setPrevTotals({
+          gross: String(prev.totalGrossPaise ?? '0'),
+          deductions: String(prev.totalDeductionsPaise ?? '0'),
+          net: String(prev.totalNetPaise ?? '0'),
+          employer: String(prev.totalEmployerPaise ?? '0'),
+        });
+      }
+    } catch (e: any) {
+      setError(e?.message ?? 'Failed to load run');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, [id]);
+
+  const approve = async () => {
+    setApproving(true);
+    try {
+      await api.post(`/v1/payroll/runs/${id}/approve`);
+      setApproveOpen(false);
+      setToast('Approved');
+      load();
+    } catch (e: any) {
+      setError(e?.message ?? 'Approve failed (maker-checker?)');
+      setApproveOpen(false);
+    } finally {
+      setApproving(false);
+    }
+  };
+
+  const lock = async () => {
+    setLocking(true);
+    try {
+      await api.post(`/v1/payroll/runs/${id}/lock`);
+      setLockOpen(false);
+      setToast('Locked');
+      load();
+    } catch (e: any) {
+      setError(e?.message ?? 'Lock failed');
+      setLockOpen(false);
+    } finally {
+      setLocking(false);
+    }
+  };
+
+  if (loading) return <div className="p-4 space-y-2">{[1,2,3].map((i) => <Skeleton key={i} className="h-12" />)}</div>;
+  if (error && !run) return <div className="p-4"><ErrorBanner message={error} /></div>;
+  if (!run) return <div className="p-4"><EmptyState title="Run not found" /></div>;
+
+  const blockers: ExceptionItem[] = (run.blockers ?? []).map((b) => ({ employeeCode: b.employeeCode, code: b.code, message: b.message, severity: 'BLOCKER' }));
+  const warnings: ExceptionItem[] = (run.warnings ?? []).map((w) => ({ employeeCode: w.employeeCode, code: w.code, message: w.message, severity: 'WARNING', scope: w.scope }));
+
+  const sorted = [...results].sort((a, b) => {
+    let va: any, vb: any;
+    if (sortKey === 'code') { va = a.employeeCode; vb = b.employeeCode; }
+    else if (sortKey === 'gross') { va = BigInt(a.grossPaise || '0'); vb = BigInt(b.grossPaise || '0'); }
+    else { va = BigInt(a.netPaise || '0'); vb = BigInt(b.netPaise || '0'); }
+    if (va < vb) return sortDir === 'asc' ? -1 : 1;
+    if (va > vb) return sortDir === 'asc' ? 1 : -1;
+    return 0;
+  });
+
+  const toggleSort = (k: 'code' | 'gross' | 'net') => {
+    if (sortKey === k) setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
+    else { setSortKey(k); setSortDir('asc'); }
+  };
+
+  return (
+    <div className="p-4 space-y-4">
+      <div className="row">
+        <div>
+          <h1 className="text-xl font-semibold">Run {run.runId.slice(0, 8)}</h1>
+          <div className="text-sm text-muted">{run.status} · engine {run.engineVersion} · hash {run.runHash?.slice(0, 16)}</div>
+        </div>
+        <div className="spacer" />
+        <ExportMenu runId={run.runId} />
+        <Button onClick={() => setApproveOpen(true)}>Approve</Button>
+        <Button onClick={() => setLockOpen(true)}>Lock</Button>
+      </div>
+
+      {error && <ErrorBanner message={error} />}
+
+      <TotalsCards
+        gross={run.totalGrossPaise}
+        deductions={run.totalDeductionsPaise}
+        net={run.totalNetPaise}
+        employer={run.totalEmployerPaise}
+        employees={run.employeeCount}
+      />
+
+      <VarianceStrip
+        current={{ gross: run.totalGrossPaise, deductions: run.totalDeductionsPaise, net: run.totalNetPaise, employer: run.totalEmployerPaise }}
+        previous={prevTotals}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2">
+          <Card>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="cursor-pointer" onClick={() => toggleSort('code')}>Code</th>
+                  <th>Name</th>
+                  <th className="cursor-pointer text-right" onClick={() => toggleSort('gross')}>Gross</th>
+                  <th className="text-right">Deductions</th>
+                  <th className="cursor-pointer text-right" onClick={() => toggleSort('net')}>Net</th>
+                  <th className="text-right">Payable days</th>
+                  <th className="text-right">LOP days</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map((r) => (
+                  <>
+                    <tr key={r.employeeId} className="cursor-pointer hover:bg-gray-50" onClick={() => setExpanded(expanded === r.employeeId ? null : r.employeeId)}>
+                      <td className="mono text-xs">{r.employeeCode}</td>
+                      <td>{r.employeeCode}</td>
+                      <td className="text-right mono">{rupees(r.grossPaise)}</td>
+                      <td className="text-right mono">{rupees(r.employeeDeductionsPaise)}</td>
+                      <td className="text-right mono">{rupees(r.netPaise)}</td>
+                      <td className="text-right">{r.payableDays}</td>
+                      <td className="text-right">{r.lopDays}</td>
+                    </tr>
+                    {expanded === r.employeeId && (
+                      <tr key={`${r.employeeId}-exp`}>
+                        <td colSpan={7} className="bg-gray-50">
+                          <div className="text-xs text-muted mb-1">Rule packs: {Object.entries(r.rulePackVersions).map(([k,v]) => `${k}=${v}`).join(', ')}</div>
+                          <LineTable lines={r.lines} />
+                        </td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+              </tbody>
+            </table>
+            {sorted.length === 0 && <EmptyState title="No employees in this run" />}
+          </Card>
+        </div>
+        <div>
+          <Card>
+            <h3 className="font-semibold mb-2">Blockers</h3>
+            <ExceptionList items={blockers} onSelect={(code) => {
+              const r = results.find((x) => x.employeeCode === code);
+              if (r) setExpanded(r.employeeId);
+            }} />
+          </Card>
+          <Card className="mt-3">
+            <h3 className="font-semibold mb-2">Warnings</h3>
+            <ExceptionList items={warnings} onSelect={(code) => {
+              const r = results.find((x) => x.employeeCode === code);
+              if (r) setExpanded(r.employeeId);
+            }} />
+          </Card>
+        </div>
+      </div>
+
+      <ApproveDialog open={approveOpen} loading={approving} onConfirm={approve} onCancel={() => setApproveOpen(false)} />
+      <ConfirmDialog open={lockOpen} title="Lock run" message="Locking freezes the run. Continue?" confirmLabel="Lock" loading={locking} onConfirm={lock} onCancel={() => setLockOpen(false)} />
+      {toast && <div className="fixed bottom-4 right-4 card p-3 text-sm">{toast}</div>}
+    </div>
+  );
+}

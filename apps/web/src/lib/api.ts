@@ -1,0 +1,141 @@
+/**
+ * The API client.
+ *
+ * Money arrives as a decimal string of paise and leaves as the same — a JSON
+ * number cannot carry paise exactly, so nothing here ever converts to a float.
+ */
+
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3000';
+
+export const AUTH_MODE =
+  (process.env.NEXT_PUBLIC_AUTH_MODE ?? 'dev') === 'dev' ? 'dev' : 'jwt';
+
+const TOKEN_KEY = 'hrms.token';
+const DEV_TENANT_KEY = 'hrms.dev.tenantId';
+const DEV_USER_KEY = 'hrms.dev.userId';
+const DEV_ROLES_KEY = 'hrms.dev.roles';
+
+export interface DevContext {
+  tenantId: string;
+  userId: string;
+  roles: string[];
+}
+
+export function getToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string): void {
+  if (typeof window !== 'undefined') window.localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken(): void {
+  if (typeof window !== 'undefined') window.localStorage.removeItem(TOKEN_KEY);
+}
+
+export function getDevContext(): DevContext | null {
+  if (typeof window === 'undefined') return null;
+  const tenantId = window.localStorage.getItem(DEV_TENANT_KEY);
+  const userId = window.localStorage.getItem(DEV_USER_KEY);
+  const rolesRaw = window.localStorage.getItem(DEV_ROLES_KEY);
+  if (!tenantId || !userId) return null;
+  const roles = rolesRaw ? rolesRaw.split(',').map((r) => r.trim()).filter(Boolean) : [];
+  return { tenantId, userId, roles };
+}
+
+export function setDevContext(ctx: DevContext): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(DEV_TENANT_KEY, ctx.tenantId);
+  window.localStorage.setItem(DEV_USER_KEY, ctx.userId);
+  window.localStorage.setItem(DEV_ROLES_KEY, ctx.roles.join(','));
+}
+
+export function clearDevContext(): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.removeItem(DEV_TENANT_KEY);
+  window.localStorage.removeItem(DEV_USER_KEY);
+  window.localStorage.removeItem(DEV_ROLES_KEY);
+}
+
+export function clearAuth(): void {
+  clearToken();
+  clearDevContext();
+}
+
+export function isAuthenticated(): boolean {
+  if (AUTH_MODE === 'dev') return getDevContext() !== null;
+  return getToken() !== null;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+function authHeaders(headers: Headers): void {
+  const token = getToken();
+  if (token) headers.set('authorization', `Bearer ${token}`);
+  if (AUTH_MODE === 'dev') {
+    const ctx = getDevContext();
+    if (ctx) {
+      headers.set('x-tenant-id', ctx.tenantId);
+      headers.set('x-user-id', ctx.userId);
+      headers.set('x-roles', ctx.roles.join(','));
+    }
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('content-type', 'application/json');
+  authHeaders(headers);
+
+  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const text = await response.text();
+  const body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+  if (!response.ok) {
+    const payload = body as { error?: string; message?: string; code?: string; statusCode?: number } | null;
+    throw new ApiError(
+      response.status,
+      payload?.message ?? payload?.error ?? `request failed (${response.status})`,
+      payload?.code,
+    );
+  }
+  return body as T;
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>(path),
+  post: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
+  patch: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: 'PATCH', body: body === undefined ? undefined : JSON.stringify(body) }),
+  del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  upload: async <T>(path: string, form: FormData): Promise<T> => {
+    const headers = new Headers();
+    authHeaders(headers);
+    const response = await fetch(`${API_BASE}${path}`, { method: 'POST', body: form, headers });
+    const text = await response.text();
+    const body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
+    if (!response.ok) {
+      const payload = body as { error?: string; message?: string; code?: string } | null;
+      throw new ApiError(response.status, payload?.message ?? payload?.error ?? `upload failed (${response.status})`, payload?.code);
+    }
+    return body as T;
+  },
+};
+
+export interface ListResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}

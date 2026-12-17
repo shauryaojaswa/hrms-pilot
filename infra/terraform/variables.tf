@@ -198,7 +198,7 @@ variable "pgbouncer_max_client_conn" {
 # ---------------------------------------------------------------------------
 
 variable "rds_instance_class" {
-  description = "RDS instance class: db.t4g.micro for dev/staging, db.t4g.medium for prod."
+  description = "RDS instance class: db.t4g.micro for the pilot (minimum cost), db.t4g.medium once client data and growth demand it."
   type        = string
   default     = "db.t4g.micro"
 
@@ -223,6 +223,30 @@ variable "rds_max_allocated_storage" {
   description = "Storage autoscaling ceiling in GiB (0 disables autoscaling)."
   type        = number
   default     = 100
+}
+
+variable "rds_multi_az" {
+  description = "Multi-AZ for the database. OFF for the pilot (a standby replica roughly doubles the database cost); turn on when client data or a contractual availability target demands it."
+  type        = bool
+  default     = false
+}
+
+variable "db_backup_retention_days" {
+  description = "Automated backup retention (PITR window) in days. 7 is the pilot minimum; 30 once the pilot is live."
+  type        = number
+  default     = 7
+}
+
+variable "enable_interface_endpoints" {
+  description = "Create interface VPC endpoints for ECR and Secrets Manager. Each costs about USD 22 per AZ per month, so the pilot uses the NAT gateway instead (the S3 gateway endpoint stays — it is free)."
+  type        = bool
+  default     = false
+}
+
+variable "worker_use_spot" {
+  description = "Run the worker on FARGATE_SPOT. Safe because a payroll run is leased and resumable (ADR-006): an interrupted task is re-claimed and continues from its last checkpoint."
+  type        = bool
+  default     = true
 }
 
 variable "db_name" {
@@ -253,9 +277,9 @@ variable "db_app_username" {
 # ---------------------------------------------------------------------------
 
 variable "log_retention_days" {
-  description = "CloudWatch log retention in days (30 for dev/staging, 90 for prod)."
+  description = "CloudWatch log retention in days (14 for the pilot, 30/90 later)."
   type        = number
-  default     = 30
+  default     = 14
 
   validation {
     condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)

@@ -12,9 +12,11 @@
   },
   "dependencies": {
     "@hrms/payroll-engine": "*",
+    "@hrms/payroll-runner": "*",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
+    "jose": "^5.10.0",
     "pg": "^8.13.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"

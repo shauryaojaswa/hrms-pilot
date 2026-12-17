@@ -1,0 +1,46 @@
+import { Body, Controller, Get, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { toJsonSafe } from '../common/serialize.js';
+import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
+import { Tenant } from '../tenancy/tenant.decorator.js';
+import type { TenantContext } from '../tenancy/tenant-context.js';
+import { EmployeesService } from './employees.service.js';
+
+@Controller('v1/employees')
+@UseGuards(TenantGuard)
+export class EmployeesController {
+  constructor(@Inject(EmployeesService) private readonly svc: EmployeesService) {}
+
+  @Get()
+  async list(@Tenant() ctx: TenantContext, @Query() q: any) {
+    return toJsonSafe(await this.svc.list(ctx.tenantId, q));
+  }
+
+  @Post()
+  async create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.create(ctx.tenantId, body));
+  }
+
+  @Get(':id')
+  async get(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    return toJsonSafe(await this.svc.get(ctx.tenantId, id));
+  }
+
+  @Patch(':id')
+  async patch(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.patch(ctx.tenantId, id, body));
+  }
+
+  @Get(':id/salary-versions')
+  async listSv(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    const items = await this.svc.listSalaryVersions(ctx.tenantId, id);
+    return toJsonSafe({ items });
+  }
+
+  @Post(':id/salary-versions')
+  async createSv(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.createSalaryVersion(ctx.tenantId, id, body, ctx.userId));
+  }
+}

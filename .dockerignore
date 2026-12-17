@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.git
+dist
+**/dist
+coverage
+.terraform
+*.tfstate*
+*.tfplan
+db/.data
+*.log
+.env*
+docs
+infra

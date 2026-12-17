@@ -1,0 +1,22 @@
+{
+  "name": "@hrms/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/main.ts",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/worker.js --packages=external --log-level=warning",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@hrms/payroll-engine": "*",
+    "@hrms/payroll-runner": "*",
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0"
+  }
+}

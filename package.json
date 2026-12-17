@@ -14,6 +14,8 @@
     "test:golden": "vitest run packages/payroll-engine/test/golden",
     "test:property": "vitest run packages/payroll-engine/test/property",
     "typecheck": "tsc -b --pretty",
+    "typecheck:web": "tsc -p apps/web/tsconfig.json --noEmit",
+    "typecheck:all": "npm run typecheck && npm run typecheck:web",
     "db:up": "docker compose -f db/docker-compose.yml up -d",
     "db:down": "docker compose -f db/docker-compose.yml down -v",
     "db:migrate": "node db/scripts/migrate.mjs",

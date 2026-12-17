@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify (typecheck + tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        run: npm test
+
+  db-verify:
+    name: DB verify (Postgres 17 + migrations + RLS)
+    runs-on: ubuntu-latest
+    # Note: RLS verifier requires BOTH DATABASE_URL (owner/superuser context used by migrate/verify scripts)
+    # and APP_DATABASE_URL (app role). The app role (hrms_app) must exist; db/migrations/0001_platform.sql
+    # creates it when absent, so run migrations first (this job does), then verify RLS.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hrms
+      APP_DATABASE_URL: postgresql://hrms_app:hrms_app_dev_password@localhost:5432/hrms
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run migrations
+        run: npm run db:migrate
+
+      - name: Verify RLS
+        run: npm run db:verify
+
+  build:
+    name: Build (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [api, worker]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Esbuild bundle check (fast fail)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.app }}" = "api" ]; then
+            npx esbuild apps/api/src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/${{ matrix.app }}.js --packages=external --log-level=warning
+          else
+            # worker may not exist yet in some branches; fail clearly if entrypoint missing
+            if [ ! -f "apps/worker/src/main.ts" ]; then
+              echo "apps/worker/src/main.ts not found (expected while worker app is being added). Failing fast."
+              exit 1
+            fi
+            npx esbuild apps/worker/src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/${{ matrix.app }}.js --packages=external --log-level=warning
+          fi
+
+      - name: Docker build (${{ matrix.app }})
+        run: docker build --build-arg APP=${{ matrix.app }} .

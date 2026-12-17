@@ -1,0 +1,275 @@
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type pg from 'pg';
+import { DatabaseService } from '../db/database.service.js';
+
+import { ValidationError, isUuid, isDateString } from '../common/validation.js';
+
+import {
+  filterStatutoryFlags,
+  maskAccountNumber,
+  validateSalaryVersionBody,
+} from './employees.validation.js';
+
+
+
+@Injectable()
+export class EmployeesService {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  async list(tenantId: string, q: any) {
+    const search = (q?.search ?? '').toString().trim();
+    const status = q?.status;
+    const locationId = q?.locationId;
+    const page = Math.max(1, Number(q?.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(q?.pageSize) || 50));
+    const offset = (page - 1) * pageSize;
+    return this.db.withTenant(tenantId, async (c) => {
+      const params: any[] = [tenantId];
+      let where = 'WHERE e.tenant_id=$1';
+      if (search) {
+        params.push(`%${search}%`);
+        where += ` AND (e.employee_code ILIKE $${params.length} OR e.full_name ILIKE $${params.length})`;
+      }
+      if (status) {
+        params.push(status);
+        where += ` AND e.status=$${params.length}`;
+      }
+      if (locationId) {
+        params.push(locationId);
+        where += ` AND e.location_id=$${params.length}`;
+      }
+      const countRes = await c.query(`SELECT count(*)::int AS c FROM employees e ${where}`, params);
+      const total = countRes.rows[0].c;
+      params.push(pageSize, offset);
+      const rows = await c.query(
+        `SELECT e.* FROM employees e ${where} ORDER BY e.created_at DESC LIMIT $${params.length-1} OFFSET $${params.length}`,
+        params,
+      );
+      const items = await Promise.all(rows.rows.map((r: any) => this.mapEmployee(c, tenantId, r)));
+      return { items, total, page, pageSize };
+    });
+  }
+
+  async create(tenantId: string, body: any) {
+    this.validateEmployee(body, true);
+    return this.db.withTenant(tenantId, async (c) => {
+      const r = await c.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, date_of_exit, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb) RETURNING *`,
+        [
+          tenantId,
+          body.employeeCode,
+          body.fullName,
+          body.dateOfBirth,
+          body.gender,
+          body.dateOfJoining,
+          body.dateOfExit ?? null,
+          body.status ?? 'DRAFT',
+          body.locationId,
+          body.departmentId ?? null,
+          body.designationId ?? null,
+          body.pan ?? null,
+          body.uan ?? null,
+          body.esicIpNumber ?? null,
+          body.aadhaarRef ?? null,
+          JSON.stringify(filterStatutoryFlags(body.statutoryFlags ?? {})),
+          JSON.stringify(body.personal ?? {}),
+        ],
+      );
+      const emp = r.rows[0];
+      // bank accounts
+      if (Array.isArray(body.bankAccounts)) {
+        for (const ba of body.bankAccounts) {
+          await c.query(
+            `INSERT INTO employee_bank_accounts (tenant_id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+            [tenantId, emp.id, ba.accountHolder, ba.accountNumber, ba.ifsc, ba.bankName ?? null, ba.isPrimary ?? true, ba.status ?? 'PENDING_APPROVAL'],
+          );
+        }
+      }
+      return this.mapEmployee(c, tenantId, emp);
+    });
+  }
+
+  async get(tenantId: string, id: string) {
+    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const r = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+      if (r.rows.length === 0) throw new NotFoundException('employee not found');
+      return this.mapEmployee(c, tenantId, r.rows[0]);
+    });
+  }
+
+  async patch(tenantId: string, id: string, body: any) {
+    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
+    this.validateEmployee(body, false);
+    return this.db.withTenant(tenantId, async (c) => {
+      const existing = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+      if (existing.rows.length === 0) throw new NotFoundException('employee not found');
+      const old = existing.rows[0];
+      // dateOfJoining change after salary versions exist
+      if (body.dateOfJoining !== undefined && body.dateOfJoining !== old.date_of_joining) {
+        const v = await c.query('SELECT count(*)::int AS c FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2', [tenantId, id]);
+        if (v.rows[0].c > 0) throw new BadRequestException('cannot change dateOfJoining after salary versions exist');
+      }
+      const fields: string[] = [];
+      const vals: any[] = [];
+      let i = 1;
+      const set = (col: string, val: any) => { fields.push(`${col}=$${i++}`); vals.push(val); };
+      if (body.employeeCode !== undefined) set('employee_code', body.employeeCode);
+      if (body.fullName !== undefined) set('full_name', body.fullName);
+      if (body.dateOfBirth !== undefined) set('date_of_birth', body.dateOfBirth);
+      if (body.gender !== undefined) set('gender', body.gender);
+      if (body.dateOfJoining !== undefined) set('date_of_joining', body.dateOfJoining);
+      if (body.dateOfExit !== undefined) set('date_of_exit', body.dateOfExit);
+      if (body.status !== undefined) set('status', body.status);
+      if (body.locationId !== undefined) set('location_id', body.locationId);
+      if (body.departmentId !== undefined) set('department_id', body.departmentId);
+      if (body.designationId !== undefined) set('designation_id', body.designationId);
+      if (body.pan !== undefined) set('pan', body.pan);
+      if (body.uan !== undefined) set('uan', body.uan);
+      if (body.esicIpNumber !== undefined) set('esic_ip_number', body.esicIpNumber);
+      if (body.aadhaarRef !== undefined) set('aadhaar_ref', body.aadhaarRef);
+      if (body.statutoryFlags !== undefined) set('statutory_flags', JSON.stringify(filterStatutoryFlags(body.statutoryFlags)));
+      if (body.personal !== undefined) set('personal', JSON.stringify(body.personal));
+      if (fields.length > 0) {
+        vals.push(tenantId, id);
+        await c.query(`UPDATE employees SET ${fields.join(',')} WHERE tenant_id=$${i} AND id=$${i+1}`, vals);
+      }
+      // bank accounts update not supported beyond create
+      const r = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+      return this.mapEmployee(c, tenantId, r.rows[0]);
+    });
+  }
+
+  async listSalaryVersions(tenantId: string, employeeId: string) {
+    if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const r = await c.query(
+        'SELECT id, structure_id, ctc_paisa, components, valid_from, valid_to, recorded_at FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2 ORDER BY valid_from DESC',
+        [tenantId, employeeId],
+      );
+      return r.rows.map((x: any) => ({
+        id: x.id,
+        structureId: x.structure_id,
+        ctcPaise: String(x.ctc_paisa),
+        components: x.components,
+        validFrom: x.valid_from,
+        validTo: x.valid_to ?? null,
+        recordedAt: x.recorded_at instanceof Date ? x.recorded_at.toISOString() : x.recorded_at,
+      }));
+    });
+  }
+
+  async createSalaryVersion(tenantId: string, employeeId: string, body: any, userId: string) {
+    if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
+    const validated = validateSalaryVersionBody(body);
+    return this.db.withTenant(tenantId, async (c) => {
+      // ensure employee exists
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
+      // structure: use provided or require existing? Need structure_id. If not provided, maybe find one. Contract structureId? (optional). DB requires structure_id. If missing, throw.
+      let structureId = validated.structureId;
+      if (!structureId) {
+        // try default first structure
+        const s = await c.query('SELECT id FROM salary_structures WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
+        if (s.rows.length === 0) throw new BadRequestException('structureId is required');
+        structureId = s.rows[0].id;
+      }
+      // previous open version
+      const prev = await c.query(
+        'SELECT id, valid_from, valid_to FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2 AND valid_to IS NULL ORDER BY valid_from DESC LIMIT 1',
+        [tenantId, employeeId],
+      );
+      if (prev.rows.length > 0) {
+        const p = prev.rows[0];
+        if (validated.validFrom <= p.valid_from) throw new BadRequestException('validFrom must be after previous version validFrom');
+        // close previous: valid_to = validFrom - 1 day
+        const newValidTo = subtractDay(validated.validFrom);
+        if (newValidTo < p.valid_from) throw new BadRequestException('validFrom too close to previous');
+        await c.query(
+          'UPDATE employee_salary_versions SET valid_to=$3 WHERE tenant_id=$1 AND id=$2',
+          [tenantId, p.id, newValidTo],
+        );
+      }
+      const r = await c.query(
+        `INSERT INTO employee_salary_versions (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from, created_by)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7) RETURNING id, structure_id, ctc_paisa, components, valid_from, valid_to, recorded_at`,
+        [tenantId, employeeId, structureId, validated.ctcPaise, JSON.stringify(validated.components), validated.validFrom, userId],
+      );
+      const x = r.rows[0];
+      return {
+        id: x.id,
+        structureId: x.structure_id,
+        ctcPaise: String(x.ctc_paisa),
+        components: x.components,
+        validFrom: x.valid_from,
+        validTo: x.valid_to ?? null,
+        recordedAt: x.recorded_at instanceof Date ? x.recorded_at.toISOString() : x.recorded_at,
+      };
+    });
+  }
+
+  private validateEmployee(body: any, required: boolean) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('body must be an object');
+    if (required) {
+      if (typeof body.employeeCode !== 'string' || body.employeeCode.trim().length === 0) throw new ValidationError('employeeCode is required');
+      if (typeof body.fullName !== 'string' || body.fullName.trim().length === 0) throw new ValidationError('fullName is required');
+      if (!isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth must be a YYYY-MM-DD date');
+      if (!['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
+      if (!isDateString(body.dateOfJoining)) throw new ValidationError('dateOfJoining must be a YYYY-MM-DD date');
+      if (!isUuid(body.locationId)) throw new ValidationError('locationId must be a uuid');
+    } else {
+      if (body.employeeCode !== undefined && (typeof body.employeeCode !== 'string' || body.employeeCode.trim().length === 0)) throw new ValidationError('employeeCode invalid');
+      if (body.fullName !== undefined && (typeof body.fullName !== 'string' || body.fullName.trim().length === 0)) throw new ValidationError('fullName invalid');
+      if (body.dateOfBirth !== undefined && !isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth invalid');
+      if (body.gender !== undefined && !['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
+      if (body.dateOfJoining !== undefined && !isDateString(body.dateOfJoining)) throw new ValidationError('dateOfJoining invalid');
+      if (body.locationId !== undefined && !isUuid(body.locationId)) throw new ValidationError('locationId invalid');
+      if (body.departmentId !== undefined && body.departmentId !== null && !isUuid(body.departmentId)) throw new ValidationError('departmentId invalid');
+      if (body.designationId !== undefined && body.designationId !== null && !isUuid(body.designationId)) throw new ValidationError('designationId invalid');
+      if (body.dateOfExit !== undefined && body.dateOfExit !== null && !isDateString(body.dateOfExit)) throw new ValidationError('dateOfExit invalid');
+      if (body.status !== undefined && !['DRAFT','ACTIVE','NOTICE','EXITED'].includes(body.status)) throw new ValidationError('status invalid');
+    }
+    if (body.statutoryFlags !== undefined) filterStatutoryFlags(body.statutoryFlags);
+    if (body.bankAccounts !== undefined && !Array.isArray(body.bankAccounts)) throw new ValidationError('bankAccounts must be an array');
+  }
+
+  private async mapEmployee(c: pg.PoolClient, tenantId: string, r: any) {
+    const ba = await c.query(
+      'SELECT id, account_holder, account_number, ifsc, bank_name, is_primary, status FROM employee_bank_accounts WHERE tenant_id=$1 AND employee_id=$2 ORDER BY created_at',
+      [tenantId, r.id],
+    );
+    const bankAccounts = ba.rows.map((x: any) => ({
+      id: x.id,
+      accountHolder: x.account_holder,
+      accountNumberMasked: maskAccountNumber(x.account_number),
+      ifsc: x.ifsc,
+      bankName: x.bank_name ?? undefined,
+      isPrimary: x.is_primary,
+      status: x.status,
+    }));
+    const sf = r.statutory_flags ?? {};
+    return {
+      id: r.id,
+      employeeCode: r.employee_code,
+      fullName: r.full_name,
+      dateOfBirth: r.date_of_birth,
+      gender: r.gender,
+      dateOfJoining: r.date_of_joining,
+      dateOfExit: r.date_of_exit ?? undefined,
+      status: r.status,
+      locationId: r.location_id,
+      departmentId: r.department_id ?? undefined,
+      designationId: r.designation_id ?? undefined,
+      statutoryFlags: sf,
+      bankAccounts,
+    };
+  }
+}
+
+function subtractDay(dateStr: string): string {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}

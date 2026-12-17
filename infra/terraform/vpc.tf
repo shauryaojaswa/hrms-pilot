@@ -172,7 +172,10 @@ resource "aws_vpc_endpoint" "s3" {
 }
 
 resource "aws_vpc_endpoint" "interface" {
-  for_each = toset(["ecr.api", "ecr.dkr", "secretsmanager"])
+  # Optional: each interface endpoint costs about USD 22 per AZ per month. The
+  # pilot routes ECR and Secrets Manager traffic through the NAT gateway; the S3
+  # gateway endpoint above is free and stays.
+  for_each = var.enable_interface_endpoints ? toset(["ecr.api", "ecr.dkr", "secretsmanager"]) : toset([])
 
   vpc_id              = aws_vpc.main.id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"

@@ -14,17 +14,12 @@ import { Injectable } from '@nestjs/common';
 import type { OnModuleDestroy } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
+import { configurePgDateParsers } from '@hrms/payroll-runner';
 import { loadConfig } from '../config.js';
 
-// Postgres DATE → plain 'YYYY-MM-DD' string.
-//
-// By default node-postgres parses DATE columns into JavaScript Date objects,
-// which then render as 'Tue Dec 31 2019 05:30:00 GMT+0530' under the local time
-// zone. The engine compares dates as ISO strings; a Date object would silently
-// produce "0 days in service". Every date in this system is a calendar date,
-// never an instant — so parse it as the string Postgres sent.
-pg.types.setTypeParser(pg.types.builtins.DATE, (value) => value);
-pg.types.setTypeParser(pg.types.builtins.TIMESTAMPTZ, (value) => new Date(value));
+// Postgres DATE columns are calendar dates, not instants: keep the
+// 'YYYY-MM-DD' string (see packages/payroll-runner/src/dates.ts).
+configurePgDateParsers();
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {

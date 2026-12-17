@@ -99,7 +99,7 @@ resource "aws_db_instance" "main" {
   vpc_security_group_ids = [aws_security_group.rds.id]
   parameter_group_name   = aws_db_parameter_group.main.name
 
-  multi_az            = local.is_prod
+  multi_az            = var.rds_multi_az
   publicly_accessible = false
 
   backup_retention_period = local.db_backup_retention # > 0 enables PITR

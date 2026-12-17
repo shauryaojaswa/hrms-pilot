@@ -295,12 +295,29 @@ resource "aws_ecs_service" "api" {
   depends_on = [aws_lb_listener_rule.api]
 }
 
+resource "aws_ecs_capacity_provider" "spot" {
+  name     = "${local.name_prefix}-fargate-spot"
+  provider = "FARGATE_SPOT"
+
+  tags = {
+    Name = "${local.name_prefix}-fargate-spot"
+  }
+}
+
 resource "aws_ecs_service" "worker" {
   name            = "worker"
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.worker.arn
   desired_count   = var.worker_desired_count
-  launch_type     = "FARGATE"
+  # Spot for the worker only: a payroll run is leased and resumable (ADR-006),
+  # so an interrupted task is re-claimed and continues from its checkpoint.
+  # The API stays on on-demand — it serves users.
+  launch_type = var.worker_use_spot ? null : "FARGATE"
+
+  capacity_provider_strategy {
+    capacity_provider = var.worker_use_spot ? aws_ecs_capacity_provider.spot.name : null
+    weight            = 1
+  }
 
   deployment_circuit_breaker {
     enable   = true

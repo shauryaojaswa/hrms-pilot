@@ -1,0 +1,59 @@
+'use client';
+
+import { useState } from 'react';
+import { api } from '@/lib/api';
+import { Button } from './ui';
+
+const EXPORTS = [
+  { key: 'ecr', label: 'ECR' },
+  { key: 'esi', label: 'ESI' },
+  { key: 'pt', label: 'PT' },
+  { key: 'lwf', label: 'LWF' },
+  { key: '24q', label: '24Q' },
+  { key: 'employee-register', label: 'Employee register' },
+];
+
+export function ExportMenu({ runId }: { runId: string }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const download = async (key: string) => {
+    setBusy(key);
+    try {
+      const res: any = await api.get(`/v1/exports/${key}?runId=${runId}`);
+      const filename = res?.filename ?? `${key}.txt`;
+      const contentType = res?.contentType ?? 'text/plain';
+      let content = res?.content ?? '';
+      if (typeof content === 'string' && !contentType.startsWith('text') && !contentType.includes('csv') && !contentType.includes('json') && /^[A-Za-z0-9+/]+=*$/.test(content) && content.length % 4 === 0) {
+        content = atob(content);
+      }
+      const blob = new Blob([content], { type: contentType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      alert(e?.message ?? 'Export failed');
+    } finally {
+      setBusy(null);
+      setOpen(false);
+    }
+  };
+
+  return (
+    <div className="relative">
+      <Button onClick={() => setOpen(!open)}>Exports ▾</Button>
+      {open && (
+        <div className="absolute right-0 mt-1 card p-2 z-10 min-w-[180px]">
+          {EXPORTS.map((x) => (
+            <button key={x.key} className="btn btn-secondary w-full text-left text-sm mb-1" disabled={busy !== null} onClick={() => download(x.key)}>
+              {busy === x.key ? 'Downloading…' : x.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

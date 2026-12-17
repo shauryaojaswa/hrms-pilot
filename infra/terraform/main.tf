@@ -26,7 +26,7 @@ locals {
   pgbouncer_host = "pgbouncer.${aws_service_discovery_private_dns_namespace.internal.name}"
   pgbouncer_port = 6432
 
-  db_backup_retention = local.is_prod ? 30 : 7
+  db_backup_retention = var.db_backup_retention_days
 }
 
 # Alarms publish here; the email subscription is optional.
