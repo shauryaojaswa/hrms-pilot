@@ -17,6 +17,7 @@ import { HealthModule } from './health/health.module.js';
 import { ImportersModule } from './importers/importers.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
+import { ReconciliationModule } from './reconciliation/reconciliation.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
 import { RulePacksModule } from './rule-packs/rule-packs.module.js';
@@ -38,6 +39,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     TdsModule,
     ExportsModule,
     BankModule,
+    ReconciliationModule,
     NotificationsModule,
     AuditModule,
   ],

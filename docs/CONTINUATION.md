@@ -78,10 +78,10 @@ both container images build - web production build 20 routes - Terraform fmt/val
 role changes are frozen for the life of a session (8 hours) until the session is destroyed;
 the web app and the API must be given a shared cookie domain (Terraform sets it); remote
 Terraform state and the GitHub OIDC deploy role; structured logs and alarms; a restore drill.
-**Next (Phase 1):** Cognito hosted OIDC/PKCE with an HttpOnly session (the UI still has a pasted-JWT
-dev login); the web hosting path in Terraform (it deploys API and worker only); remote state +
-GitHub OIDC deploy; structured logs and alarms; and a restore drill. Until the Cognito flow exists,
-the product must stay in shadow-calculation mode: no approval-to-payment, no statutory filing.
+**Next (Phase 1, what is left):** remote Terraform state and the GitHub OIDC deploy (the role is
+written, the remote backend needs a bucket); a restore drill; a CloudWatch dashboard. These need
+AWS credentials. Until the Cognito flow has been exercised against a real pool, the product stays in
+shadow-calculation mode: no approval-to-payment, no statutory filing.
 
 ---
 
@@ -89,12 +89,12 @@ the product must stay in shadow-calculation mode: no approval-to-payment, no sta
 
 | Check | Result |
 |---|---|
-| Tests | **3,105 passing** (19 files) — `npm test` |
+| Tests | **3,156 passing** (24 files) — `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **85 checks / 0 failures** against live Postgres — `npm run db:verify` |
-| Containers | both build — `docker build --build-arg APP=api .` and `APP=worker` |
-| Web app | **19 routes build** — `cd apps/web && npx next build` |
-| Browser walkthrough | done end to end (see §4) |
+| Tenant isolation | **97 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
+| Web app | **20 routes build** — `cd apps/web && npx next build` |
+| Browser journeys | **9 Playwright journeys green** against a production build — `cd apps/web && npx playwright test` |
 
 Last commit: `721ef21` (README + demo seed). Working tree has the performance fixes of §5
 uncommitted — commit them before anything else:
@@ -109,7 +109,7 @@ git commit -m "Performance: batched employee list, single round-trip tenant cont
 ```powershell
 npm install
 npm run db:up              # Postgres 17 in Docker, host port 55432 (5432 is a native Postgres)
-npm run db:migrate         # 12 migrations, forward-only, checksum-guarded
+npm run db:migrate         # forward-only, checksum-guarded migrations
 npm run db:verify          # the isolation proof
 npm run db:seed:demo       # demo company: 5 employees + Nov 2026 attendance
 npm run start -w @hrms/api # API :3000
@@ -185,9 +185,10 @@ numbers (and killed processes).
    template; SBI/Axis formats are "mutually agreed" with each bank. These need portal logins
    and bank relationship managers — a human must obtain them.
 3. **AWS deploy** — blocked on credentials (see §7).
-4. **Seven states unencoded** (Meghalaya, Sikkim, Manipur, Puducherry, Jharkhand, TN outside
-   Chennai, Kerala's welfare fund): payroll for an employee there fails loudly rather than
-   guessing. Encode before selling into those states.
+4. **Six states unencoded** (Meghalaya, Sikkim, Manipur, Puducherry, Jharkhand, TN outside
+   Greater Chennai): each local body sets its own slab, and no verified rate set exists, so the
+   engine fails loudly rather than guessing. Kerala's general LWF is now encoded; the separate
+   Kerala Shops & CE fund is not. Encode before selling into those states.
 5. **ESI wage base**: the engine follows the statute (s.2(88) wages); the ESIC portal still reads
    gross. Flagged for the SME — the number changes if the inspector expects the portal's reading.
 
@@ -210,7 +211,9 @@ terraform apply -var-file=envs/prod.tfvars
 ```
 
 Required tfvars before apply: `environment`, `domain_name`, `certificate_arn` (ACM in
-ap-south-1), `image_tag` (the image must exist in ECR). Details: `infra/README.md`.
+ap-south-1), `image_tag` (the image must exist in ECR). The sign-in path also needs the Cognito
+hosted UI domain (Terraform derives it), and the API needs `COGNITO_REDIRECT_URI` (the API's own
+callback) to match the app client. Details: `infra/README.md`.
 
 ## 8. Files worth knowing
 

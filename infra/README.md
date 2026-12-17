@@ -95,11 +95,20 @@ and client ids, bucket name and both secret ARNs.
   you verify an SES identity in `ap-south-1` and switch the pool's email configuration to SES.
 - **Cognito users**: the pool starts empty. Invite the first admin with
   `aws cognito-idp admin-create-user ...` or build the app's user-management flow.
-- **Secrets**: Terraform creates both secrets with generated credentials. Rotating them later
-  is a deliberate `terraform apply` (new random password) plus a DB `ALTER ROLE` and an ECS
-  redeploy; do not edit secrets by hand. Secret injection is granted to the **execution role**
-  (the role ECS uses to resolve `secrets` at task start), scoped to exactly these two ARNs; the
-  api/worker task roles have no Secrets Manager access at all.
+- **Secrets**: Terraform creates three secrets with generated credentials: the database URL
+  (through PgBouncer), the direct database URL (for migrations) and the session secret that signs
+  the session cookie. Rotating the database credentials later is a deliberate `terraform apply`
+  (new random password) plus a DB `ALTER ROLE` and an ECS redeploy; do not edit secrets by hand.
+  Rotating the **session secret** signs every user out - that is the way to revoke every session
+  at once. Secret injection is granted to the **execution role** (the role ECS uses to resolve
+  `secrets` at task start), scoped to exactly these three ARNs; the api/worker task roles have no
+  Secrets Manager access at all.
+- **Sign-in**: the OAuth callback lands on the **API** (`https://api.<domain>/v1/auth/callback`),
+  because the API is what exchanges the authorisation code for tokens and creates the session; it
+  then sends the browser to the web app's `/auth/callback` landing page. The Cognito app client is
+  registered with that API URL as its only callback. The session cookie is issued for the shared
+  parent domain (`COOKIE_DOMAIN`, `.<domain_name>`) so the web app and the API - which live on
+  sibling hosts - see the same cookie.
 - **Alarm email**: set `alarm_email` and confirm the SNS subscription email.
 - **Restore drill**: restore the prod instance from a PITR point into a temporary instance and
   run `db/scripts/verify-rls.mjs` against it before go-live.

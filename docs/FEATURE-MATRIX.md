@@ -94,15 +94,15 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,139 passed**, 22 files |
+| Unit + integration | `npm test` | **3,156 passed**, 24 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **97 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
-| Containers | `docker build --build-arg APP=api|worker .` | both built (Gate 0) |
+| Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |
 | Terraform | `terraform fmt -check` / `validate` | clean / valid |
-| Browser journeys | `npx playwright test` | **3 passed, 6 failed** — not evidence yet |
+| Browser journeys | `npx playwright test` (apps/web) | **9 passed, 0 failed** - every journey runs against a production build, and the suite runs in CI |
 | Load (300 VU read) | `tests/load/load.mjs` | 169 rps, p95 1.2 s (target 300 ms) — see report |
 
 ## 6. Known defects carried into Phase 0
@@ -121,6 +121,7 @@ the payroll/attendance gates are green (Phase 6).
 12. ~~The browser held a bearer token in localStorage~~ - **closed**: the browser holds no token at all; the session lives in an HttpOnly cookie and the API is the only authority.
 13. **The web app and the API need a shared cookie domain** (`COOKIE_DOMAIN`): without it the web app never sees the session cookie and the sign-in loop never ends. Terraform sets it to the parent of the two hosts.
 14. **Roles are frozen for the life of a session** (8 hours): a role change or an offboarding takes effect when the session is destroyed, not immediately.
+15. **A run refuses to start when one employee is not ready** (no salary version, no attendance sheet, or a sheet that does not cover the days in service): the API answers with a 400 that names the employee and what is missing. That is deliberate for now - nothing is assumed - but Phase 2 changes it to the target design: compute the run, record the unready employees as BLOCKERS, and let the operator resolve them before approval.
 
 ## 7. External blockers (human input required)
 
