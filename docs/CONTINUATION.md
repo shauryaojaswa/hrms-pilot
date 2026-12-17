@@ -1,0 +1,156 @@
+# Continuation — read this first
+
+Everything needed to resume in one place: what is built, what is verified, how to run it,
+what is left before the pilot, and what is deliberately unfinished. Written 17 Dec 2026.
+
+---
+
+## 1. Where things stand (verified, not claimed)
+
+| Check | Result |
+|---|---|
+| Tests | **3,105 passing** (19 files) — `npm test` |
+| Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
+| Tenant isolation | **85 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Containers | both build — `docker build --build-arg APP=api .` and `APP=worker` |
+| Web app | **19 routes build** — `cd apps/web && npx next build` |
+| Browser walkthrough | done end to end (see §4) |
+
+Last commit: `721ef21` (README + demo seed). Working tree has the performance fixes of §5
+uncommitted — commit them before anything else:
+
+```powershell
+git add -A
+git commit -m "Performance: batched employee list, single round-trip tenant context, bounded preview"
+```
+
+## 2. How to run it
+
+```powershell
+npm install
+npm run db:up              # Postgres 17 in Docker, host port 55432 (5432 is a native Postgres)
+npm run db:migrate         # 12 migrations, forward-only, checksum-guarded
+npm run db:verify          # the isolation proof
+npm run db:seed:demo       # demo company: 5 employees + Nov 2026 attendance
+npm run start -w @hrms/api # API :3000
+npm run dev -w @hrms/web   # web :3001
+```
+
+Sign in at <http://localhost:3001/login> with the ids the seed prints
+(tenant `222baa86-61b7-48ad-8c85-64c4a8d9c904`, user `11111111-1111-4111-8111-111111111111`,
+roles `hr.view,hr.write,payroll.view,payroll.run,payroll.approve,payroll.export,payroll.bank`).
+A 300-employee load-test tenant also exists (`d118238c-f79e-488d-bc76-3946852d2ee3`).
+
+Machines without Docker Desktop/WSL2: `db/scripts/local-pg.ps1` runs Postgres from portable
+binaries (data dir must be NTFS — `D:` on this machine is FAT32).
+
+## 3. What the product does (all built)
+
+- **API** (`apps/api`) — the frozen contract in `docs/architecture/API-CONTRACT.md`:
+  reference data, employees + versioned salary (ChangeSet semantics), bank accounts with
+  maker-checker, TDS declarations, attendance (sheet / manual / CSV import / punches / lock),
+  payroll (preview, runs, approve, lock, statements), payslips (HTML/text/JSON), six statutory
+  exports, bank files with the disbursement state machine, notifications, audit log with chain
+  verification, rule-pack publish, and bulk import (greytHR/Keka/Excel).
+- **Web** (`apps/web`, Next.js 15) — dashboard, employees (list/create/detail/salary/TDS),
+  payroll (runs list, run detail with per-line trace drawer, preview), attendance (overview,
+  day grid, import, punches, lock), setup (entities/locations/departments/designations/shifts).
+- **Worker** (`apps/worker`) — leased, resumable payroll jobs; the only cross-tenant door is one
+  `SECURITY DEFINER` function (`claim_next_job`) that leases a single job.
+- **Engine** (`packages/payroll-engine`) — pure, deterministic; PF/EPS/EDLI, ESI, PT (all 36
+  states/UTs), LWF, TDS (Income-tax Act 2025, both regimes), wages (Code on Wages 50 % rule),
+  gratuity, bonus. Every rule cited in `docs/ALGORITHMS.md`.
+- **Infra** (`infra/terraform`) — ap-south-1, minimum-cost pilot shape (ADR-013): single-AZ
+  `db.t4g.micro`, no paid interface endpoints, worker on Spot, ~USD 120–135/month.
+
+## 4. The browser walkthrough (what I clicked and what happened)
+
+Sign in → dashboard (headcount 5, run totals, audit feed) → employees → add employee → salary
+version (rupees→paise correct) → attendance day grid → payroll run → run detail (totals,
+per-employee rows, trace drawer showing rule + formula + rule-pack version) → payslip (renders,
+amount in words) → approve (creator refused 400; second user approves) → ECR export (`#~#`
+layout). Defects found by this walkthrough and by the agents, all fixed: missing CORS, missing
+runs-list endpoint, unbounded preview (OOM under 300 users), N+1 in the employee list, payslip
+500 (missing `@Inject`), run-detail crash on first paint, duplicated persistence in the API
+(stale, no stored result), ECR delimiter/layout, period selector not wired to screens.
+
+## 5. Performance — findings and what is still open
+
+The 300-VU load test (`tests/load/load.mjs`, artifacts in `tests/load/artifacts/`) found:
+
+| Scenario | Result | Cause | State |
+|---|---|---|---|
+| 300 users, read-heavy | p50 3.9 s, p95 23 s, **0 errors** | 52 round trips per list; 4 trips per request; pool 10 | **fixed** (batched to 2 queries; BEGIN+context in one trip) — re-measure to confirm |
+| 300 users, payroll preview | **1,841 errors (11 %), API killed twice (exit −1)** | preview defaulted to computing all 300 employees per request → OOM | **fixed** — preview now requires ≤ 100 named employees; runs take everyone (≤ 5,000) |
+| Single request after fix | 86–139 ms for a 50-row page | DB work is sub-ms; the rest is round trips over Docker's bridge | open: raise `PG_POOL_MAX` behind PgBouncer transaction mode; production RDS round trips are ~0.5 ms so this is a local artifact |
+
+Load harness: `node tests/load/load.mjs --scenario read|payroll|mixed --vus 300 --duration 180
+--base-url http://127.0.0.1:3100`. Targets and the methodology are in `tests/load/README.md`.
+The performance report is `docs/performance/LOAD-TEST-REPORT.md` (agent-written; re-run after
+these fixes to replace the numbers).
+
+## 6. Before the pilot — the real gate
+
+1. **The parallel run**: import the client's last 2–3 months and reconcile to the rupee against
+   their incumbent. Nothing else proves the numbers. Needs their data (structures, employees,
+   payroll output, challans).
+2. **Statutory file formats against the live portals** — see
+   `docs/compliance/FILE-FORMAT-VALIDATION.md`. ECR is now in the published `#~#` layout; ESI
+   must be an `.xls` with 6 columns; 24Q is fixed-width + FVU (Form 138); HDFC uses an Excel
+   template; SBI/Axis formats are "mutually agreed" with each bank. These need portal logins
+   and bank relationship managers — a human must obtain them.
+3. **AWS deploy** — blocked on credentials (see §7).
+4. **Seven states unencoded** (Meghalaya, Sikkim, Manipur, Puducherry, Jharkhand, TN outside
+   Chennai, Kerala's welfare fund): payroll for an employee there fails loudly rather than
+   guessing. Encode before selling into those states.
+5. **ESI wage base**: the engine follows the statute (s.2(88) wages); the ESIC portal still reads
+   gross. Flagged for the SME — the number changes if the inspector expects the portal's reading.
+
+## 7. AWS (blocked on you)
+
+No AWS CLI and no credentials on this machine. To unblock:
+
+```powershell
+msiexec /i https://awscli.amazonaws.com/AWSCLIV2.msi   # or winget install Amazon.AWSCLI
+aws configure   # access key, secret, region ap-south-1, output json
+```
+
+or set `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. Then:
+
+```powershell
+cd infra/terraform
+terraform init
+terraform plan -var-file=envs/prod.tfvars     # fill domain_name + certificate_arn first
+terraform apply -var-file=envs/prod.tfvars
+```
+
+Required tfvars before apply: `environment`, `domain_name`, `certificate_arn` (ACM in
+ap-south-1), `image_tag` (the image must exist in ECR). Details: `infra/README.md`.
+
+## 8. Files worth knowing
+
+| Path | What it is |
+|---|---|
+| `README.md` | front door: what it does, how to run, honest gaps |
+| `docs/DELIVERY-PLAN.md` | 5 phases and their exit gates |
+| `docs/ALGORITHMS.md` | every statutory rule with its source and confidence |
+| `docs/architecture/API-CONTRACT.md` | the frozen API contract (agents built against it) |
+| `docs/architecture/ECOSYSTEM-DESIGN.md` + `EVENT-CONTRACTS.md` + `adr/` | system design, event schemas, ADR-006…013 |
+| `docs/compliance/FILE-FORMAT-VALIDATION.md` | what matches the official formats and what does not |
+| `docs/research/PRODUCT-RESEARCH-2026-12-17.md` | competitors, pricing (₹39/₹59/₹85 per employee), 2027 regulatory radar |
+| `db/README.md` | database rules (RLS, append-only, tenancy) |
+| `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap |
+| `apps/web/e2e/` | Playwright journeys (auth 3/3; others need the fixes re-verified) |
+| `tests/load/` | the 300-user harness and its artifacts |
+
+## 9. Known caveats (so nobody is surprised)
+
+- The bank file layouts are self-consistent but **unverified against the banks' templates** —
+  treat a wrong bank file as a money-movement incident. Do not pay anyone with them yet.
+- The `.next/` build cache was tracked by git and has been untracked; `.gitignore` now excludes it.
+- `apps/api/test/api.integration.test.ts` and `api.flow.test.ts` need the local Docker Postgres.
+- Docker Desktop needs `HypervisorPlatform` (Windows feature) — enabled on this machine, needs a
+  reboot to take effect on others.
+- The DB container is on **55432** because a native Postgres owns 5432.
+- Subagents used OpenCode's free models (`beam-contributor`, `subq-savant-1.4-free`,
+  `iceman-contributor-free`); DeepSeek's "free" tier needs a $5 top-up and was not used.

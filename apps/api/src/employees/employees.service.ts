@@ -45,9 +45,53 @@ export class EmployeesService {
         `SELECT e.* FROM employees e ${where} ORDER BY e.created_at DESC LIMIT $${params.length-1} OFFSET $${params.length}`,
         params,
       );
-      const items = await Promise.all(rows.rows.map((r: any) => this.mapEmployee(c, tenantId, r)));
+      // One query for the whole page — never one per row. A 50-row page used to
+      // cost 52 round trips, which is what made the list crawl under load.
+      const items = await this.mapEmployees(c, tenantId, rows.rows);
       return { items, total, page, pageSize };
     });
+  }
+
+  /** Map a page of employees with ONE extra query for their bank accounts. */
+  private async mapEmployees(c: pg.PoolClient, tenantId: string, rows: any[]) {
+    if (rows.length === 0) return [];
+    const ids = rows.map((row) => row.id);
+    const accounts = await c.query(
+      `SELECT id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status
+         FROM employee_bank_accounts
+        WHERE tenant_id=$1 AND employee_id = ANY($2::uuid[])
+        ORDER BY created_at`,
+      [tenantId, ids],
+    );
+    const byEmployee = new Map<string, any[]>();
+    for (const account of accounts.rows) {
+      const list = byEmployee.get(account.employee_id) ?? [];
+      list.push({
+        id: account.id,
+        accountHolder: account.account_holder,
+        accountNumberMasked: maskAccountNumber(account.account_number),
+        ifsc: account.ifsc,
+        bankName: account.bank_name ?? undefined,
+        isPrimary: account.is_primary,
+        status: account.status,
+      });
+      byEmployee.set(account.employee_id, list);
+    }
+    return rows.map((row) => ({
+      id: row.id,
+      employeeCode: row.employee_code,
+      fullName: row.full_name,
+      dateOfBirth: row.date_of_birth,
+      gender: row.gender,
+      dateOfJoining: row.date_of_joining,
+      dateOfExit: row.date_of_exit ?? undefined,
+      status: row.status,
+      locationId: row.location_id,
+      departmentId: row.department_id ?? undefined,
+      designationId: row.designation_id ?? undefined,
+      statutoryFlags: row.statutory_flags ?? {},
+      bankAccounts: byEmployee.get(row.id) ?? [],
+    }));
   }
 
   async create(tenantId: string, body: any) {

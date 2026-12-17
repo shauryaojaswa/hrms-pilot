@@ -14,3 +14,8 @@ typecheck.log
 *.tfstate.*
 *.tfplan
 crash.log
+
+# Next.js build output
+.next/
+# Next.js build output
+.next/

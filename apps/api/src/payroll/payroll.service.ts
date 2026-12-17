@@ -85,7 +85,7 @@ export class PayrollService {
 
   /** Compute without writing anything. */
   async preview(context: TenantContext, request: PayrollRequest): Promise<RunResult> {
-    this.validateRequest(context, request);
+    this.validateRequest(context, request, 'preview');
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
     return computePayrollRun(inputs, packs);
@@ -93,7 +93,7 @@ export class PayrollService {
 
   /** Compute and persist an immutable run. */
   async createRun(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
-    this.validateRequest(context, request);
+    this.validateRequest(context, request, 'run');
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
 
@@ -433,7 +433,11 @@ export class PayrollService {
    * Everything that reaches SQL is validated here. A bad UUID or date must be
    * a 400 with a clear message, never a 500 from Postgres.
    */
-  private validateRequest(context: TenantContext, request: PayrollRequest): void {
+  private validateRequest(
+    context: TenantContext,
+    request: PayrollRequest,
+    mode: 'preview' | 'run',
+  ): void {
     try {
       const period = requireObject(request.period, 'period');
       requireDate(period['periodStart'], 'period.periodStart');
@@ -462,8 +466,25 @@ export class PayrollService {
           }
         }
       }
+      // A preview must name its employees: it is a request a user waits on, and
+      // it may be fired many times at once. Computing the whole company per
+      // request is how the API ran out of memory under 300 concurrent users.
+      if (mode === 'preview') {
+        const count = request.employeeIds?.length ?? request.snapshots?.length ?? 0;
+        if (count === 0) {
+          throw new ValidationError(
+            'a preview must name the employees to preview (up to 100); a full run is created with POST /v1/payroll/runs',
+          );
+        }
+        if (count > 100) {
+          throw new ValidationError('a preview is limited to 100 employees at a time');
+        }
+      }
       // Neither employeeIds nor snapshots means "everyone on the payroll for
       // this period" — the run resolves the active employees itself.
+      if (request.employeeIds && request.employeeIds.length > 5000) {
+        throw new ValidationError('a run is limited to 5000 employees at a time');
+      }
     } catch (error) {
       if (error instanceof ValidationError) {
         throw new BadRequestException(error.message);
@@ -513,7 +534,8 @@ export class PayrollService {
     } else {
       // No explicit selection means "everyone on the payroll for this period" —
       // the same rule the worker applies. A payroll manager should not have to
-      // tick 200 boxes to run the month.
+      // tick 200 boxes to run the month. (A preview must name its employees —
+      // see validateRequest — so this path is for real runs only.)
       const ids =
         request.employeeIds && request.employeeIds.length > 0
           ? request.employeeIds

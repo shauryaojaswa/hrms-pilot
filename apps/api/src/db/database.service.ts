@@ -49,6 +49,10 @@ export class DatabaseService implements OnModuleDestroy {
    * COMMIT/ROLLBACK, so a pooled connection can never leak a tenant context
    * into the next request.
    *
+   * The BEGIN and the context set go out as ONE round trip: on a laptop with
+   * Docker's network bridge a round trip is tens of milliseconds, and the
+   * request path should not pay for more trips than it needs.
+   *
    * NOT re-entrant: calling withTenant inside withTenant would open a second
    * transaction on a second connection while the first is still open, and the
    * inner one would commit independently. That is almost always a bug, so it
@@ -63,11 +67,15 @@ export class DatabaseService implements OnModuleDestroy {
         'withTenant is not re-entrant — a tenant transaction is already open on this request.',
       );
     }
+    // Defence in depth: the id is validated as a uuid before it is inlined
+    // into the statement below.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+      throw new Error('withTenant: tenantId must be a uuid');
+    }
     return this.scope.run({ tenantId }, async () => {
       const client = await this.appPool.connect();
       try {
-        await client.query('BEGIN');
-        await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
+        await client.query(`BEGIN; SELECT set_config('app.tenant_id', '${tenantId}', true)`);
         const result = await fn(client);
         await client.query('COMMIT');
         return result;
