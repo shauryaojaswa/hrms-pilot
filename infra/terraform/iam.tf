@@ -71,6 +71,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       aws_secretsmanager_secret.database_url.arn,
       aws_secretsmanager_secret.database_direct_url.arn,
       aws_secretsmanager_secret.session.arn,
+      aws_secretsmanager_secret.identifier_encryption.arn,
     ]
   }
 }

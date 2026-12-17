@@ -15,6 +15,7 @@ const COMPLETE = {
   API_PUBLIC_URL: 'https://api.hrms.example.com',
   WEB_APP_URL: 'https://hrms.example.com',
   SESSION_SECRET: 'a-secret-from-secrets-manager',
+  HRMS_IDENTIFIER_ENCRYPTION_KEY: 'b'.repeat(64),
   COOKIE_DOMAIN: '.hrms.example.com',
   S3_BUCKET: 'bucket',
   AWS_REGION: 'ap-south-1',
@@ -41,6 +42,14 @@ describe('loadConfig production fail-closed', () => {
   it('refuses to start without the hosted UI domain', () => {
     const { COGNITO_DOMAIN, ...without } = COMPLETE;
     expect(() => loadConfig(without)).toThrow(/COGNITO_DOMAIN/);
+  });
+
+  it('refuses to start without the identifier encryption key', () => {
+    // Without it the statutory identifiers would have to be stored in plain
+    // text, so the process must not start.
+    const { HRMS_IDENTIFIER_ENCRYPTION_KEY, ...without } = COMPLETE;
+    void HRMS_IDENTIFIER_ENCRYPTION_KEY;
+    expect(() => loadConfig(without)).toThrow(/HRMS_IDENTIFIER_ENCRYPTION_KEY/);
   });
 
   it('refuses to start without the cookie domain', () => {

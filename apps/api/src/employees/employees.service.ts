@@ -27,10 +27,23 @@ export class EmployeesService {
     const search = (q?.search ?? '').toString().trim();
     const status = q?.status;
     const locationId = q?.locationId;
+    const pan = (q?.pan ?? '').toString().trim();
     const page = Math.max(1, Number(q?.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(q?.pageSize) || 50));
     const offset = (page - 1) * pageSize;
     return this.db.withTenant(tenantId, async (c) => {
+      // PAN lookup: ciphertext is not searchable, so decrypt-and-compare within
+      // the tenant (a tenant has ~200 employees; this is fine and documented).
+      if (pan) {
+        const wanted = normalizePan(pan);
+        const all = await c.query(`SELECT e.* FROM employees e WHERE e.tenant_id=$1 ORDER BY e.created_at DESC`, [tenantId]);
+        const matched = all.rows.filter((r: any) => {
+          const dec = decryptIdentifierSafe(r.pan);
+          return dec !== null && normalizePan(dec) === wanted;
+        });
+        const items = await this.mapEmployees(c, tenantId, matched);
+        return { items, total: items.length, page: 1, pageSize: items.length || 1 };
+      }
       const params: any[] = [tenantId];
       let where = 'WHERE e.tenant_id=$1';
       if (search) {
@@ -110,6 +123,10 @@ export class EmployeesService {
       locationId: row.location_id,
       departmentId: row.department_id ?? undefined,
       designationId: row.designation_id ?? undefined,
+      pan: decryptIdentifier(row.pan) ?? undefined,
+      uan: decryptIdentifier(row.uan) ?? undefined,
+      esicIpNumber: decryptIdentifier(row.esic_ip_number) ?? undefined,
+      aadhaarRef: decryptIdentifier(row.aadhaar_ref) ?? undefined,
       statutoryFlags: row.statutory_flags ?? {},
       bankAccounts: byEmployee.get(row.id) ?? [],
       ctcPaise: ctcByEmployee.get(row.id) ?? null,
@@ -339,6 +356,10 @@ export class EmployeesService {
       locationId: r.location_id,
       departmentId: r.department_id ?? undefined,
       designationId: r.designation_id ?? undefined,
+      pan: decryptIdentifier(r.pan) ?? undefined,
+      uan: decryptIdentifier(r.uan) ?? undefined,
+      esicIpNumber: decryptIdentifier(r.esic_ip_number) ?? undefined,
+      aadhaarRef: decryptIdentifier(r.aadhaar_ref) ?? undefined,
       statutoryFlags: sf,
       bankAccounts,
     };

@@ -4,12 +4,16 @@
  * Algorithm: AES-256-GCM (authenticated). A wrong key or tampered ciphertext
  * fails with an error; it never returns an empty string or corrupted plaintext.
  *
- * Envelope (versioned, self-contained):
+ * Envelope (versioned, self-contained), written by the application:
  *   v1:<nonce_b64>:<tag_b64>:<ciphertext_b64>
  *   - v1        : envelope version, so the algorithm can change later
  *   - nonce     : 12 random bytes per encryption (GCM standard)
  *   - tag       : 16-byte GCM authentication tag
  *   - ciphertext: AES-256-GCM ciphertext, base64
+ *
+ * The SQL migration backfill (0038) may produce a v2pg envelope (AES-256-CBC +
+ * HMAC-SHA256, encrypt-then-mac, also authenticated) because Postgres/pgcrypto
+ * cannot compute GCM. The application reads both; it always WRITES v1 (GCM).
  *
  * The key is 32 bytes, loaded from the environment (never from the database,
  * never committed). Accepted encodings: base64 (44 chars, decodes to 32 bytes)
@@ -17,10 +21,11 @@
  * the process must not start). In development/test a fixed dev key is used with
  * a loud warning so local work is possible without a secret manager.
  */
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const ENV_KEY = 'HRMS_IDENTIFIER_ENCRYPTION_KEY';
-const PREFIX = 'v1';
+const PREFIX_V1 = 'v1';
+const PREFIX_V2PG = 'v2pg';
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
@@ -77,13 +82,41 @@ export function resetIdentifierEncryptionKeyForTests(): void {
   cachedKey = null;
 }
 
-/** True when the value is already an encrypted envelope we produced. */
+/** True when the value is already an encrypted envelope we produced/recognize. */
 export function isEncryptedIdentifier(value: string): boolean {
-  return typeof value === 'string' && value.startsWith(`${PREFIX}:`);
+  return typeof value === 'string' && (value.startsWith(`${PREFIX_V1}:`) || value.startsWith(`${PREFIX_V2PG}:`));
+}
+
+function deriveKey(key: Buffer, label: string): Buffer {
+  return createHash('sha256').update(Buffer.concat([key, Buffer.from(label, 'utf8')])).digest();
+}
+
+function decryptV2Pg(parts: string[], key: Buffer): string {
+  // v2pg:<iv_b64>:<mac_b64>:<ct_b64>
+  if (parts.length !== 4) throw new Error('Identifier ciphertext has an unsupported format');
+  const iv = Buffer.from(parts[1] ?? '', 'base64');
+  const mac = Buffer.from(parts[2] ?? '', 'base64');
+  const ciphertext = Buffer.from(parts[3] ?? '', 'base64');
+  if (iv.length !== 16 || mac.length !== 32) {
+    throw new Error('Identifier ciphertext has invalid iv or mac length');
+  }
+  const encKey = deriveKey(key, 'enc');
+  const macKey = deriveKey(key, 'mac');
+  const expected = createHmac('sha256', macKey).update(Buffer.concat([iv, ciphertext])).digest();
+  if (expected.length !== mac.length || !timingSafeEqual(expected, mac)) {
+    throw new Error('Identifier decryption failed: wrong key or corrupted ciphertext');
+  }
+  const decipher = createDecipheriv('aes-256-cbc', encKey, iv);
+  try {
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return plaintext.toString('utf8');
+  } catch {
+    throw new Error('Identifier decryption failed: wrong key or corrupted ciphertext');
+  }
 }
 
 /**
- * Encrypt a plaintext identifier. Returns a versioned envelope.
+ * Encrypt a plaintext identifier. Returns a versioned v1 (AES-256-GCM) envelope.
  * Null/undefined pass through as null (column stays NULL).
  */
 export function encryptIdentifier(plaintext: string | null | undefined): string | null {
@@ -97,7 +130,7 @@ export function encryptIdentifier(plaintext: string | null | undefined): string 
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
   const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return [PREFIX, nonce.toString('base64'), tag.toString('base64'), ciphertext.toString('base64')].join(':');
+  return [PREFIX_V1, nonce.toString('base64'), tag.toString('base64'), ciphertext.toString('base64')].join(':');
 }
 
 /**
@@ -113,13 +146,17 @@ export function decryptIdentifier(value: string | null | undefined): string | nu
     return value;
   }
   const parts = value.split(':');
-  if (parts.length !== 4 || parts[0] !== PREFIX) {
+  if (parts[0] === PREFIX_V2PG) {
+    const key = loadIdentifierEncryptionKey();
+    return decryptV2Pg(parts, key);
+  }
+  if (parts.length !== 4 || parts[0] !== PREFIX_V1) {
     throw new Error('Identifier ciphertext has an unsupported format');
   }
   const [, nonceB64, tagB64, ctB64] = parts;
-  const nonce = Buffer.from(nonceB64, 'base64');
-  const tag = Buffer.from(tagB64, 'base64');
-  const ciphertext = Buffer.from(ctB64, 'base64');
+  const nonce = Buffer.from(nonceB64 ?? '', 'base64');
+  const tag = Buffer.from(tagB64 ?? '', 'base64');
+  const ciphertext = Buffer.from(ctB64 ?? '', 'base64');
   if (nonce.length !== NONCE_BYTES || tag.length !== TAG_BYTES) {
     throw new Error('Identifier ciphertext has invalid nonce or tag length');
   }
@@ -129,7 +166,7 @@ export function decryptIdentifier(value: string | null | undefined): string | nu
   try {
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return plaintext.toString('utf8');
-  } catch (err) {
+  } catch {
     // Wrong key or tampered ciphertext: fail loudly, never return garbage.
     throw new Error('Identifier decryption failed: wrong key or corrupted ciphertext');
   }
@@ -156,4 +193,3 @@ export function normalizePan(value: string): string {
 // Eager fail-closed check. In production a missing/invalid key throws at import/startup
 // so the process never serves with plaintext identifiers.
 loadIdentifierEncryptionKey();
-

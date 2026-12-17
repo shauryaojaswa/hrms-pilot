@@ -13,6 +13,26 @@
 # The execution role may read exactly these ARNs (see iam.tf).
 # ---------------------------------------------------------------------------
 
+
+resource "random_password" "identifier_encryption" {
+  length  = 64
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "identifier_encryption" {
+  name                    = "${local.name_prefix}/identifier-encryption-key"
+  description             = "Key that encrypts the statutory identifiers at rest (HRMS_IDENTIFIER_ENCRYPTION_KEY)"
+  recovery_window_in_days = local.is_prod ? 30 : 0
+}
+
+resource "aws_secretsmanager_secret_version" "identifier_encryption" {
+  secret_id = aws_secretsmanager_secret.identifier_encryption.id
+
+  secret_string = jsonencode({
+    HRMS_IDENTIFIER_ENCRYPTION_KEY = random_password.identifier_encryption.result
+  })
+}
+
 resource "random_password" "session" {
   length  = 64
   special = false

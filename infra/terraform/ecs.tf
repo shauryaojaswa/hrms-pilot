@@ -185,6 +185,7 @@ resource "aws_ecs_task_definition" "api" {
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
         { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
         { name = "SESSION_SECRET", valueFrom = "${aws_secretsmanager_secret.session.arn}:SESSION_SECRET::" },
+        { name = "HRMS_IDENTIFIER_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.identifier_encryption.arn}:HRMS_IDENTIFIER_ENCRYPTION_KEY::" },
       ]
 
       logConfiguration = {

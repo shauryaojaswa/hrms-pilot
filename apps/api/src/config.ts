@@ -48,6 +48,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (!env.API_PUBLIC_URL) missing.push('API_PUBLIC_URL');
     if (!env.WEB_APP_URL) missing.push('WEB_APP_URL');
     if (!env.SESSION_SECRET) missing.push('SESSION_SECRET');
+    // The key that encrypts the statutory identifiers at rest: without it the
+    // API must not start, because the alternative is plain text.
+    if (!env.HRMS_IDENTIFIER_ENCRYPTION_KEY) missing.push('HRMS_IDENTIFIER_ENCRYPTION_KEY');
     if (!env.COOKIE_DOMAIN) missing.push('COOKIE_DOMAIN');
     if (!env.S3_BUCKET) missing.push('S3_BUCKET (or equivalent S3 bucket var)');
     if (!env.AWS_REGION) missing.push('AWS_REGION');

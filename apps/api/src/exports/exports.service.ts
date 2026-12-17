@@ -29,6 +29,7 @@ import type {
   ExportRun,
   ExportTdsProjection,
 } from './exports.types.js';
+import { decryptIdentifier } from '../common/crypto.js';
 
 type RunRow = {
   run_id: string;
@@ -307,9 +308,11 @@ export class ExportsService {
     return {
       employeeCode: statement.employee_code,
       fullName: statement.full_name,
-      uan: statement.uan,
-      esicIpNumber: statement.esic_ip_number,
-      pan: statement.pan,
+      // Identifiers are encrypted at rest; decrypt so the export file carries
+      // the real values (the same values the UI sees).
+      uan: decryptIdentifier(statement.uan),
+      esicIpNumber: decryptIdentifier(statement.esic_ip_number),
+      pan: decryptIdentifier(statement.pan),
       stateCode: statement.state_code ?? '',
       paidDays: days.paidDays,
       ncpDays: days.ncpDays,
