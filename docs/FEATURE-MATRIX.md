@@ -52,7 +52,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Manual day entry / day grid | ✔ | ✔ | ✔ | E2E failing | — | **PARTIAL** | Fix E2E journey |
 | CSV import (idempotent) | yes | n/a | yes | yes | - | yes | - | **DONE** | the API imports employees, salary versions, attendance, bank accounts (pending approval) and tax declarations from a CSV; the UI has an import page with the column reference and a template; a re-import is idempotent | - |
 | Period lock | ✔ | ✔ | ✔ | — | — | **PARTIAL** — mutation after lock not rejected in SQL | Stop-ship #7 |
-| Biometric device ingestion | tables only | — | — | — | **no device** | **MISSING** | Phase 3 (needs device model) |
+| Biometric device ingestion | yes | n/a | yes | yes | - | yes | - | **DONE** | devices are registered with a credential shown once and stored hashed; a batch is idempotent, a punch is deduped, a clock-skewed punch is refused with a reason, the device's local time is converted with its configured offset, and the raw payload is kept for 90 days; the device's CSV export goes through the same gateway | the device model itself is still unknown |
 | Shifts / rosters / holidays | tables | ✔ | ✔ | — | — | **PARTIAL** | Phase 3 |
 | Leave types / ledger / accrual | yes | n/a | yes | yes | - | yes | - | **DONE** | leave types with accrual, eligibility, carry-forward and lapse; the ledger is append-only and the balance is the sum of it; an approved request makes the day PAID_LEAVE so the employee is paid for it; encashment is paid through the payroll and is NOT wages (it does not dilute the 50 % add-back) | - |
 | Leave request → approve → payroll | — | — | — | — | — | **MISSING** | Phase 3 |
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **111 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **112 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

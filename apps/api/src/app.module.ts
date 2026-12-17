@@ -11,6 +11,7 @@ import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { BankModule } from './bank/bank.module.js';
 import { ComplianceModule } from './compliance/compliance.module.js';
+import { DevicesModule } from './devices/devices.module.js';
 import { DatabaseModule } from './db/database.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
@@ -44,6 +45,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     ExportsModule,
     BankModule,
     ComplianceModule,
+    DevicesModule,
     ReconciliationModule,
     PrivacyModule,
     NotificationsModule,

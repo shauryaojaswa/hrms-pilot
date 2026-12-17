@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**111 RLS checks, 0 failures** (54 tenant tables + 2 identity tables with their own rules) -
+**112 RLS checks, 0 failures** (55 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -122,9 +122,9 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,212 passing** (34 files) - `npm test` |
+| Tests | **3,220 passing** (35 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **111 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **112 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **10 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
@@ -157,6 +157,25 @@ A 300-employee load-test tenant also exists (`d118238c-f79e-488d-bc76-3946852d2e
 Machines without Docker Desktop/WSL2: `db/scripts/local-pg.ps1` runs Postgres from portable
 binaries (data dir must be NTFS — `D:` on this machine is FAT32).
 
+## 2.1 Switching the bank payment on
+
+Sending a bank file is refused until the tenant's `bank_payment` feature is on: the layouts are
+ours until a bank has confirmed them, and an unvalidated file that moves money is a payment
+nobody can trace. The same is true of the statutory exports, except that those always answer
+with `verification.status = "UNVERIFIED"` so the operator sees it.
+
+```sql
+-- the tenant switches the payment on once the bank has confirmed the layout
+UPDATE tenants
+   SET feature_flags = jsonb_set(feature_flags, '{bank_payment}', 'true'::jsonb)
+ WHERE id = '<tenant id>';
+```
+
+```powershell
+# and back, if the bank changes its layout
+node -e "const pg=require('pg');const c=new pg.Client({connectionString:process.env.DATABASE_URL});
+c.connect().then(()=>c.query(\"UPDATE tenants SET feature_flags = feature_flags - 'bank_payment' WHERE id = $1\",[process.argv[1]])).then(()=>c.end())" '<tenant id>'
+```
 ## 3. What the product does (all built)
 
 - **API** (`apps/api`) — the frozen contract in `docs/architecture/API-CONTRACT.md`:
