@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, createEmployee, addSalaryVersion } from './helper';
 
 test('salary version saves with rupees->paise conversion', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('salary');
   await login(page, ctx);
 
   await createEmployee(page, 'SAL', 'Salary Employee');

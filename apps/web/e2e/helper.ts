@@ -13,9 +13,13 @@ export interface TestContext {
 /** The API the web app talks to. */
 export const API_BASE = process.env.E2E_API_BASE ?? 'http://localhost:3000';
 
-export function loadContext(): TestContext {
+/** The context of one journey: its own tenant, user, entity and location. */
+export function loadContext(journey: string): TestContext {
   const raw = readFileSync(join(__dirname, '.test-context.json'), 'utf8');
-  return JSON.parse(raw) as TestContext;
+  const all = JSON.parse(raw) as Record<string, TestContext>;
+  const ctx = all[journey];
+  if (!ctx) throw new Error(`no test context for journey "${journey}"`);
+  return ctx;
 }
 
 export async function login(page: Page, ctx: TestContext) {
@@ -66,6 +70,10 @@ export async function createEmployee(
   await page.getByLabel('Date of birth').fill('1990-01-01');
   await page.getByLabel('Date of joining').fill('2026-04-01');
   await page.getByLabel('Work location').selectOption({ index: 1 });
+  // A new employee starts as DRAFT - deliberately: nobody is paid until
+  // somebody says they are on the payroll. These journeys need somebody on
+  // the payroll.
+  await page.getByLabel('Status').selectOption('ACTIVE');
   await page.getByRole('button', { name: 'Create employee' }).first().click();
   await expect(page).toHaveURL(/\/employees\/[0-9a-f]{8}-[0-9a-f]{4}-/);
   return { code, id: employeeIdFromUrl(page) };

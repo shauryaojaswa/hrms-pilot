@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, saveInDialog, createEmployee } from './helper';
 
 test('add employee through UI and detail', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('employees');
   await login(page, ctx);
 
   const { code } = await createEmployee(page, 'E2E', 'E2E Employee');

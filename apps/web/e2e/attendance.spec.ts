@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, createEmployee } from './helper';
 
 test('mark a day absent and persist', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('attendance');
   await login(page, ctx);
 
   const { id } = await createEmployee(page, 'ATT', 'Attendance Employee');

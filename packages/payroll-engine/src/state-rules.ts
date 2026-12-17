@@ -670,6 +670,24 @@ const lwfKarnataka = lwfPack({
   ],
 });
 
+const lwfKerala = lwfPack({
+  state: 'KL',
+  version: '2020.01.16',
+  from: '2020-01-16',
+  frequency: 'HALF_YEARLY',
+  chargeMonths: [6, 12],
+  employeePaise: '45',
+  employerPaise: '45',
+  notes: [
+    '₹45 employee + ₹45 employer per half-year (register on 30 Jun / 31 Dec; due 15 Jul / 15 Jan with Form A).',
+    'Kerala Labour Welfare Fund Act 1975 s.15(1) as amended by the Kerala LWF (Amendment) Act 2021 (deemed in force 16 Jan 2020); Rules 1977 r.11.',
+    'UNUSUAL — Rule 11(1): the employee share is recovered from wages OTHER THAN the June/December wages. The engine charges both shares in the register month (June/December) because it models a single charge month per pack; the actual employee deduction month may be the adjacent month in practice — confirm per employer payroll calendar.',
+    'Coverage: factories, plantations, motor transport and establishments under s.2(f)(v). Managerial staff, apprentices and part-time workers excluded; supervisory wage limb deleted in 1994.',
+    'NOT MODELLED: Kerala Shops and Commercial Establishments Workers Welfare Fund (Act 24 of 2006) — ₹50 member + ₹50 employer per month for shops/CEs under the Kerala S&E Act 1960. Separate fund, establishment-type specific; the engine holds one LWF pack per state, so it is not encoded here.',
+    'OPEN: the Kerala LWF (Amendment) Act 2021 is deemed in force 16 Jan 2020; pre-amendment rates and any earlier notification window are not encoded (not verified in the research pack).',
+  ],
+});
+
 const lwfMadhyaPradeshOld = lwfPack({
   state: 'MP',
   version: 'pre-2026.01.30',
@@ -882,6 +900,7 @@ export const STATE_LWF_PACKS: RulePack<LwfPayload>[] = [
   lwfHaryana2025,
   lwfHaryana2026,
   lwfKarnataka,
+  lwfKerala,
   lwfMadhyaPradeshOld,
   lwfMadhyaPradesh,
   lwfMaharashtra,
@@ -903,7 +922,7 @@ export const STATE_LWF_PACKS: RulePack<LwfPayload>[] = [
  *        Manipur (31 Mar vs 30 Sep cycle conflict), Jharkhand (monthly
  *        instalment mechanics unverified), Tamil Nadu outside GCC (each local
  *        body sets its own slab).
- *  LWF — Kerala (two funds; deduction month for the LWF Act share is "other
- *        than June/December" — unverified).
+ *  LWF — Kerala Shops & CE Workers Welfare Fund (Act 24 of 2006) is a separate
+ *        monthly fund for shops/CEs and is not modelled (one LWF pack per state).
  * A payroll for an employee in one of these states throws RulePackError.
  */

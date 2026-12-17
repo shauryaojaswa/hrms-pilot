@@ -204,15 +204,15 @@ describe('PT — state packs', () => {
 // ───────────────────────── LWF ─────────────────────────
 
 describe('LWF — state packs', () => {
-  it('every encoded state resolves; Kerala is deliberately unencoded', () => {
+  it('every encoded state resolves; Kerala (a) now encoded, Shops fund not modelled', () => {
     const encoded = [
-      'AP', 'CH', 'CG', 'DL', 'GA', 'GJ', 'HR', 'KA', 'MP', 'MH', 'OD', 'PB', 'TN', 'TG', 'WB',
+      'AP', 'CH', 'CG', 'DL', 'GA', 'GJ', 'HR', 'KA', 'KL', 'MP', 'MH', 'OD', 'PB', 'TN', 'TG', 'WB',
       'AN', 'AR', 'AS', 'BR', 'DH', 'HP', 'JK', 'JH', 'LA', 'LD', 'MN', 'ML', 'MZ', 'NL', 'PY', 'RJ', 'SK', 'TR', 'UP', 'UT',
     ];
     for (const state of encoded) {
       expect(() => resolveRulePack(VERIFIED_RULE_PACKS, 'LWF', '2026-11-15', state), state).not.toThrow();
     }
-    expect(() => resolveRulePack(VERIFIED_RULE_PACKS, 'LWF', '2026-11-15', 'KL')).toThrow();
+    expect(() => resolveRulePack(VERIFIED_RULE_PACKS, 'LWF', '2026-11-15', 'KL')).not.toThrow();
   });
 
   it('Andhra Pradesh — ₹30 / ₹70 annually, from December wages', () => {
@@ -317,5 +317,24 @@ describe('LWF — state packs', () => {
         expect(lwf(state, '25000', { month }), `${state} ${month}`).toEqual([]);
       }
     }
+  });
+
+  it('Kerala — ₹45 / ₹45 per half-year, charged in June and December only', () => {
+    const jun = lwf('KL', '20000', { month: 6 });
+    expect(amountOf(jun, 'LWF_EMPLOYEE')).toBe(R('45'));
+    expect(amountOf(jun, 'LWF_EMPLOYER')).toBe(R('45'));
+
+    const dec = lwf('KL', '20000', { month: 12 });
+    expect(amountOf(dec, 'LWF_EMPLOYEE')).toBe(R('45'));
+    expect(amountOf(dec, 'LWF_EMPLOYER')).toBe(R('45'));
+
+    expect(lwf('KL', '20000', { month: 3 })).toEqual([]);
+    expect(lwf('KL', '20000', { month: 7 })).toEqual([]);
+
+    const pack = resolveRulePack<LwfPayload>(VERIFIED_RULE_PACKS, 'LWF', '2026-11-15', 'KL');
+    expect(pack.payload.employeePaise).toBe(R('45'));
+    expect(pack.payload.employerPaise).toBe(R('45'));
+    expect(pack.payload.frequency).toBe('HALF_YEARLY');
+    expect(pack.payload.chargeMonths).toEqual([6, 12]);
   });
 });

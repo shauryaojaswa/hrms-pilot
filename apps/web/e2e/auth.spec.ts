@@ -7,14 +7,14 @@ test('unauthenticated visit to / redirects to /login', async ({ page }) => {
 });
 
 test('dev sign-in works', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('auth');
   await login(page, ctx);
   await expect(page).toHaveURL('/');
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
 });
 
 test('sign-out returns to /login', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('auth');
   await login(page, ctx);
 
   // The sign-out button clears the identity the browser holds.

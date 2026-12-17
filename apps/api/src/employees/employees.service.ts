@@ -381,10 +381,14 @@ export class EmployeesService {
       }
       const updated = await c.query(
         `UPDATE employee_bank_accounts
-            SET status='ACTIVE', approved_by=$4, valid_from=current_date
+            SET status='ACTIVE', approved_by=$3, valid_from=current_date
           WHERE tenant_id=$1 AND id=$2
           RETURNING id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from`,
-        [tenantId, accountId, employeeId, userId],
+        // The employee id was passed as $3 but never referenced in the
+        // statement: Postgres cannot type an unused parameter, so every
+        // approval failed with DB_42P18 and no bank account could ever be
+        // activated - the employee could never be paid.
+        [tenantId, accountId, userId],
       );
       return maskBankRow(updated.rows[0]);
     });

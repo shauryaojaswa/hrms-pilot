@@ -18,6 +18,7 @@
  */
 import { hostname } from 'node:os';
 import pg from 'pg';
+import { log } from '../../api/src/common/logging.js';
 import { computePayrollRun, type ComputeInput, type PayrollPolicy } from '@hrms/payroll-engine';
 import {
   assembleSnapshots,
@@ -73,6 +74,7 @@ interface JobPayload {
   period?: { periodStart: string; periodEnd: string; financialYear?: string };
   entityId?: string;
   userId?: string;
+  requestId?: string;
 }
 
 class WorkerDatabase {
@@ -326,7 +328,7 @@ async function runPayrollJob(
 
 async function main(): Promise<void> {
   const db = new WorkerDatabase(config.appDatabaseUrl);
-  console.log(`[worker] ${config.workerId} starting; queue=${config.queue}`);
+  log('info', 'worker starting', { workerId: config.workerId, queue: config.queue });
 
   let running = true;
   let current: bigint | null = null;
@@ -335,7 +337,7 @@ async function main(): Promise<void> {
   }, 60_000);
 
   const shutdown = (signal: string) => {
-    console.log(`[worker] ${signal} received; finishing the current job, then exiting`);
+    log('info', 'worker shutting down', { signal });
     running = false;
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -351,7 +353,7 @@ async function main(): Promise<void> {
 
   clearInterval(heartbeat);
   await db.close();
-  console.log('[worker] stopped');
+  log('info', 'worker stopped');
 }
 
 /**
@@ -368,27 +370,43 @@ export async function processNextJob(
   try {
     job = await db.claimNextJob();
   } catch (error) {
-    console.error('[worker] claim failed:', error instanceof Error ? error.message : error);
+    log('error', 'worker claim failed', { error: error instanceof Error ? error.message : String(error) });
     return false;
   }
   if (!job) return false;
 
   onJobStart?.(job.id);
   const startedAt = Date.now();
+  const requestId = job.payload?.requestId;
   try {
     const outcome = await runPayrollJob(db, job.tenantId, job.payload);
     await db.finishJob(job.id, 'DONE');
-    console.log(
-      `[worker] job ${job.id} done: ${outcome.employees} employees in ${Date.now() - startedAt}ms`,
-    );
+    log('info', 'worker job done', {
+      requestId,
+      jobId: String(job.id),
+      tenantId: job.tenantId,
+      employees: outcome.employees,
+      durationMs: Date.now() - startedAt,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[worker] job ${job.id} attempt ${job.attempts} failed: ${message}`);
+    log('error', 'worker job failed', {
+      requestId,
+      jobId: String(job.id),
+      tenantId: job.tenantId,
+      attempt: job.attempts,
+      error: message,
+      durationMs: Date.now() - startedAt,
+    });
     // Retryable: put it back until the attempt limit, then it is FAILED and
     // visible to a human. A crashed worker loses the lease and the job is
     // reclaimed automatically.
     await db.requeue(job.id, job.tenantId, message, job.attempts).catch((requeueError) => {
-      console.error('[worker] requeue failed:', requeueError);
+      log('error', 'worker requeue failed', {
+        requestId,
+        jobId: String(job.id),
+        error: requeueError instanceof Error ? requeueError.message : String(requeueError),
+      });
     });
   }
   return true;

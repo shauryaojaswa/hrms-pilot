@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, loginAs } from './helper';
 
 test('run payroll, inspect, approve as second user', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('payroll');
   await login(page, ctx);
 
   const { code, id } = await createEmployee(page, 'PAY', 'Payroll Employee');

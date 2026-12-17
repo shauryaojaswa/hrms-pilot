@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, saveInDialog } from './helper';
 
 test('create department and designation through UI', async ({ page }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('setup');
   await login(page, ctx);
 
   const deptName = `E2E Dept ${Date.now()}`;

@@ -9,6 +9,7 @@
 import { Catch, HttpException, HttpStatus } from '@nestjs/common';
 import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
 import type { Response } from 'express';
+import { log } from './logging.js';
 
 interface ErrorLike {
   name?: string;
@@ -20,10 +21,12 @@ interface ErrorLike {
 export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<Response>();
+    const request = host.switchToHttp().getRequest() as any;
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
       const body = exception.getResponse();
+      if (request) request.logMessage = typeof body === 'string' ? body : (body as { message?: string })?.message ?? exception.message;
       response
         .status(status)
         .json(
@@ -36,21 +39,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     const error = (exception ?? {}) as ErrorLike & { code?: string };
     const status = statusFor(error);
+    const message =
+      status === HttpStatus.INTERNAL_SERVER_ERROR
+        ? 'internal error'
+        : error.message ?? 'request could not be processed';
     const body = {
       statusCode: status,
-      error:
-        status === HttpStatus.INTERNAL_SERVER_ERROR
-          ? 'internal error' // never leak internals
-          : error.message ?? 'request could not be processed',
+      error: message,
       code: codeFor(error, status),
     };
+    if (request) request.logMessage = message;
     if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
-      // A 500 nobody can see is a bug nobody can fix. Log it server-side with
-      // the stack, never the response body.
-      console.error(
-        '[api] unhandled error:',
-        exception instanceof Error ? (exception.stack ?? exception.message) : exception,
-      );
+      log('error', exception instanceof Error ? (exception.stack ?? exception.message) : String(exception));
     }
     response.status(status).json(body);
   }

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance } from './helper';
 
 test('payslip opens in new tab with employee code', async ({ page, context }) => {
-  const ctx = loadContext();
+  const ctx = loadContext('payslip');
   await login(page, ctx);
 
   const { code, id } = await createEmployee(page, 'SLIP', 'Payslip Employee');
