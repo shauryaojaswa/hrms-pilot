@@ -16,6 +16,13 @@ async function bootstrap(): Promise<void> {
   });
   // Request logging: one JSON line per completed request, with request id echoed.
   app.use(requestLoggingMiddleware());
+  // A payroll response must never be cached by the browser: a cached answer
+  // (a "304 Not Modified" with no body) leaves the page empty, and the
+  // journeys - and the people - see nothing.
+  app.use((_req: unknown, res: { setHeader: (k: string, v: string) => void }, next: () => void) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
   // Bulk import accepts a raw CSV file as the body; everything else is JSON.
   app.use(express.text({ type: ['text/csv', 'text/plain'], limit: '20mb' }));
