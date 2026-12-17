@@ -1,11 +1,36 @@
 # ---------------------------------------------------------------------------
 # Secrets Manager + generated database credentials
 #
-# Two secrets only:
+# Three secrets:
 #   database-url        -> what the app uses (through PgBouncer)
 #   database-direct-url -> what migrations/admin tooling uses (direct to RDS)
-# The execution role may read exactly these two ARNs (see iam.tf).
+#   session-secret      -> the key that signs the session cookie
+#
+# The session secret must be stable across task restarts and readable by the
+# API only: a task that signs with a different key cannot read a session
+# another task created, and every user would be signed out at random.
+#
+# The execution role may read exactly these ARNs (see iam.tf).
 # ---------------------------------------------------------------------------
+
+resource "random_password" "session" {
+  length  = 64
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "session" {
+  name                    = "${local.name_prefix}/session-secret"
+  description             = "Key that signs the HRMS session cookie (SESSION_SECRET)"
+  recovery_window_in_days = local.is_prod ? 30 : 0
+}
+
+resource "aws_secretsmanager_secret_version" "session" {
+  secret_id = aws_secretsmanager_secret.session.id
+
+  secret_string = jsonencode({
+    SESSION_SECRET = random_password.session.result
+  })
+}
 
 resource "random_password" "db_master" {
   length  = 40

@@ -9,7 +9,7 @@ export class SessionAuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
-    const ctx = this.session.resolveFromCookie(request.header('cookie'));
+    const ctx = await this.session.resolveFromCookie(request.header('cookie'));
     if (!ctx) {
       throw new UnauthorizedException('No valid session');
     }

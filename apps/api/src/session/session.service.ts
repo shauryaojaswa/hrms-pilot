@@ -1,10 +1,6 @@
-import {
-  createHash,
-  createHmac,
-  randomBytes,
-  timingSafeEqual,
-} from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import type { SessionRow, SessionStore } from './session.store.js';
 
 export const SESSION_COOKIE_NAME = 'hrms_session';
 export const OAUTH_STATE_COOKIE_NAME = 'hrms_oauth_state';
@@ -21,6 +17,7 @@ export interface SessionRecord {
 export interface PendingAuth {
   state: string;
   codeVerifier: string;
+  codeChallenge: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -29,63 +26,99 @@ function base64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function secret(): string {
-  return process.env.SESSION_SECRET ?? 'dev-only-session-secret-change-in-production';
-}
-
 export function isProductionEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.NODE_ENV === 'production' || env.DEPLOYMENT === 'production';
 }
 
+/**
+ * The key that signs the session cookie.
+ *
+ * There is NO default in production: a shared, published fallback secret
+ * would let anyone who has read this file forge a session cookie. In
+ * development the fallback keeps local work frictionless.
+ */
+export function sessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const value = env.SESSION_SECRET;
+  if (value && value.length > 0) return value;
+  if (isProductionEnv(env)) {
+    throw new Error('SESSION_SECRET is required in production');
+  }
+  return 'dev-only-session-secret-change-in-production';
+}
+
 export class SessionService {
-  private readonly sessions = new Map<string, SessionRecord>();
-  private readonly pending = new Map<string, PendingAuth>();
+  constructor(private readonly store: SessionStore) {}
 
-  createSession(ctx: TenantContext, ttlMs: number = SESSION_TTL_MS): SessionRecord {
-    const id = base64Url(randomBytes(32));
+  /** A new session id: 256 bits of randomness, base64url encoded. */
+  newSessionId(): string {
+    return base64Url(randomBytes(32));
+  }
+
+  async createSession(
+    ctx: TenantContext,
+    ttlMs: number = SESSION_TTL_MS,
+  ): Promise<SessionRecord> {
+    const id = this.newSessionId();
     const now = Date.now();
-    const rec: SessionRecord = { id, ctx, createdAt: now, expiresAt: now + ttlMs };
-    this.sessions.set(id, rec);
-    return rec;
+    const expiresAt = now + ttlMs;
+    await this.store.create(ctx, id, expiresAt);
+    return { id, ctx, createdAt: now, expiresAt };
   }
 
-  readSession(id: string): SessionRecord | null {
+  async readSession(id: string): Promise<SessionRow | null> {
     if (typeof id !== 'string' || id.length === 0) return null;
-    const rec = this.sessions.get(id);
-    if (!rec) return null;
-    if (rec.expiresAt <= Date.now()) {
-      this.sessions.delete(id);
-      return null;
-    }
-    return rec;
+    return this.store.read(id);
   }
 
-  destroySession(id: string): void {
-    if (typeof id === 'string' && id.length > 0) this.sessions.delete(id);
+  async destroySession(id: string): Promise<void> {
+    if (typeof id !== 'string' || id.length === 0) return;
+    await this.store.destroy(id);
   }
 
-  resolveFromCookie(cookieHeader: string | undefined): TenantContext | null {
+  /**
+   * The tenant context behind a session cookie, or null.
+   *
+   * The signature is checked BEFORE the database is touched, so an unsigned
+   * id never reaches the store; the row behind the id must also exist, must
+   * not be revoked and must not have expired.
+   */
+  async resolveFromCookie(cookieHeader: string | undefined): Promise<TenantContext | null> {
     const value = parseCookie(cookieHeader, SESSION_COOKIE_NAME);
     if (!value) return null;
-    const verified = verifySignedCookieStatic(value);
+    const verified = this.verifySignedCookie(value);
     if (!verified) return null;
-    const rec = this.readSession(verified.sessionId);
-    if (!rec) return null;
-    if (verified.expiresAt !== rec.expiresAt) return null;
-    return rec.ctx;
+    const row = await this.store.read(verified.sessionId);
+    if (!row) return null;
+    if (verified.expiresAt !== row.expiresAt) return null;
+    return { tenantId: row.tenantId, userId: row.userId, roles: row.roles };
   }
 
   signSessionCookie(sessionId: string, expiresAt: number): string {
     const payload = `${sessionId}.${expiresAt}`;
-    const sig = createHmac('sha256', secret()).update(payload).digest('hex');
+    const sig = createHmac('sha256', sessionSecret()).update(payload).digest('hex');
     return `${payload}.${sig}`;
   }
 
   verifySignedCookie(value: string): { sessionId: string; expiresAt: number } | null {
-    return verifySignedCookieStatic(value);
+    if (typeof value !== 'string' || value.length === 0) return null;
+    const parts = value.split('.');
+    if (parts.length !== 3) return null;
+    const [sessionId, expiresStr, sig] = parts as [string, string, string];
+    const expiresAt = Number(expiresStr);
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    const payload = `${sessionId}.${expiresAt}`;
+    const expected = createHmac('sha256', sessionSecret()).update(payload).digest('hex');
+    let ok = false;
+    try {
+      ok = timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));
+    } catch {
+      ok = false;
+    }
+    if (!ok) return null;
+    return { sessionId, expiresAt };
   }
 
-  cookieAttributes(secure: boolean): string {
+  cookieAttributes(secure: boolean, domain?: string | null): string {
     const parts = [
       `${SESSION_COOKIE_NAME}=`,
       'HttpOnly',
@@ -94,26 +127,25 @@ export class SessionService {
       `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
     ];
     if (secure) parts.push('Secure');
+    // A shared parent domain lets the web app and the API see the same
+    // cookie when they live on sibling hosts.
+    if (domain && domain.length > 0) parts.push(`Domain=${domain}`);
     return parts.join('; ');
   }
 
-  issueAuthRequest(): { state: string; codeVerifier: string; codeChallenge: string } {
+  async issueAuthRequest(): Promise<PendingAuth> {
     const state = base64Url(randomBytes(16));
     const codeVerifier = base64Url(randomBytes(32));
     const codeChallenge = base64Url(createHash('sha256').update(codeVerifier).digest());
     const now = Date.now();
-    this.pending.set(state, { state, codeVerifier, createdAt: now, expiresAt: now + PENDING_TTL_MS });
-    this.cleanupPending();
-    return { state, codeVerifier, codeChallenge };
+    const expiresAt = now + PENDING_TTL_MS;
+    await this.store.putAuthRequest(state, codeVerifier, expiresAt);
+    return { state, codeVerifier, codeChallenge, createdAt: now, expiresAt };
   }
 
-  consumeAuthRequest(state: string): string | null {
+  async consumeAuthRequest(state: string): Promise<string | null> {
     if (typeof state !== 'string' || state.length === 0) return null;
-    const rec = this.pending.get(state);
-    if (!rec) return null;
-    this.pending.delete(state);
-    if (rec.expiresAt <= Date.now()) return null;
-    return rec.codeVerifier;
+    return this.store.takeAuthRequest(state);
   }
 
   buildAuthorizationUrl(params: {
@@ -160,33 +192,6 @@ export class SessionService {
     const json = (await res.json()) as { id_token?: string; access_token?: string };
     return { idToken: json.id_token, accessToken: json.access_token };
   }
-
-  private cleanupPending(): void {
-    const now = Date.now();
-    for (const [k, v] of this.pending) {
-      if (v.expiresAt <= now) this.pending.delete(k);
-    }
-  }
-}
-
-// static helpers using module-level secret
-function verifySignedCookieStatic(value: string): { sessionId: string; expiresAt: number } | null {
-  if (typeof value !== 'string' || value.length === 0) return null;
-  const parts = value.split('.');
-  if (parts.length !== 3) return null;
-  const [sessionId, expiresStr, sig] = parts as [string, string, string];
-  const expiresAt = Number(expiresStr);
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
-  const payload = `${sessionId}.${expiresAt}`;
-  const expected = createHmac('sha256', secret()).update(payload).digest('hex');
-  let ok = false;
-  try {
-    ok = timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));
-  } catch {
-    ok = false;
-  }
-  if (!ok) return null;
-  return { sessionId, expiresAt };
 }
 
 export function parseCookie(header: string | undefined, name: string): string | null {
@@ -207,6 +212,7 @@ export function parseCookie(header: string | undefined, name: string): string | 
   return null;
 }
 
+/** A short, non-reversible fingerprint for logs. Never log the value itself. */
 export function fingerprint(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 8);
 }

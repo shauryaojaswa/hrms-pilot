@@ -11,7 +11,6 @@ export const API_BASE =
 export const AUTH_MODE =
   (process.env.NEXT_PUBLIC_AUTH_MODE ?? 'dev') === 'dev' ? 'dev' : 'jwt';
 
-const TOKEN_KEY = 'hrms.token';
 const DEV_TENANT_KEY = 'hrms.dev.tenantId';
 const DEV_USER_KEY = 'hrms.dev.userId';
 const DEV_ROLES_KEY = 'hrms.dev.roles';
@@ -20,19 +19,6 @@ export interface DevContext {
   tenantId: string;
   userId: string;
   roles: string[];
-}
-
-export function getToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string): void {
-  if (typeof window !== 'undefined') window.localStorage.setItem(TOKEN_KEY, token);
-}
-
-export function clearToken(): void {
-  if (typeof window !== 'undefined') window.localStorage.removeItem(TOKEN_KEY);
 }
 
 export function getDevContext(): DevContext | null {
@@ -59,14 +45,17 @@ export function clearDevContext(): void {
   window.localStorage.removeItem(DEV_ROLES_KEY);
 }
 
-export function clearAuth(): void {
-  clearToken();
-  clearDevContext();
-}
-
+/**
+ * Whether this browser may call the API.
+ *
+ * In dev mode that is the dev context in localStorage. In jwt mode the
+ * browser holds NO token at all: the session lives in an HttpOnly cookie
+ * that JavaScript cannot read, so the API is the only authority - a request
+ * without a valid cookie is simply refused with a 401.
+ */
 export function isAuthenticated(): boolean {
   if (AUTH_MODE === 'dev') return getDevContext() !== null;
-  return getToken() !== null;
+  return true;
 }
 
 export class ApiError extends Error {
@@ -80,17 +69,24 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Dev mode proves the caller with headers. Jwt mode proves nothing in the
+ * browser: the session cookie is HttpOnly and travels with the request on
+ * its own. There is no bearer token in localStorage - a token there is
+ * readable by any script on the page.
+ */
 function authHeaders(headers: Headers): void {
-  const token = getToken();
-  if (token) headers.set('authorization', `Bearer ${token}`);
-  if (AUTH_MODE === 'dev') {
-    const ctx = getDevContext();
-    if (ctx) {
-      headers.set('x-tenant-id', ctx.tenantId);
-      headers.set('x-user-id', ctx.userId);
-      headers.set('x-roles', ctx.roles.join(','));
-    }
-  }
+  if (AUTH_MODE !== 'dev') return;
+  const ctx = getDevContext();
+  if (!ctx) return;
+  headers.set('x-tenant-id', ctx.tenantId);
+  headers.set('x-user-id', ctx.userId);
+  headers.set('x-roles', ctx.roles.join(','));
+}
+
+/** The session cookie only travels when the request asks for credentials. */
+function credentials(): RequestCredentials {
+  return AUTH_MODE === 'dev' ? 'omit' : 'include';
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -98,10 +94,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   headers.set('content-type', 'application/json');
   authHeaders(headers);
 
-  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: credentials(),
+  });
   const text = await response.text();
   const body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
   if (!response.ok) {
+    // A refused session means the cookie is gone or expired: the only honest
+    // thing to do is to send the user back to the sign-in page.
+    if (response.status === 401 && AUTH_MODE === 'jwt' && typeof window !== 'undefined') {
+      window.location.href = '/login';
+    }
     const payload = body as { error?: string; message?: string; code?: string; statusCode?: number } | null;
     throw new ApiError(
       response.status,
@@ -122,7 +127,12 @@ export const api = {
   upload: async <T>(path: string, form: FormData): Promise<T> => {
     const headers = new Headers();
     authHeaders(headers);
-    const response = await fetch(`${API_BASE}${path}`, { method: 'POST', body: form, headers });
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      body: form,
+      headers,
+      credentials: credentials(),
+    });
     const text = await response.text();
     const body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
     if (!response.ok) {

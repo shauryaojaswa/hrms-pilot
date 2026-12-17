@@ -65,7 +65,10 @@ resource "aws_cognito_user_pool_client" "spa" {
   allowed_oauth_scopes                 = ["openid", "email", "profile"]
   supported_identity_providers         = ["COGNITO"]
 
-  callback_urls = ["${local.app_origin}/auth/callback"]
+  # The OAuth callback lands on the API, not on the web app: the API is the
+  # one that exchanges the code for tokens and creates the session, and it
+  # then sends the browser to the web app's landing page.
+  callback_urls = ["${local.api_public_base_url}/v1/auth/callback"]
   logout_urls   = ["${local.app_origin}/"]
 
   prevent_user_existence_errors = "ENABLED"

@@ -164,7 +164,18 @@ resource "aws_ecs_task_definition" "api" {
         { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
         { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },
         { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
-        { name = "CORS_ORIGINS", value = var.cors_origins },
+        # The hosted UI the browser is sent to, and where it comes back to.
+        { name = "COGNITO_DOMAIN", value = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.aws_region}.amazoncognito.com" },
+        { name = "COGNITO_REDIRECT_URI", value = "${local.api_public_base_url}/v1/auth/callback" },
+        { name = "API_PUBLIC_URL", value = local.api_public_base_url },
+        { name = "WEB_APP_URL", value = "${local.https_enabled ? "https" : "http"}://${var.domain_name}" },
+        # The web app and the API live on sibling hosts, so the session cookie
+        # is issued for their shared parent domain.
+        { name = "COOKIE_DOMAIN", value = ".${var.domain_name}" },
+        # The web app is the browser origin that calls this API. It defaults to
+        # the app's own origin, because an empty CORS list means the browser
+        # cannot call the API at all - and the API refuses to start without it.
+        { name = "CORS_ORIGINS", value = var.cors_origins != "" ? var.cors_origins : local.app_origin },
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
@@ -173,6 +184,7 @@ resource "aws_ecs_task_definition" "api" {
       secrets = [
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
         { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
+        { name = "SESSION_SECRET", valueFrom = "${aws_secretsmanager_secret.session.arn}:SESSION_SECRET::" },
       ]
 
       logConfiguration = {

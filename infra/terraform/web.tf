@@ -30,6 +30,9 @@ resource "aws_ecs_task_definition" "web" {
       environment = [
         { name = "NODE_ENV", value = "production" },
         { name = "PORT", value = tostring(var.web_container_port) },
+        # The browser signs in against the API's session, never with a token
+        # of its own: the web app must therefore be in jwt mode.
+        { name = "NEXT_PUBLIC_AUTH_MODE", value = "jwt" },
         { name = "NEXT_PUBLIC_API_BASE_URL", value = local.api_public_base_url },
         { name = "NEXT_PUBLIC_COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
         { name = "NEXT_PUBLIC_COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },

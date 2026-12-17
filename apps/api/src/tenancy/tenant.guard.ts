@@ -64,7 +64,7 @@ export class TenantGuard implements CanActivate {
       // bearer token for API clients that manage their own credentials.
       // Every rejection is an authentication failure (401), never a 500.
       try {
-        const fromSession = this.session.resolveFromCookie(request.header('cookie'));
+        const fromSession = await this.session.resolveFromCookie(request.header('cookie'));
         if (fromSession) {
           return fromSession;
         }

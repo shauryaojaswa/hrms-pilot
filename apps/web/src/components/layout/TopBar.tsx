@@ -2,7 +2,8 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { clearAuth, isAuthenticated } from '@/lib/api';
+import { clearDevContext, AUTH_MODE } from '@/lib/api';
+import { logout } from '@/lib/session.client';
 
 const nav = [
   { href: '/', label: 'Dashboard' },
@@ -24,8 +25,18 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
-  const signOut = () => {
-    clearAuth();
+  const signOut = async () => {
+    if (AUTH_MODE === 'jwt') {
+      // The session lives on the server: signing out revokes it there, and
+      // the API clears the cookie.
+      try {
+        await logout();
+      } catch {
+        /* the browser is leaving either way */
+      }
+    } else {
+      clearDevContext();
+    }
     router.push('/login');
   };
 

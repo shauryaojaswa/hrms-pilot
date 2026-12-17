@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { isAuthenticated, getDevContext, getToken } from '@/lib/api';
+import { isAuthenticated, getDevContext, AUTH_MODE } from '@/lib/api';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
@@ -32,7 +32,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const dev = getDevContext();
   const tenantName = dev ? dev.tenantId : 'Tenant';
-  const userName = dev ? dev.userId : (getToken() ? 'Signed in' : 'User');
+  const userName = dev ? dev.userId : AUTH_MODE === 'jwt' ? 'Signed in' : 'User';
 
   if (!ready && !PUBLIC.some((p) => pathname === p)) {
     return (

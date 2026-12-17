@@ -11,7 +11,12 @@ import {
 import type { Request, Response } from 'express';
 import { loadCognitoConfig, type CognitoConfig } from './cognito-verifier.js';
 import { AuthService } from './auth.service.js';
-import { SessionService, SESSION_COOKIE_NAME, OAUTH_STATE_COOKIE_NAME, parseCookie as parseCookieValueImported } from '../session/session.service.js';
+import {
+  SessionService,
+  SESSION_COOKIE_NAME,
+  OAUTH_STATE_COOKIE_NAME,
+  parseCookie,
+} from '../session/session.service.js';
 import { contextFromClaims } from './tenant-claims.js';
 import { loadConfig } from '../config.js';
 
@@ -26,17 +31,32 @@ export class AuthController {
     return loadCognitoConfig();
   }
 
+  /** The parent domain the session cookie is shared on, if any. */
+  private cookieDomain(): string | null {
+    const raw = process.env.COOKIE_DOMAIN;
+    return raw && raw.length > 0 ? raw : null;
+  }
+
+  private isSecure(): boolean {
+    return (
+      loadConfig().authMode === 'jwt' &&
+      (process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production')
+    );
+  }
+
   @Get('config')
-  config(@Res({ passthrough: true }) res: Response): {
+  async config(@Res({ passthrough: true }) res: Response): Promise<{
     domain: string;
     clientId: string;
     redirectUri: string;
     authorizationUrl: string;
-  } {
+  }> {
     const cfg = this.cognitoConfig();
     const domain = process.env.COGNITO_DOMAIN ?? '';
-    const redirectUri = process.env.COGNITO_REDIRECT_URI ?? `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;
-    const req = this.session.issueAuthRequest();
+    const redirectUri =
+      process.env.COGNITO_REDIRECT_URI ??
+      `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;
+    const req = await this.session.issueAuthRequest();
     const authorizationUrl = this.session.buildAuthorizationUrl({
       domain,
       clientId: cfg.clientId,
@@ -44,11 +64,12 @@ export class AuthController {
       state: req.state,
       codeChallenge: req.codeChallenge,
     });
-    // Store the PKCE verifier in a short-lived, HttpOnly cookie so the callback
-    // (possibly a different process instance) can recover it. We also keep an
-    // in-memory copy for the single-instance case.
-    const secure = loadConfig().authMode === 'jwt' && (process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production');
-    res.cookie(OAUTH_STATE_COOKIE_NAME, JSON.stringify({ state: req.state, verifier: req.codeVerifier }), {
+    // The state is bound to this browser by an HttpOnly cookie. The PKCE
+    // verifier itself stays server side: it is stored with the state and is
+    // consumed exactly once, so the flow cannot be replayed and does not
+    // depend on which API task handles the callback.
+    const secure = this.isSecure();
+    res.cookie(OAUTH_STATE_COOKIE_NAME, req.state, {
       httpOnly: true,
       secure,
       sameSite: 'lax',
@@ -65,37 +86,23 @@ export class AuthController {
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    // Recover PKCE verifier: prefer the cookie (cross-instance), fall back to
-    // the in-memory store.
-    let verifier: string | null = null;
-    const cookieRaw = parseCookieValue(req.header('cookie'), OAUTH_STATE_COOKIE_NAME);
-    if (cookieRaw) {
-      try {
-        const parsed = JSON.parse(cookieRaw) as { state?: string; verifier?: string };
-        if (parsed.state === state && typeof parsed.verifier === 'string') {
-          verifier = parsed.verifier;
-        }
-      } catch {
-        // ignore
-      }
-    }
-    if (!verifier) {
-      verifier = this.session.consumeAuthRequest(state);
-    } else {
-      // consume to prevent replay
-      this.session.consumeAuthRequest(state);
-    }
-
-    if (!verifier) {
-      // state mismatch / unknown / expired
+    // The state must match the cookie this browser was given AND must still
+    // be outstanding on the server: that is what makes the flow single use
+    // and stops a state that was never issued from being accepted.
+    const cookieState = parseCookie(req.header('cookie'), OAUTH_STATE_COOKIE_NAME);
+    if (!cookieState || cookieState !== state) {
       throw new UnauthorizedException('invalid_state');
     }
-    // Also enforce that the state was issued (in-memory) when present.
-    // If state not in in-memory store AND no cookie, already rejected above.
+    const verifier = await this.session.consumeAuthRequest(state);
+    if (!verifier) {
+      throw new UnauthorizedException('invalid_state');
+    }
 
     const cfg = this.cognitoConfig();
     const domain = process.env.COGNITO_DOMAIN ?? '';
-    const redirectUri = process.env.COGNITO_REDIRECT_URI ?? `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;
+    const redirectUri =
+      process.env.COGNITO_REDIRECT_URI ??
+      `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;
 
     let tokens: { idToken?: string; accessToken?: string };
     try {
@@ -127,17 +134,17 @@ export class AuthController {
     });
     if (!ctx) throw new UnauthorizedException('invalid_claims');
 
-    const rec = this.session.createSession(ctx);
+    const rec = await this.session.createSession(ctx);
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
-    const secure = process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production';
+    const secure = this.isSecure();
     res.cookie(SESSION_COOKIE_NAME, cookieValue, {
       httpOnly: true,
       secure,
       sameSite: 'lax',
       path: '/',
       maxAge: Math.floor((rec.expiresAt - Date.now()) / 1000),
+      ...(this.cookieDomain() ? { domain: this.cookieDomain()! } : {}),
     });
-    // clear oauth cookie
     res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/v1/auth' });
 
     const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
@@ -145,24 +152,21 @@ export class AuthController {
   }
 
   @Post('logout')
-  logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): { ok: boolean } {
-    const value = parseCookieValue(req.header('cookie'), SESSION_COOKIE_NAME);
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<{ ok: boolean }> {
+    const value = parseCookie(req.header('cookie'), SESSION_COOKIE_NAME);
     if (value) {
       const v = this.session.verifySignedCookie(value);
-      if (v) this.session.destroySession(v.sessionId);
+      // Deleting the row revokes the session everywhere, not just here.
+      if (v) await this.session.destroySession(v.sessionId);
     }
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     return { ok: true };
   }
 
   @Get('me')
-  me(@Req() req: Request): { tenantId: string; userId: string; roles: string[] } {
-    const ctx = this.session.resolveFromCookie(req.header('cookie'));
+  async me(@Req() req: Request): Promise<{ tenantId: string; userId: string; roles: string[] }> {
+    const ctx = await this.session.resolveFromCookie(req.header('cookie'));
     if (!ctx) throw new UnauthorizedException('no_session');
     return { tenantId: ctx.tenantId, userId: ctx.userId, roles: ctx.roles };
   }
-}
-
-function parseCookieValue(header: string | undefined, name: string): string | null {
-  return parseCookieValueImported(header, name);
 }

@@ -63,19 +63,19 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 
 | Capability | Status | Evidence / gap | Next action |
 |---|---|---|---|
-| Tenant isolation (RLS + FORCE + tenant FKs) | **DONE** | 85 checks, 0 failures, live Postgres | — |
+| Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 97 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
 | Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
-| Maker-checker (bank, payroll, rule-pack) | **PARTIAL** | rule-pack approver is caller-supplied | Stop-ship #6 |
-| Production login (Cognito OIDC + PKCE, HttpOnly session) | **MISSING** | pasted-JWT + localStorage dev flow only | Phase 1 (agent lane) |
+| Maker-checker (bank, payroll, rule-pack) | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Rule packs and payroll runs are two-actor; the bank disbursement maker-checker is still open |
+| Production login (Cognito OIDC + PKCE, HttpOnly session) | yes | n/a | yes | yes | - | yes | - | **DONE** | Hosted UI + PKCE S256, the browser holds no token, the session cookie is HttpOnly/Secure/SameSite=Lax; a production process refuses to start without SESSION_SECRET |
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
 | Server-side authorization on every route | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Role checks added to sensitive reads; scope-level (per-entity) authorisation still to come |
 | Sensitive-data masking / encryption | **PARTIAL** | bank numbers masked; no field encryption | Phase 1 |
 | DPDP workflows (notice/consent/retention/erasure) | **MISSING** | — | Phase 1 |
-| Idempotency keys on mutations | **PARTIAL** | notifications only | Stop-ship #3 |
+| Idempotency keys on mutations | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | Payroll runs are idempotent by request hash and payments by obligation ledger; other mutations still need keys |
 | Worker: leased, resumable jobs | **DONE** (logic) | end-to-end job test | Queue real runs (Phase 2) |
 | Deployment env contract (Terraform and code) | yes | n/a | yes | yes | - | yes | - | **DONE** | DATABASE_URL (owner) and APP_DATABASE_URL (app role via PgBouncer) now match on both sides; CI checks it |
-| Web hosting path in Terraform | **MISSING** | Terraform deploys API/worker only | Phase 1 |
+| Web hosting path in Terraform | yes | n/a | yes | yes | - | yes | - | **DONE** | The web app is containerised and deployed as an ECS service behind the ALB; CI builds and pushes all three images |
 | CI (tests, RLS, builds, Terraform) | yes | n/a | n/a | n/a | yes | yes | - | **DONE** | Typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + smoke test, Terraform fmt/init/validate |
 | Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
 | Observability (structured logs, alerts) | **PARTIAL** | error logging only | Phase 1 |

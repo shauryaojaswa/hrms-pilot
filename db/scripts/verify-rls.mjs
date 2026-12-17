@@ -73,6 +73,11 @@ try {
 
   // ── 1. STRUCTURE ───────────────────────────────────────────────
   console.log('\nSTRUCTURE');
+  // The identity tables are NOT tenant-scoped tables: their visibility rule
+  // is "the caller presents this row's id", not "the caller is this tenant's
+  // context". They are listed explicitly and checked separately, so the
+  // tripwire below still catches every ordinary tenant table.
+  const IDENTITY_TABLES = ['app_sessions', 'oauth_auth_requests'];
   const structure = await db.query(`
     SELECT c.relname AS table_name,
            c.relrowsecurity AS rls_enabled,
@@ -82,12 +87,13 @@ try {
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
       AND c.relkind = 'r'
+      AND NOT (c.relname = ANY($1::text[]))
       AND EXISTS (
         SELECT 1 FROM pg_attribute a
         WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
       )
     ORDER BY c.relname
-  `);
+  `, [IDENTITY_TABLES]);
   // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004) + 1 (0008: outbox_dead_letter)
   // + 1 (0009: tds_declarations) + 2 (0010: disbursement_batches, disbursement_lines)
   // + 1 (0010: notifications).
@@ -95,6 +101,24 @@ try {
   // below. Update this constant in the same PR as any new table.
   check(structure.rows.length === 40, `found ${structure.rows.length} tenant-scoped tables (expected 40)`);
   for (const row of structure.rows) {
+    const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
+    check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
+  }
+
+  // The identity tables carry the same guarantees, with a different rule:
+  // RLS enabled AND forced, and a policy per command.
+  const identityStructure = await db.query(`
+    SELECT c.relname AS table_name,
+           c.relrowsecurity AS rls_enabled,
+           c.relforcerowsecurity AS rls_forced,
+           (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname = ANY($1::text[])
+    ORDER BY c.relname
+  `, [IDENTITY_TABLES]);
+  check(identityStructure.rows.length === IDENTITY_TABLES.length, `found ${identityStructure.rows.length} identity tables (expected ${IDENTITY_TABLES.length})`);
+  for (const row of identityStructure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
   }
@@ -112,7 +136,10 @@ try {
   // `tenants` IS the tenant registry — its key column is `id`, not `tenant_id`,
   // and it is protected by the `tenant_self` policy (checked in the isolation
   // section below). `rule_packs` is global reference data plus tenant-private packs.
-  const allowedGlobal = new Set(['schema_migrations', 'rule_packs', 'tenants']);
+  // `oauth_auth_requests` holds a pending authorisation request: it belongs to
+  // no tenant yet (the tenant is only known once Cognito has answered) and
+  // it is protected by the state, which is the credential.
+  const allowedGlobal = new Set(['schema_migrations', 'rule_packs', 'tenants', 'oauth_auth_requests']);
   for (const row of globalTables.rows) {
     check(allowedGlobal.has(row.table_name), `non-tenant table ${row.table_name} is an expected global table`);
   }
@@ -301,6 +328,75 @@ try {
     const second = await db.query(`SELECT * FROM claim_next_job('verify.queue', 'worker-1', 300, 5)`);
     check(second.rows.length === 1, 'the remaining job can be claimed next');
     await db.query(`SELECT finish_job($1, 'worker-1', 'FAILED', 'verify')`, [second.rows[0].job_id]);
+  }
+
+  // 2i. Identity tables: the session id IS the credential, so the rule is
+  //     "the caller presents this row's id" - never "the caller is this
+  //     tenant's context". A tenant context alone must not expose a session.
+  {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    // Seed one session for tenant A (the INSERT needs the tenant in context).
+    await setTenant(tenantA);
+    await db.query(
+      `INSERT INTO app_sessions (session_id, tenant_id, user_id, roles, expires_at)
+       VALUES ('verify-session-a', $1, $2, '[]'::jsonb, now() + interval '1 hour')`,
+      [tenantA, userId],
+    );
+    // Seed one for tenant B.
+    await setTenant(tenantB);
+    await db.query(
+      `INSERT INTO app_sessions (session_id, tenant_id, user_id, roles, expires_at)
+       VALUES ('verify-session-b', $1, $2, '[]'::jsonb, now() + interval '1 hour')`,
+      [tenantB, userId],
+    );
+
+    // A tenant context on its own exposes nothing.
+    await setTenant(tenantA);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM app_sessions`);
+      check(rows[0].n === 0, 'tenant A context alone exposes no session');
+    }
+    // Presenting the id exposes exactly that row - and only that row.
+    await db.query(`SELECT set_config('app.session_id', $1, true)`, ['verify-session-a']);
+    {
+      const { rows } = await db.query(`SELECT session_id, tenant_id FROM app_sessions`);
+      check(rows.length === 1 && rows[0].session_id === 'verify-session-a', 'the presented session id exposes exactly one row');
+      check(rows[0].tenant_id === tenantA, 'the exposed row is the one that was presented');
+    }
+    // An id that was never issued exposes nothing.
+    await db.query(`SELECT set_config('app.session_id', $1, true)`, ['verify-session-never-issued']);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM app_sessions`);
+      check(rows[0].n === 0, 'an unknown session id exposes nothing');
+    }
+    // A tenant cannot stamp a session into another tenant.
+    await setTenant(tenantA);
+    await expectError(
+      () => db.query(
+        `INSERT INTO app_sessions (session_id, tenant_id, user_id, roles, expires_at)
+         VALUES ('verify-session-cross', $1, $2, '[]'::jsonb, now() + interval '1 hour')`,
+        [tenantB, userId],
+      ),
+      /row-level security/i,
+      'tenant A cannot INSERT a session stamped tenant B (with-check)',
+    );
+    // The pending authorisation request is bound to its state, not a tenant.
+    await db.query(`SELECT set_config('app.oauth_state', $1, true)`, ['verify-state']);
+    await db.query(
+      `INSERT INTO oauth_auth_requests (state, code_verifier, expires_at)
+       VALUES ('verify-state', 'verify-verifier', now() + interval '10 minutes')`,
+    );
+    {
+      const { rows } = await db.query(`SELECT code_verifier FROM oauth_auth_requests`);
+      check(rows.length === 1 && rows[0].code_verifier === 'verify-verifier', 'the presented state exposes its authorisation request');
+    }
+    await db.query(`SELECT set_config('app.oauth_state', $1, true)`, ['verify-state-unknown']);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM oauth_auth_requests`);
+      check(rows[0].n === 0, 'an unknown state exposes no authorisation request');
+    }
+    await db.query(`SELECT set_config('app.oauth_state', $1, true)`, ['']);
+    await db.query(`SELECT set_config('app.session_id', $1, true)`, ['']);
   }
 
   // 2h. Privilege boundaries.

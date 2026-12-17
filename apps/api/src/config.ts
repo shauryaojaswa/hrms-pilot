@@ -40,6 +40,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     if (authRaw !== undefined && authRaw !== '' && authRaw !== 'jwt') missing.push('AUTH_MODE (must be jwt)');
     if (!env.COGNITO_USER_POOL_ID) missing.push('COGNITO_USER_POOL_ID');
     if (!env.COGNITO_CLIENT_ID) missing.push('COGNITO_CLIENT_ID');
+    // The hosted UI needs its domain, the callback needs the API's public
+    // URL, the web app needs to know where to send the browser back to, and
+    // the session cookie needs a secret to sign with. None of them has a
+    // safe default in production.
+    if (!env.COGNITO_DOMAIN) missing.push('COGNITO_DOMAIN');
+    if (!env.API_PUBLIC_URL) missing.push('API_PUBLIC_URL');
+    if (!env.WEB_APP_URL) missing.push('WEB_APP_URL');
+    if (!env.SESSION_SECRET) missing.push('SESSION_SECRET');
+    if (!env.COOKIE_DOMAIN) missing.push('COOKIE_DOMAIN');
     if (!env.S3_BUCKET) missing.push('S3_BUCKET (or equivalent S3 bucket var)');
     if (!env.AWS_REGION) missing.push('AWS_REGION');
     if (!env.CORS_ORIGINS) missing.push('CORS_ORIGINS');

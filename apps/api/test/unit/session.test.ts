@@ -1,51 +1,115 @@
 import { describe, expect, it } from 'vitest';
-import { SessionService } from '../../src/session/session.service.js';
+import {
+  SessionService,
+  sessionSecret,
+  isProductionEnv,
+} from '../../src/session/session.service.js';
+import type { SessionRow, SessionStore } from '../../src/session/session.store.js';
 import { contextFromClaims } from '../../src/auth/tenant-claims.js';
 
 const TENANT = '550e8400-e29b-41d4-a716-446655440000';
 const USER = '123e4567-e89b-12d3-a456-426614174000';
 
+/**
+ * An in-memory store with the same semantics as the Postgres one: a session
+ * disappears when it is destroyed or when it expires, and an authorisation
+ * request can be taken exactly once.
+ */
+class FakeStore implements SessionStore {
+  readonly sessions = new Map<string, SessionRow>();
+  readonly requests = new Map<string, { verifier: string; expiresAt: number }>();
+
+  async create(ctx: { tenantId: string; userId: string; roles: string[] }, id: string, expiresAt: number) {
+    const row: SessionRow = {
+      id,
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      roles: ctx.roles,
+      createdAt: Date.now(),
+      expiresAt,
+    };
+    this.sessions.set(id, row);
+    return row;
+  }
+
+  async read(id: string): Promise<SessionRow | null> {
+    const row = this.sessions.get(id);
+    if (!row) return null;
+    if (row.expiresAt <= Date.now()) {
+      this.sessions.delete(id);
+      return null;
+    }
+    return row;
+  }
+
+  async destroy(id: string): Promise<void> {
+    this.sessions.delete(id);
+  }
+
+  async putAuthRequest(state: string, verifier: string, expiresAt: number): Promise<void> {
+    this.requests.set(state, { verifier, expiresAt });
+  }
+
+  async takeAuthRequest(state: string): Promise<string | null> {
+    const row = this.requests.get(state);
+    this.requests.delete(state);
+    if (!row) return null;
+    if (row.expiresAt <= Date.now()) return null;
+    return row.verifier;
+  }
+}
+
+const service = () => new SessionService(new FakeStore());
+
 describe('SessionService', () => {
-  it('creates and reads a session', () => {
-    const s = new SessionService();
-    const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: ['r'] });
+  it('creates and reads a session', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: ['r'] });
     expect(rec.id).toBeTruthy();
-    const read = s.readSession(rec.id);
-    expect(read?.ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['r'] });
+    const read = await s.readSession(rec.id);
+    expect(read?.tenantId).toBe(TENANT);
+    expect(read?.roles).toEqual(['r']);
   });
 
-  it('destroys a session', () => {
-    const s = new SessionService();
-    const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
-    s.destroySession(rec.id);
-    expect(s.readSession(rec.id)).toBeNull();
+  it('destroys a session', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
+    await s.destroySession(rec.id);
+    expect(await s.readSession(rec.id)).toBeNull();
   });
 
-  it('expires a session', () => {
-    const s = new SessionService();
-    const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: [] }, 0);
-    expect(s.readSession(rec.id)).toBeNull();
+  it('expires a session', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: [] }, 0);
+    expect(await s.readSession(rec.id)).toBeNull();
   });
 
-  it('resolves tenant context from signed cookie', () => {
-    const s = new SessionService();
-    const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: ['r'] });
+  it('resolves tenant context from signed cookie', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: ['r'] });
     const cookie = s.signSessionCookie(rec.id, rec.expiresAt);
-    const ctx = s.resolveFromCookie(`hrms_session=${cookie}`);
+    const ctx = await s.resolveFromCookie(`hrms_session=${cookie}`);
     expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['r'] });
   });
 
-  it('rejects tampered cookie', () => {
-    const s = new SessionService();
-    const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
+  it('rejects tampered cookie', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
     const parts = s.signSessionCookie(rec.id, rec.expiresAt).split('.');
     parts[2] = parts[2]!.slice(0, -1) + (parts[2]!.endsWith('a') ? 'b' : 'a');
-    const cookie = parts.join('.');
-    expect(s.resolveFromCookie(`hrms_session=${cookie}`)).toBeNull();
+    expect(await s.resolveFromCookie(`hrms_session=${parts.join('.')}`)).toBeNull();
+  });
+
+  it('rejects a cookie whose session was destroyed', async () => {
+    const s = service();
+    const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
+    const cookie = s.signSessionCookie(rec.id, rec.expiresAt);
+    await s.destroySession(rec.id);
+    expect(await s.resolveFromCookie(`hrms_session=${cookie}`)).toBeNull();
   });
 
   it('cookie flags include HttpOnly, SameSite=Lax, Secure in prod', () => {
-    const s = new SessionService();
+    const s = service();
     const attrs = s.cookieAttributes(true);
     expect(attrs).toContain('HttpOnly');
     expect(attrs).toContain('SameSite=Lax');
@@ -54,24 +118,43 @@ describe('SessionService', () => {
     expect(attrsNoSecure).not.toContain('Secure');
   });
 
-  it('PKCE: rejects unknown state', () => {
-    const s = new SessionService();
-    expect(s.consumeAuthRequest('nope')).toBeNull();
+  it('cookie carries the shared parent domain when given one', () => {
+    const attrs = service().cookieAttributes(true, '.example.com');
+    expect(attrs).toContain('Domain=.example.com');
   });
 
-  it('PKCE: single-use state', () => {
-    const s = new SessionService();
-    const { state } = s.issueAuthRequest();
-    const v = s.consumeAuthRequest(state);
+  it('PKCE: rejects unknown state', async () => {
+    expect(await service().consumeAuthRequest('nope')).toBeNull();
+  });
+
+  it('PKCE: single-use state', async () => {
+    const s = service();
+    const { state } = await s.issueAuthRequest();
+    const v = await s.consumeAuthRequest(state);
     expect(typeof v).toBe('string');
-    expect(s.consumeAuthRequest(state)).toBeNull();
+    expect(await s.consumeAuthRequest(state)).toBeNull();
   });
 
-  it('PKCE: state mismatch rejected', () => {
-    const s = new SessionService();
-    s.issueAuthRequest();
-    // a different state value is not stored
-    expect(s.consumeAuthRequest('different-state')).toBeNull();
+  it('PKCE: state mismatch rejected', async () => {
+    const s = service();
+    await s.issueAuthRequest();
+    expect(await s.consumeAuthRequest('different-state')).toBeNull();
+  });
+
+  it('PKCE: the challenge is the base64url SHA-256 of the verifier', async () => {
+    const s = service();
+    const { codeVerifier, codeChallenge } = await s.issueAuthRequest();
+    const expected = await import('node:crypto').then((crypto) =>
+      crypto.createHash('sha256').update(codeVerifier).digest('base64url'),
+    );
+    expect(codeChallenge).toBe(expected);
+  });
+
+  it('the signing secret has no default in production', () => {
+    expect(isProductionEnv({ NODE_ENV: 'production' })).toBe(true);
+    expect(() => sessionSecret({ NODE_ENV: 'production' })).toThrow(/SESSION_SECRET/);
+    expect(() => sessionSecret({ NODE_ENV: 'production', SESSION_SECRET: 'x' })).not.toThrow();
+    expect(sessionSecret({ NODE_ENV: 'development' })).toContain('dev-only');
   });
 
   it('contextFromClaims mapping', () => {

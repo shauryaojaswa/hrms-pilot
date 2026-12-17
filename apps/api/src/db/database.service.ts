@@ -110,6 +110,80 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   /**
+   * Run a unit of work as the app role with a tenant context AND an identity
+   * setting.
+   *
+   * Creating a session needs both: the INSERT policy wants the tenant in
+   * context, and the RETURNING clause re-checks the SELECT policy, which
+   * wants the session id in context. A row that the caller may not read
+   * cannot be returned, so the caller has to be the identity it just created.
+   */
+  async withTenantIdentity<T>(
+    tenantId: string,
+    settings: { sessionId?: string; oauthState?: string },
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+      throw new Error('withTenantIdentity: tenantId must be a uuid');
+    }
+    const client = await this.appPool.connect();
+    try {
+      await client.query(`BEGIN; SELECT set_config('app.tenant_id', '${tenantId}', true)`);
+      if (settings.sessionId !== undefined) {
+        await client.query(`SELECT set_config('app.session_id', $1, true)`, [settings.sessionId]);
+      }
+      if (settings.oauthState !== undefined) {
+        await client.query(`SELECT set_config('app.oauth_state', $1, true)`, [settings.oauthState]);
+      }
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Run a unit of work as the app role with an IDENTITY setting and no
+   * tenant context.
+   *
+   * The session store needs this: a session id IS the credential, so the row
+   * it names is the only row the app role may see. The setting is
+   * transaction-local, exactly like the tenant context, so a pooled
+   * connection can never carry an identity into the next request.
+   *
+   * `app.tenant_id` is deliberately NOT set: a tenant context is never enough
+   * to read a session, and setting it would let the session rows be reached
+   * through the ordinary tenant policy as well.
+   */
+  async withIdentity<T>(
+    settings: { sessionId?: string; oauthState?: string },
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const client = await this.appPool.connect();
+    try {
+      await client.query('BEGIN');
+      if (settings.sessionId !== undefined) {
+        await client.query(`SELECT set_config('app.session_id', $1, true)`, [settings.sessionId]);
+      }
+      if (settings.oauthState !== undefined) {
+        await client.query(`SELECT set_config('app.oauth_state', $1, true)`, [settings.oauthState]);
+      }
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * Readiness probe — the app role may connect, but sees nothing without a
    * tenant. `SELECT 1` touches no table, so no tenant context is needed.
    */
