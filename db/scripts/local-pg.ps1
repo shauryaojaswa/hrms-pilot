@@ -20,8 +20,11 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$PgHome = 'D:\code\cache\temp\opencode\pg17\pgsql',
-  [string]$DataDir = 'D:\code\cache\temp\opencode\pg17\data',
+  # NOTE: the data directory MUST live on NTFS. FAT32/exFAT cannot back a PostgreSQL data
+  # directory (and WSL cannot create a VHDX there either). D: on this machine is FAT32,
+  # so the default points at E:.
+  [string]$PgHome = 'E:\hrms\pg17\pgsql',
+  [string]$DataDir = 'E:\hrms\pg17\data',
   [int]$Port = 5432,
   [ValidateSet('start', 'stop', 'status')]
   [string]$Action = 'start'
@@ -57,6 +60,13 @@ switch ($Action) {
   'start' {
     if (-not (Test-Path $initdb)) {
       throw "PostgreSQL binaries not found at $PgHome. Download and extract the EnterpriseDB zip first."
+    }
+
+    $root = Split-Path $DataDir -Parent
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    $volume = (Get-Volume -DriveLetter ([System.IO.Path]::GetPathRoot($DataDir).Substring(0, 1))) 2>$null
+    if ($volume -and $volume.FileSystemType -ne 'NTFS') {
+      throw "Data directory $DataDir is on $($volume.FileSystemType). PostgreSQL requires NTFS."
     }
 
     if (-not (Test-Path (Join-Path $DataDir 'PG_VERSION'))) {
