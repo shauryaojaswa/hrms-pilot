@@ -27,35 +27,35 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Salary versions (ChangeSet, effective-dated) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** | Mid-period split (see §6) |
 | Payroll run: compute + persist + statements | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ incl. live HTTP flow | — | **DONE** | Worker-queued runs (Phase 2) |
 | Payroll preview | n/a | ✔ | ✔ | — | ✔ | ✔ | — | **DONE** (bounded ≤100) | — |
-| Maker-checker approval | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **PARTIAL** — blockers are not yet a gate | Stop-ship #2 (agent lane) |
+| Maker-checker approval | yes | n/a | yes | yes | - | yes | - | **DONE** | blockers, a negative net and an invalid state refuse the approval; the warnings must be acknowledged explicitly and the acknowledgement is audited | - |
 | Payroll lock | yes | n/a | yes | - | yes | yes | - | **DONE** | Lock re-checks blockers and net pay; only an APPROVED run locks |
 | Blockers as financial gates | - | yes | yes | yes | yes | yes | - | **DONE** | Approval and lock refuse blockers, negative net and invalid state; warnings need an audited acknowledgement |
 | Duplicate-obligation prevention / idempotency | yes | n/a | yes | yes | - | yes | - | **DONE** | Request-hash idempotency, one active run per tenant/period/entity, supersession status, per-employee payment-obligation ledger, serialised bank batches |
 | Complete snapshot (one-time, loans, TDS declarations) | yes | yes | yes | yes | - | yes | - | **DONE** | Saved TDS declarations and one-time entries enter the same computation path; missing salary or attendance is refused, never assumed |
 | Frozen run manifest (packs, policy, hashes) | yes | n/a | yes | yes | - | yes | - | **DONE** | Period, entity, policy, resolved pack versions, engine version and input/result hashes persisted on the run; retries verify the frozen hash |
-| Arrears / retro recomputation | — | ✔ (helper) | — | — | — | — | — | **MISSING** | Phase 2 |
+| Arrears / retro recomputation | yes | n/a | yes | yes | - | yes | - | **DONE** | a backdated revision produces traced ARREARS lines, paid exactly once (the key is the employee, the revision and the source period), and a locked run is never restated | - |
 | Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a loan has an exact EMI schedule and its instalment is deducted once, committed by the approval; a full-and-final settlement is a distinct run kind with terminal dues from the last drawn wages; an off-cycle run uses the law of ITS period; **FBP is a per-day allowance** paid for the days in service and reduced by a LOP day; a reimbursement is a one-time earning OUTSIDE the wages add-back and outside the TDS projection; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed | the leave balance and the notice period |
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
-| Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Payslip PDF / bulk release / S3 artifacts | yes | n/a | yes | yes | - | yes | - | **PARTIAL** | the payslip renders as HTML/text/JSON and a deterministic PDF is generated worker-side; the artifacts go to the S3 bucket; the release that publishes a run to the employees is being built | the release and the delivery status |
 | Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED, gated** | the layouts are coded but no bank has confirmed them: every export says so in its response, and sending a file is switched off for a tenant until the bank_payment feature is on | a bank template and a validation contact |
 | Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
 | Statutory exports (ECR/ESI/PT/LWF/24Q/register) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED** | ECR is in the published `#~#` layout; ESI must be an `.xls` with 6 columns and 24Q is fixed-width + FVU (Form 138) - every export response says its layout is unvalidated | portal logins and the exact templates |
 | Compliance calendar / challan status | yes | n/a | yes | yes | - | yes | - | **DONE** | what is due, when and whether it has been filed; the amount comes from the run, never recomputed; a filing keeps its reference and a correction keeps the earlier record; a filing with a different amount shows the difference in paise; the file formats stay marked unverified | - |
-| Parallel-run reconciliation workspace | — | — | — | — | — | — | — | **MISSING** | Phase 2 (the go-live gate) |
+| Parallel-run reconciliation workspace | yes | n/a | yes | yes | - | yes | - | **DONE** | the incumbent file is imported, compared per employee and component, classified DATA / RULE / BUG with a note, and the report is hashed; **rehearsed end to end** against a synthetic file | the client's own file |
 
 ## 2. Attendance and leave
 
 | Capability | DB | API | Web | Tests | External validation | Status | Next action |
 |---|---|---|---|---|---|---|---|
 | Attendance day rows + summary | ✔ | ✔ | ✔ | ✔ | — | **DONE** | — |
-| Manual day entry / day grid | ✔ | ✔ | ✔ | E2E failing | — | **PARTIAL** | Fix E2E journey |
+| Manual day entry / day grid | yes | n/a | yes | yes | - | yes | - | **DONE** | the day grid marks and saves days and the change survives a reload - the browser journey proves it | - |
 | CSV import (idempotent) | yes | n/a | yes | yes | - | yes | - | **DONE** | the API imports employees, salary versions, attendance, bank accounts (pending approval) and tax declarations from a CSV; the UI has an import page with the column reference and a template; a re-import is idempotent | - |
-| Period lock | ✔ | ✔ | ✔ | — | — | **PARTIAL** — mutation after lock not rejected in SQL | Stop-ship #7 |
-| Biometric device ingestion | yes | n/a | yes | yes | - | yes | - | **DONE** | devices are registered with a credential shown once and stored hashed; a batch is idempotent, a punch is deduped, a clock-skewed punch is refused with a reason, the device's local time is converted with its configured offset, and the raw payload is kept for 90 days; the device's CSV export goes through the same gateway | the device model itself is still unknown |
-| Shifts / rosters / holidays | tables | ✔ | ✔ | — | — | **PARTIAL** | Phase 3 |
+| Period lock | yes | n/a | yes | yes | - | yes | - | **DONE** | the lock is enforced in the database: a locked day may only be unlocked, never changed | - |
+| Biometric device ingestion | yes | n/a | yes | yes | - | yes | - | **DONE** | devices are registered with a credential shown once and stored hashed; a batch is idempotent, a punch is deduped, a clock-skewed punch is refused with a reason, the device's local time is converted with its configured offset, and the raw payload is kept for 90 days; the UI registers a device and imports the device's CSV through the same gateway | the device model itself is still unknown |
+| Shifts / rosters / holidays | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | the holiday calendar reaches the payroll: a public holiday the sheet does not carry is a HOLIDAY, not an absence, so the employee is paid for it | the shift roster and the weekly-off pattern are not applied to the sheet |
 | Leave types / ledger / accrual | yes | n/a | yes | yes | - | yes | - | **DONE** | leave types with accrual, eligibility, carry-forward and lapse; the ledger is append-only and the balance is the sum of it; an approved request makes the day PAID_LEAVE so the employee is paid for it; encashment is paid through the payroll and is NOT wages (it does not dilute the 50 % add-back) | - |
-| Leave request → approve → payroll | — | — | — | — | — | **MISSING** | Phase 3 |
+| Leave request -> approve -> payroll | yes | n/a | yes | yes | - | yes | - | **DONE** | the ledger is append-only, the balance is its sum, an approved request makes the day PAID_LEAVE so the employee is paid for it, and the carry-forward and lapse rules are enforced | - |
 | Regularization with maker-checker | — | — | — | — | — | **MISSING** | Phase 3 |
 | Cross-midnight / timezone day computation | ✔ (library) | — | — | ✔ | — | **PARTIAL** | Phase 3 |
 

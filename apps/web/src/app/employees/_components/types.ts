@@ -34,6 +34,8 @@ export interface Employee {
   id: string;
   employeeCode: string;
   fullName: string;
+  /** Where the payslip is sent. Personal data. */
+  email?: string;
   dateOfBirth: string;
   gender: Gender;
   dateOfJoining: string;
@@ -171,6 +173,8 @@ export interface TdsDeclaration {
 export interface EmployeeFormValues {
   employeeCode: string;
   fullName: string;
+  /** Where the payslip is sent. Personal data. */
+  email?: string;
   dateOfBirth: string;
   gender: Gender;
   dateOfJoining: string;

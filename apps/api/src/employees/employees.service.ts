@@ -95,6 +95,7 @@ export class EmployeesService {
       id: row.id,
       employeeCode: row.employee_code,
       fullName: row.full_name,
+      email: row.email ?? undefined,
       dateOfBirth: row.date_of_birth,
       gender: row.gender,
       dateOfJoining: row.date_of_joining,
@@ -177,6 +178,7 @@ export class EmployeesService {
       const set = (col: string, val: any) => { fields.push(`${col}=$${i++}`); vals.push(val); };
       if (body.employeeCode !== undefined) set('employee_code', body.employeeCode);
       if (body.fullName !== undefined) set('full_name', body.fullName);
+      if (body.email !== undefined) set('email', body.email);
       if (body.dateOfBirth !== undefined) set('date_of_birth', body.dateOfBirth);
       if (body.gender !== undefined) set('gender', body.gender);
       if (body.dateOfJoining !== undefined) set('date_of_joining', body.dateOfJoining);

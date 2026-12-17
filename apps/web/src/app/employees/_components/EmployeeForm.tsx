@@ -36,6 +36,7 @@ export interface EmployeeFormProps {
 function emptyValues(): EmployeeFormValues {
   return {
     employeeCode: '',
+    email: '',
     fullName: '',
     dateOfBirth: '',
     gender: 'MALE',
