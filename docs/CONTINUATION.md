@@ -127,7 +127,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 | Tenant isolation | **104 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
-| Browser journeys | **9 Playwright journeys green** against a production build — `cd apps/web && npx playwright test` |
+| Browser journeys | **10 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
 
 Last commit: `721ef21` (README + demo seed). Working tree has the performance fixes of §5
 uncommitted — commit them before anything else:
