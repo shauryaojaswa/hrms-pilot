@@ -126,8 +126,8 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
     await client.query(
       `INSERT INTO payroll_statements
          (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
-          employer_cost_paisa, output_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          employer_cost_paisa, output_hash, result)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
        ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
       [
         tenantId,
@@ -138,6 +138,10 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
         employeeResult.netPaise.toString(),
         employeeResult.employerContributionsPaise.toString(),
         employeeResult.outputHash,
+        // Bigints are serialized as strings — the engine's money never becomes a float.
+        JSON.stringify(employeeResult, (_, value) =>
+          typeof value === 'bigint' ? value.toString() : value,
+        ),
       ],
     );
   }

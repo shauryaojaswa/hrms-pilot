@@ -168,13 +168,23 @@ export class EmployeesService {
       // ensure employee exists
       const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
       if (emp.rows.length === 0) throw new NotFoundException('employee not found');
-      // structure: use provided or require existing? Need structure_id. If not provided, maybe find one. Contract structureId? (optional). DB requires structure_id. If missing, throw.
+      // structureId is OPTIONAL in the contract: the payroll manager adding an
+      // employee by hand should not have to create a salary structure first.
+      // Use the one they named, otherwise the tenant's first structure, and if
+      // the tenant has none yet, create a "Default" one so manual entry works
+      // from the very first employee.
       let structureId = validated.structureId;
       if (!structureId) {
-        // try default first structure
         const s = await c.query('SELECT id FROM salary_structures WHERE tenant_id=$1 ORDER BY created_at LIMIT 1', [tenantId]);
-        if (s.rows.length === 0) throw new BadRequestException('structureId is required');
-        structureId = s.rows[0].id;
+        if (s.rows.length > 0) {
+          structureId = s.rows[0].id;
+        } else {
+          const created = await c.query(
+            `INSERT INTO salary_structures (tenant_id, name, status) VALUES ($1, 'Default', 'PUBLISHED') RETURNING id`,
+            [tenantId],
+          );
+          structureId = created.rows[0].id;
+        }
       }
       // previous open version
       const prev = await c.query(

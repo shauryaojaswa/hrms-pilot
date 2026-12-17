@@ -1,0 +1,84 @@
+/**
+ * One place where an exception becomes an HTTP response.
+ *
+ * A payroll API must not answer a validation mistake with a 500: the caller
+ * cannot tell "you sent the wrong thing" from "the system is broken". This
+ * filter maps the error classes used across the API to honest status codes and
+ * never leaks internals.
+ */
+import { Catch, HttpException, HttpStatus } from '@nestjs/common';
+import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
+import type { Response } from 'express';
+
+interface ErrorLike {
+  name?: string;
+  message?: string;
+  code?: string;
+}
+
+@Catch()
+export class HttpExceptionFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const response = host.switchToHttp().getResponse<Response>();
+
+    if (exception instanceof HttpException) {
+      const status = exception.getStatus();
+      const body = exception.getResponse();
+      response
+        .status(status)
+        .json(
+          typeof body === 'string'
+            ? { statusCode: status, error: body }
+            : { statusCode: status, ...body },
+        );
+      return;
+    }
+
+    const error = (exception ?? {}) as ErrorLike & { code?: string };
+    const status = statusFor(error);
+    const body = {
+      statusCode: status,
+      error:
+        status === HttpStatus.INTERNAL_SERVER_ERROR
+          ? 'internal error' // never leak internals
+          : error.message ?? 'request could not be processed',
+      code: codeFor(error, status),
+    };
+    response.status(status).json(body);
+  }
+}
+
+function statusFor(error: ErrorLike & { code?: string }): number {
+  switch (error.name) {
+    case 'ValidationError':
+      return HttpStatus.BAD_REQUEST;
+    case 'UnauthorizedError':
+      return HttpStatus.UNAUTHORIZED;
+    case 'RulePackError':
+      // The law is not encoded for this case: a deliberate, loud refusal.
+      return HttpStatus.UNPROCESSABLE_ENTITY;
+    case 'PayrollError':
+      return HttpStatus.UNPROCESSABLE_ENTITY;
+    case 'NotFoundError':
+      return HttpStatus.NOT_FOUND;
+    default:
+      break;
+  }
+  // Postgres error codes, in the language of the database.
+  switch (error.code) {
+    case '23505': // unique_violation
+      return HttpStatus.CONFLICT;
+    case '23503': // foreign_key_violation
+    case '22P02': // invalid_text_representation (a malformed uuid or date)
+    case '23514': // check_violation
+      return HttpStatus.BAD_REQUEST;
+    default:
+      return HttpStatus.INTERNAL_SERVER_ERROR;
+  }
+}
+
+function codeFor(error: ErrorLike & { code?: string }, status: number): string {
+  if (error.code && /^[0-9A-Z]{5}$/.test(error.code)) return `DB_${error.code}`;
+  if (status === HttpStatus.INTERNAL_SERVER_ERROR) return 'INTERNAL';
+  return error.name ?? 'ERROR';
+}
