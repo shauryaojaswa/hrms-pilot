@@ -59,6 +59,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
 function statusFor(error: ErrorLike & { code?: string }): number {
   switch (error.name) {
     case 'ValidationError':
+    case 'PayrollInputError':
       return HttpStatus.BAD_REQUEST;
     case 'UnauthorizedError':
       return HttpStatus.UNAUTHORIZED;

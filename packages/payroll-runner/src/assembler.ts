@@ -17,6 +17,19 @@ import type {
   EmployeeSnapshot,
 } from '@hrms/payroll-engine';
 
+/**
+ * A payroll input is missing or unusable (no salary version, no dates).
+ * The API turns this into a 400 with the message — it is the user's problem to
+ * fix, not a server fault. Framework-neutral on purpose: this package must not
+ * depend on Nest.
+ */
+export class PayrollInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PayrollInputError';
+  }
+}
+
 export interface PeriodWindow {
   periodStart: string;
   periodEnd: string;
@@ -170,8 +183,11 @@ export async function assembleSnapshots(
   for (const employee of employees.rows) {
     const version = versionByEmployee.get(employee.id);
     if (!version) {
-      throw new Error(
-        `Employee ${employee.employee_code} has no salary version effective on ${period.periodEnd}.`,
+      // A missing salary version is the user's problem to fix, not a server
+      // fault: say which employee and which date, as a 400.
+      throw new PayrollInputError(
+        `Employee ${employee.employee_code} has no salary version effective on ${period.periodEnd}. ` +
+          'Add a salary version for the period before running payroll.',
       );
     }
     const flags = employee.statutory_flags ?? {};

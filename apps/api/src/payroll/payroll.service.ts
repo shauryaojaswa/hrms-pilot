@@ -21,7 +21,7 @@ import {
   type RunResult,
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
-import { createRunRow, persistRunOutput } from '@hrms/payroll-runner';
+import { assembleSnapshots, createRunRow, persistRunOutput } from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -33,7 +33,6 @@ import {
   requireObject,
   requireUuidArray,
 } from '../common/validation.js';
-import { SnapshotAssembler } from './snapshot-assembler.js';
 
 export interface PayrollRequest {
   period: { periodStart: string; periodEnd: string; financialYear?: string };
@@ -80,7 +79,6 @@ export class PayrollService {
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(RulePacksService) private readonly rulePacks: RulePacksService,
-    @Inject(SnapshotAssembler) private readonly assembler: SnapshotAssembler,
   ) {}
 
   /** Compute without writing anything. */
@@ -545,8 +543,11 @@ export class PayrollService {
           'no employees to pay — add employees for this tenant first',
         );
       }
-      const assembled = await this.assembler.assemble(context.tenantId, ids, request.period);
-      snapshots.push(...assembled.map((entry) => entry.snapshot));
+      snapshots.push(
+        ...(await this.db.withTenant(context.tenantId, (client) =>
+          assembleSnapshots(client, ids, request.period),
+        )),
+      );
     }
 
     return snapshots.map((snapshot) => ({

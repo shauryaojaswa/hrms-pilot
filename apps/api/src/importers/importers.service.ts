@@ -72,6 +72,19 @@ function structureFromCtc(ctcPaise: string): {
 
 @Injectable()
 export class ImportersService {
+  /** The tenant's default salary structure, created if it has none. */
+  private async defaultStructureId(client: pg.PoolClient, tenantId: string): Promise<string> {
+    const existing = await client.query<{ id: string }>(
+      `SELECT id FROM salary_structures WHERE tenant_id = $1 ORDER BY created_at LIMIT 1`,
+      [tenantId],
+    );
+    if (existing.rows[0]) return existing.rows[0].id;
+    const created = await client.query<{ id: string }>(
+      `INSERT INTO salary_structures (tenant_id, name, status) VALUES ($1, 'Default', 'PUBLISHED') RETURNING id`,
+      [tenantId],
+    );
+    return created.rows[0]!.id;
+  }
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
 
   async import(
@@ -91,6 +104,9 @@ export class ImportersService {
     const result: ImportResult = importer(csv);
 
     return this.db.withTenant(context.tenantId, async (client: pg.PoolClient) => {
+      // A salary version belongs to a salary structure. A brand-new tenant has
+      // none, so create a default one rather than silently inserting nothing.
+      const structureId = await this.defaultStructureId(client, context.tenantId);
       let employees = 0;
       let salaryVersions = 0;
       let attendanceDays = 0;
@@ -193,21 +209,18 @@ export class ImportersService {
         // The ChangeSet rule: close whatever was open before this version.
         await client.query(
           `UPDATE employee_salary_versions
-              SET valid_to = ($4::date - interval '1 day')::date, recorded_until = now()
-            WHERE tenant_id = $1 AND employee_id = $2 AND valid_to IS NULL AND valid_from < $4::date`,
-          [context.tenantId, employeeId, undefined, validFrom],
+              SET valid_to = ($3::date - interval '1 day')::date, recorded_until = now()
+            WHERE tenant_id = $1 AND employee_id = $2 AND valid_to IS NULL AND valid_from < $3::date`,
+          [context.tenantId, employeeId, validFrom],
         );
         await client.query(
           `INSERT INTO employee_salary_versions
              (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from, created_by)
-           SELECT $1, $2, s.id, $3, $4::jsonb, $5::date, $6
-             FROM salary_structures s
-            WHERE s.tenant_id = $1
-            ORDER BY s.created_at
-            LIMIT 1`,
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::jsonb, $6::date, $7::uuid)`,
           [
             context.tenantId,
             employeeId,
+            structureId,
             structure.ctcPaise,
             JSON.stringify(structure.components),
             validFrom,

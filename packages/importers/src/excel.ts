@@ -10,6 +10,10 @@
 //   ot_minutes      <- "OT Minutes" | "OTMinutes"
 //   first_in        <- "First In" | "FirstIn"
 //   last_out        <- "Last Out" | "LastOut"
+//   ctc_paise       <- "CTC" | "Annual CTC" | "ctc_paise" (RUPEES -> paise) [optional]
+//   date_of_birth   <- "DOB" | "Date of Birth" | "date_of_birth"
+//   gender          <- "Gender" | "gender"
+//   state_code      <- "State" | "State Code" | "state_code"
 import { parseCsv, toObjects, col } from './csv.js';
 import { mapStatus, minutesFromHours } from './status.js';
 import type { ImportResult } from './types.js';
@@ -29,10 +33,36 @@ export function importExcel(csv: string): ImportResult {
     if (!employeesMap.has(code)) {
       const name = col(rec, 'Employee Name', 'Name', 'employee_name');
       const doj = col(rec, 'DOJ', 'Date of Joining', 'date_of_joining');
+      const dob = col(rec, 'DOB', 'Date of Birth', 'date_of_birth');
+      const gender = col(rec, 'Gender', 'gender');
+      const state = col(rec, 'State', 'State Code', 'state_code');
       const emp: any = { employeeCode: code, employee_code: code };
       if (name) emp.name = name;
       if (doj) { emp.dateOfJoining = doj; emp.date_of_joining = doj; }
+      if (dob) { emp.dateOfBirth = dob; emp.date_of_birth = dob; }
+      if (gender) emp.gender = gender;
+      if (state) { emp.stateCode = state; emp.state_code = state; }
       employeesMap.set(code, emp);
+
+      // The annual CTC, in rupees, becomes a paise salary version. Without it
+      // the employee has no salary and cannot be paid.
+      const ctcRaw = col(rec, 'CTC', 'Annual CTC', 'ctc', 'ctc_paise');
+      if (ctcRaw) {
+        const rupees = Number(ctcRaw.replace(/[,\s]/g, ''));
+        if (Number.isFinite(rupees) && rupees > 0) {
+          const paise = Math.round(rupees * 100).toString();
+          salaryVersions.push({
+            employeeCode: code,
+            employee_code: code,
+            validFrom: doj || undefined,
+            valid_from: doj || undefined,
+            ctcPaise: paise,
+            ctc_paise: paise,
+          });
+        } else {
+          errors.push({ row: rowNo, message: `CTC "${ctcRaw}" is not a positive number` });
+        }
+      }
     }
     const date = col(rec, 'Date', 'date');
     const statusRaw = col(rec, 'Status', 'status');
