@@ -109,7 +109,7 @@ try {
   const imported = await timed('import (CSV through the API)', async () => {
     const res = await fetch(`${API}/v1/importers/excel`, {
       method: 'POST',
-      headers: headers(USER_1),
+      headers: { ...headers(USER_1), 'content-type': 'text/csv' },
       body: csv,
     });
     const text = await res.text();

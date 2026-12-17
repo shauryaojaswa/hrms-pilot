@@ -63,6 +63,10 @@ function statusFor(error: ErrorLike & { code?: string }): number {
       return HttpStatus.BAD_REQUEST;
     case 'UnauthorizedError':
       return HttpStatus.UNAUTHORIZED;
+    case 'PayloadTooLargeError':
+      // The file the caller sent is too big. That is the caller's problem to
+      // fix, not a broken server.
+      return HttpStatus.PAYLOAD_TOO_LARGE;
     case 'RulePackError':
       // The law is not encoded for this case: a deliberate, loud refusal.
       return HttpStatus.UNPROCESSABLE_ENTITY;

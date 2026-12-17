@@ -73,6 +73,43 @@ to 30 s client timeouts from ~150 s (`p95 33 s`, 494 failures). Failures were al
 `network:timeout` (client timeout at 30 s) across every DB-backed endpoint. At the end of the run the
 API process had exited again.
 
+## The pilot vertical slice, 200 employees
+
+**Date:** 2026-12-17 (the run that produced `tests/load/artifacts/pilot-run.json`)
+**Harness:** `node tests/load/pilot-run.mjs --employees 200` - one tenant, one API process,
+Postgres 17 in Docker (host port 55432), the same machine as the load tests above.
+
+This is the Phase 2 gate that can be measured without a human: **200 employees arrive through
+the API, the month is run, approved by a second person, locked and turned into a bank file -
+and every step is timed.**
+
+| Step | What happened | Time |
+|---|---|---|
+| Import | 200 employees, 200 salary versions and 6,000 attendance days from a 6,000-row CSV | 10292 ms |
+| Bank accounts | 200 accounts created and 200 approved (a second person each time) | 3151 ms |
+| **Payroll run** | **200 employees computed, frozen, persisted** | **5233 ms** |
+| Approval | a second user, after acknowledging the warnings (TDS_INPUT_MISSING, BONUS_DAYS_UNKNOWN) | 139 ms |
+| Lock | the run frozen | 55 ms |
+| Bank file | 200 payment lines, control total 468463267 paise | 489 ms |
+| **Total** | the whole cycle | **19360 ms** |
+
+The money has to add up, and it does:
+
+| Check | Result |
+|---|---|
+| One statement per employee | ok (200) |
+| The statements add up to the run | ok (gross 525833267, net 468463267 paise) |
+| The bank's control total is the net | ok |
+| Every statement has lines | ok (1851 lines) |
+| Every line has a trace | ok (1851 traced) |
+
+**What this does not prove.** The run is computed inside the request, not by the worker, so a
+200-employee month is one transaction on one API process: at 5.2 s it is inside any sensible
+target, but the worker path (resumable, chunked, per-tenant fair) is not what was measured.
+The CSV carried no TDS declarations, so every employee raised `TDS_INPUT_MISSING`, and no
+establishment type was given, so `BONUS_DAYS_UNKNOWN` was raised as well: both were
+acknowledged by the approver rather than assumed away. The bank file layout is our own CSV
+layout - no bank has confirmed it (see `docs/compliance/FILE-FORMAT-VALIDATION.md`).
 ## Bottlenecks (with evidence)
 
 ### 1. One pool connection is held for the whole request, and the pool is 10

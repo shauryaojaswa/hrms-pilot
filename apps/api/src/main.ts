@@ -7,9 +7,16 @@ import { log, requestLoggingMiddleware } from './common/logging.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
-  const app = await NestFactory.create(AppModule, { logger: ['error', 'warn', 'log'] });
+  // The body parsers are ours: Nest's default JSON limit is 100 kB, and a
+  // 200-employee import is ~600 kB. A file that is too big must be a 413,
+  // not a 500 that looks like a broken server.
+  const app = await NestFactory.create(AppModule, {
+    logger: ['error', 'warn', 'log'],
+    bodyParser: false,
+  });
   // Request logging: one JSON line per completed request, with request id echoed.
   app.use(requestLoggingMiddleware());
+  app.use(express.json({ limit: '2mb' }));
   // Bulk import accepts a raw CSV file as the body; everything else is JSON.
   app.use(express.text({ type: ['text/csv', 'text/plain'], limit: '20mb' }));
   // The web app runs on its own origin, so the browser needs CORS — with the

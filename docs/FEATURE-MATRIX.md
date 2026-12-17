@@ -82,6 +82,18 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Backup / PITR restore drill | **MISSING** | RDS configured, never drilled | Phase 5 |
 | Rate limits / quotas | **MISSING** | — | Phase 5 |
 
+## 3a. Pilot vertical slice (Phase 2)
+
+| Capability | Status | Evidence / gap | Next action |
+|---|---|---|---|
+| 200 employees through the whole cycle with no developer SQL | yes | n/a | 200 employees, 200 salary versions, 6,000 attendance days imported through the API; the month run, approved by a second person, locked and turned into a bank file; the run takes 5.2 s and the whole cycle 19.4 s | `tests/load/pilot-run.mjs` |
+| Every rupee traceable | yes | n/a | every statement has lines, every line has a trace, and the statement totals equal the run totals and the bank control total | the same run |
+| Parallel-run reconciliation (import the incumbent, compare, classify, sign) | yes | n/a | one comparison row per employee per component, classified DATA / RULE / BUG with a note; the report is hashed so a later reader can tell it was not edited | run it against the client's own file |
+| Mid-period salary revision, split and traced | yes | n/a | a revision inside the period is paid in slices, each prorated, and the line trace shows which slice produced which amount | - |
+| Arrears from a backdated revision, paid exactly once | yes | n/a | a backdated revision produces ARREARS lines with a trace to the version that caused them; the paid-once key makes a retry or a later period unable to pay them twice | - |
+| The heavy run on the worker (resumable, chunked, per-tenant fair) | **PARTIAL** | n/a | the job queue leases and resumes, but the 200-employee run is still computed inside the request | move the computation into the worker |
+| The import brings everything the pilot needs | **PARTIAL** | n/a | employees, salary versions and attendance arrive; **bank accounts and TDS declarations do not**, so every imported employee raised TDS_INPUT_MISSING until a person declared it | import bank accounts and TDS declarations |
+| Off-cycle runs, mid-month exit, full-and-final | **MISSING** | n/a | the engine covers none of them | Phase 2 |
 ## 4. Wider HRMS suite (deliberately not started)
 
 Onboarding workflows, confirmation/transfer/separation, document vault, letters, employee
