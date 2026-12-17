@@ -196,6 +196,22 @@ describe('statutory wages (Code on Wages s.2(y) / CoSS s.2(88))', () => {
     expect(result.statutoryWagesPaise).toBe(R('20000'));
   });
 
+  it('excludes leave encashment from wages (it is not wages under s.2(y))', () => {
+    // The Supreme Court held that encashment of leave is outside the Payment
+    // of Wages Act: it must not dilute the 50 % add-back and no provident fund
+    // is due on it.
+    const result = computeStatutoryWages(
+      [
+        { code: 'BASIC', character: 'BASIC', amountPaise: R('20000') },
+        { code: 'ENCASH', character: 'LEAVE_ENCASHMENT', amountPaise: R('12000') },
+      ],
+      pack,
+    );
+    expect(result.outsidePaise).toBe(R('12000'));
+    expect(result.statutoryWagesPaise).toBe(R('20000'));
+    expect(result.addBackPaise).toBe(R('0'));
+  });
+
   it('uses the legacy basic+DA base before the Code came into force', () => {
     const legacy = resolveRulePack<WagesPayload>(VERIFIED_RULE_PACKS, 'WAGES', '2025-10-31');
     const result = computeStatutoryWages(

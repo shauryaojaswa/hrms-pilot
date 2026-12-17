@@ -46,7 +46,10 @@ export type WageCharacter =
   // Not wages at all (MoLE FAQ: incentives, ESOP, variable pay, reimbursements)
   | 'VARIABLE_PAY'
   | 'ESOP'
-  | 'REIMBURSEMENT';
+  | 'REIMBURSEMENT'
+  // Encashment of leave is not "wages" (Payment of Wages Act, s.2(y)): it is
+  // outside the 50 % add-back and no provident fund is due on it.
+  | 'LEAVE_ENCASHMENT';
 
 /** Classification of a character under the WAGES rule-pack. */
 export type WageClass = 'CORE' | 'EXCLUDED' | 'DENOMINATOR_ONLY' | 'OUTSIDE';

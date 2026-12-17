@@ -16,6 +16,7 @@ import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
 import { ImportersModule } from './importers/importers.module.js';
+import { LeaveModule } from './leave/leave.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { PrivacyModule } from './privacy/privacy.module.js';
@@ -32,6 +33,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     DatabaseModule,
     HealthModule,
     ImportersModule,
+    LeaveModule,
     RulePacksModule,
     PayrollModule,
     PayslipsModule,

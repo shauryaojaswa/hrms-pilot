@@ -127,6 +127,9 @@ const LEGACY_CLASSES: Record<WageCharacter, WageClass> = {
   VARIABLE_PAY: 'OUTSIDE',
   ESOP: 'OUTSIDE',
   REIMBURSEMENT: 'OUTSIDE',
+  // Encashment of leave is not "wages" (Payment of Wages Act, s.2(y)): it is
+  // outside the 50 % add-back, and no provident fund is due on it.
+  LEAVE_ENCASHMENT: 'OUTSIDE',
 };
 
 const CODE_CLASSES: Record<WageCharacter, WageClass> = {
