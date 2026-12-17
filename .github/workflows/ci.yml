@@ -142,6 +142,57 @@ jobs:
             curl -fsS http://localhost:3001/login
           fi
 
+  e2e:
+    name: Browser journeys (Playwright)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hrms
+      APP_DATABASE_URL: postgresql://hrms_app:hrms_app_dev_password@localhost:5432/hrms
+      E2E_API_BASE: http://localhost:3000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create the runtime app role
+        run: npm run db:ensure-role
+
+      - name: Run migrations
+        run: npm run db:migrate
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+
+      # The journeys run against a PRODUCTION build of the web app: during
+      # development Next recompiles chunks in place, and a page that loads
+      # mid-recompile gets a stale chunk and never hydrates, which looks
+      # exactly like a product bug.
+      - name: Browser journeys
+        working-directory: apps/web
+        run: npx playwright test --reporter=line
+
   terraform:
     name: Terraform fmt + validate
     runs-on: ubuntu-latest

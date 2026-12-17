@@ -217,7 +217,14 @@ export default function RunDetailPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">
           <Card>
-            <table className="table">
+            {/*
+              The table scrolls inside its own column. Without that it spills
+              over the blockers/warnings panel on the right, and the last
+              column - the payslip button - ends up under the panel where it
+              cannot be clicked.
+            */}
+            <div className="overflow-x-auto">
+              <table className="table">
               <thead>
                 <tr>
                   <th className="cursor-pointer" onClick={() => toggleSort('code')}>Code</th>
@@ -262,6 +269,7 @@ export default function RunDetailPage() {
                 ))}
               </tbody>
             </table>
+            </div>
             {sorted.length === 0 && <EmptyState title="No employees in this run" />}
           </Card>
         </div>

@@ -19,8 +19,8 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Wage base (Code on Wages s.2(y) 50% rule) | n/a | ✔ | ✔ | ✔ | — | ✔ incl. MoLE illustration | SME sign-off pending | **DONE** (law unverified by SME) | SME review |
 | PF / EPS / EDLI / admin | n/a | ✔ | ✔ | ✔ | ✔ | ✔ incl. Sep-2026 split | EPFO portal not run | **UNVERIFIED** | Portal dry run |
 | ESI | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | portal reading differs (gross vs wages) | **UNVERIFIED** | SME decision |
-| Professional tax — 36 states/UTs | n/a | ✔ | ✔ | ✔ | ✔ | 27 state vectors | 7 states deliberately unencoded | **PARTIAL** | Encode states before selling there |
-| Labour welfare fund — 16 charging states | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | Kerala unencoded | **PARTIAL** | Same |
+| Professional tax - 36 states/UTs | n/a | ? | ? | ? | ? | 29 state vectors | 6 states deliberately unencoded | **PARTIAL** | Meghalaya, Sikkim, Manipur, Jharkhand, Puducherry and TN outside Greater Chennai have no verified rate set: each local body sets its own scale, so encoding one would be invention |
+| Labour welfare fund - 16 charging states | n/a | ? | ? | ? | ? | 17 packs | Kerala Shops & CE fund not modelled | **PARTIAL** | Kerala LWF (Act 1975 s.15(1), as amended 2021) encoded at 45 + 45 rupees per half-year; the separate Kerala S&E fund needs a second pack per state |
 | TDS (ITA 2025, both regimes, 87A relief) | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | RPU/FVU never run | **UNVERIFIED** | SME + Form 138 spec |
 | Gratuity / statutory bonus provisions | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | — | **DONE** (provision only) | — |
 | Rule-packs, effective-dated, tenant overrides | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ + cache-invalidation test | — | **DONE** | — |
@@ -38,7 +38,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
 | Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
-| Bank files (HDFC/SBI/ICICI/AXIS/CSV) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no bank template** | **UNVERIFIED** — must stay disabled for payment | Obtain templates |
+| Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | - | yes | yes | **no bank template** | **UNVERIFIED** - must stay disabled for payment | The layouts are coded but no bank has confirmed them: obtain a template and a validation contact |
 | Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
 | Statutory exports (ECR/ESI/PT/LWF/24Q/register) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no portal run** | **UNVERIFIED** — ECR layout corrected; ESI/24Q wrong format | Obtain templates |
 | Compliance calendar / challan status | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
@@ -66,7 +66,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 97 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
 | Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
-| Maker-checker (bank, payroll, rule-pack) | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Rule packs and payroll runs are two-actor; the bank disbursement maker-checker is still open |
+| Maker-checker (bank, payroll, rule-pack) | yes | n/a | yes | - | yes | yes | - | **DONE** | Rule packs, payroll runs, bank accounts and bank files are all two-actor: the approver and the sender must differ from the maker |
 | Production login (Cognito OIDC + PKCE, HttpOnly session) | yes | n/a | yes | yes | - | yes | - | **DONE** | Hosted UI + PKCE S256, the browser holds no token, the session cookie is HttpOnly/Secure/SameSite=Lax; a production process refuses to start without SESSION_SECRET |
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
 | Server-side authorization on every route | partial | n/a | yes | - | yes | yes | - | **PARTIAL** | Role checks added to sensitive reads; scope-level (per-entity) authorisation still to come |
@@ -78,7 +78,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Web hosting path in Terraform | yes | n/a | yes | yes | - | yes | - | **DONE** | The web app is containerised and deployed as an ECS service behind the ALB; CI builds and pushes all three images |
 | CI (tests, RLS, builds, Terraform) | yes | n/a | n/a | n/a | yes | yes | - | **DONE** | Typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + smoke test, Terraform fmt/init/validate |
 | Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
-| Observability (structured logs, alerts) | **PARTIAL** | error logging only | Phase 1 |
+| Observability (structured logs, alerts) | yes | n/a | yes | - | yes | yes | - | **PARTIAL** | One JSON object per line with a request id that is echoed and propagated to the worker; CloudWatch alarms exist, but no dashboard and no trace of a request across services yet |
 | Backup / PITR restore drill | **MISSING** | RDS configured, never drilled | Phase 5 |
 | Rate limits / quotas | **MISSING** | — | Phase 5 |
 
