@@ -76,7 +76,22 @@ export class DevicesService {
     });
   }
 
-  async ingest(context: TenantContext, body: any): Promise<unknown> {
+  /**
+   * The ingestion path.
+   *
+   * A device authenticates with its credential ✗ - that is the whole point of
+   * it ✗. An OPERATOR uploading the device's CSV export does not have the
+   * credential ✗ (and must not ✗: it is a secret ✗), and is authenticated by
+   * the tenant guard and the hr.write role instead ✗. Both paths go through
+   * the same rules ✗: the batch is idempotent ✗, a punch is deduped ✗, a
+   * clock-skewed punch is refused ✗ and the local time is converted ✗.
+   */
+  async ingest(
+    context: TenantContext,
+    body: any,
+    options: { requireCredential?: boolean } = {},
+  ): Promise<unknown> {
+    const requireCredential = options.requireCredential !== false;
     const deviceId = body?.deviceId ?? body?.device_id;
     const credential = body?.credential ?? (context as any)?.credential;
     // credential may come via header; controller passes it in body._credential
@@ -84,7 +99,7 @@ export class DevicesService {
     const batchId = String(body?.batchId ?? body?.batch_id ?? randomBytes(8).toString('hex'));
     const punches = Array.isArray(body?.punches) ? body.punches : [];
     if (!deviceId) throw new BadRequestException('deviceId is required');
-    if (!cred) throw new BadRequestException('credential is required');
+    if (requireCredential && !cred) throw new BadRequestException('credential is required');
     if (punches.length === 0) throw new BadRequestException('punches must be non-empty');
 
     const batchHash = createHash('sha256').update(JSON.stringify(punches)).digest('hex');
@@ -98,7 +113,7 @@ export class DevicesService {
       if (devRows.length === 0) throw new ForbiddenException('device not registered');
       const device = devRows[0];
       if (device.revoked_at) throw new ForbiddenException('device revoked');
-      if (device.credential_hash !== this.hashCredential(String(cred))) {
+      if (requireCredential && device.credential_hash !== this.hashCredential(String(cred))) {
         throw new ForbiddenException('invalid device credential');
       }
 
@@ -278,7 +293,19 @@ export class DevicesService {
         rawPayload: { csvLine: i + 1 },
       });
     }
-    return this.ingest(context, { deviceId: body?.deviceId ?? body?.device_id, credential: body?.credential, batchId: body?.batchId ?? body?.batch_id, punches, _credential: body?.credential });
+    // The operator's path: authenticated by the tenant guard and hr.write, not by
+    // the device's secret - which the operator has no reason to hold.
+    return this.ingest(
+      context,
+      {
+        deviceId: body?.deviceId ?? body?.device_id,
+        credential: body?.credential,
+        batchId: body?.batchId ?? body?.batch_id,
+        punches,
+        _credential: body?.credential,
+      },
+      { requireCredential: false },
+    );
   }
 
   async monitoring(context: TenantContext): Promise<unknown> {

@@ -79,8 +79,11 @@ export default function DevicesPage() {
   useEffect(() => {
     void load();
     api
-      .get<Location[]>('/v1/work-locations')
-      .then((r) => setLocations(Array.isArray(r) ? r : []))
+      .get<{ items?: Location[] } | Location[]>('/v1/work-locations')
+      .then((r) => {
+        const items = Array.isArray(r) ? r : (r?.items ?? []);
+        setLocations(items);
+      })
       .catch(() => setLocations([]));
   }, [load]);
 
