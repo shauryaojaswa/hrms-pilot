@@ -18,6 +18,7 @@ export class AttendanceController {
     @Query('periodStart') periodStart: string,
     @Query('periodEnd') periodEnd: string,
   ): Promise<unknown> {
+    requireRoles(context, 'hr.view');
     return toJsonSafe(await this.svc.getSheet(context, employeeId, periodStart, periodEnd));
   }
 
@@ -56,6 +57,7 @@ export class AttendanceController {
     @Query('from') from: string,
     @Query('to') to: string,
   ): Promise<unknown> {
+    requireRoles(context, 'hr.view');
     return toJsonSafe(await this.svc.getPunches(context, employeeId, from, to));
   }
 

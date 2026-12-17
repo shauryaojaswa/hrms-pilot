@@ -236,11 +236,12 @@ export class BankService {
       for (const line of lines) {
         await client.query(
           `INSERT INTO disbursement_lines
-             (tenant_id, batch_id, employee_id, account_number_masked, ifsc, amount_paisa, status)
-           VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')`,
+             (tenant_id, batch_id, run_id, employee_id, account_number_masked, ifsc, amount_paisa, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')`,
           [
             context.tenantId,
             batchId,
+            request.runId,
             line.lineId,
             maskAccountNumber(line.accountNumber),
             line.ifsc,

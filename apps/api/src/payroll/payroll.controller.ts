@@ -19,6 +19,7 @@ export class PayrollController {
     @Tenant() context: TenantContext,
     @Body() body: PayrollRequest,
   ): Promise<unknown> {
+    requireRoles(context, 'payroll.run');
     return toJsonSafe(await this.payroll.preview(context, body));
   }
 
@@ -37,9 +38,10 @@ export class PayrollController {
   async approve(
     @Tenant() context: TenantContext,
     @Param('id') runId: string,
+    @Body() body: { acknowledgedWarnings?: string[] } = {},
   ): Promise<unknown> {
     requireRoles(context, 'payroll.approve');
-    return toJsonSafe(await this.payroll.approve(context, runId));
+    return toJsonSafe(await this.payroll.approve(context, runId, body?.acknowledgedWarnings));
   }
 
   /** The tenant's runs, newest first ? the payroll history screen. */

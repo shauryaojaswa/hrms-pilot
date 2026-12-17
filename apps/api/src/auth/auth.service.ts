@@ -7,6 +7,7 @@ import {
   verifyCognitoToken,
 } from './cognito-verifier.js';
 import { contextFromClaims } from './tenant-claims.js';
+import { loadConfig } from '../config.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 export { UnauthorizedError };
@@ -19,8 +20,7 @@ export class AuthService {
     private readonly resolver?: JwksResolver | KeySet,
     authMode?: 'dev' | 'jwt',
   ) {
-    this.authMode =
-      authMode ?? (process.env.AUTH_MODE === 'dev' ? 'dev' : 'jwt');
+    this.authMode = authMode ?? loadConfig().authMode;
   }
 
   async verify(authorizationHeader: string | undefined): Promise<TenantContext | null> {

@@ -1,0 +1,9 @@
+# Optional remote state + locking (S3 + DynamoDB).
+# Usage:
+#   terraform init -backend-config=backend.hcl
+# Do NOT commit real backend.hcl (it contains bucket names).
+bucket         = "REPLACE_ME-tfstate"
+key            = "hrms/terraform.tfstate"
+region         = "ap-south-1"
+dynamodb_table = "REPLACE_ME-tfstate-locks"
+encrypt        = true

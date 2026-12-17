@@ -5,6 +5,29 @@ what is left before the pilot, and what is deliberately unfinished. Written 17 D
 
 ---
 
+## 0. How this programme is run
+
+The governing brief is `docs/MASTER-PILOT-TO-SCALE-PROMPT.md` (phases 0?6 with hard gates).
+Evidence lives in `docs/FEATURE-MATRIX.md` ? one row per capability with a real status
+(`DONE` / `PARTIAL` / `MISSING` / `BLOCKED_EXTERNAL` / `UNVERIFIED`) and the next action.
+Nothing is `DONE` on the strength of a schema, a stub, a page or a summary.
+
+**Phase 0 (in progress):** rebaseline, make the stop-ship items real, align contract and code.
+Stop-ship lanes and their owners:
+
+| Lane | Scope | Owner |
+|---|---|---|
+| Engine statutory correctness (TDS exemption sign, establishment minimums, deduction cap, ages, ESI) | `packages/payroll-engine/**` | agent |
+| Financial gates: blockers gate approval/lock, duplicate obligations, idempotency, snapshot completeness, frozen manifest | `apps/api/src/payroll/**`, `bank/**`, `packages/payroll-runner/**`, migrations 0014?0016 | agent |
+| Deployment fail-closed: env contract, dev auth impossible in production, image entrypoints, CI | `config.ts`, `auth/**`, `tenancy/**`, `worker/main.ts`, `Dockerfile`, `infra/**`, `.github/**` | agent |
+| Rule-pack maker-checker (two authenticated actors) + structural validation | `apps/api/src/rule-packs/**` | done this session |
+| Attendance lock enforced in SQL | migrations 0020?0021 | written; apply after the lanes land |
+
+**Do not apply migrations while an agent lane is mid-flight** ? a failed migration in one lane
+blocks every later one.
+
+---
+
 ## 1. Where things stand (verified, not claimed)
 
 | Check | Result |

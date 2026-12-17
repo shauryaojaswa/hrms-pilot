@@ -10,10 +10,10 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import {
   VERIFIED_RULE_PACKS,
+  validateRulePack,
   type RulePack,
   type RulePackCode,
 } from '@hrms/payroll-engine';
-import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 
 interface RulePackRow {
@@ -135,13 +135,15 @@ export class RulePacksService {
   }
 
   /**
-   * Publish a tenant rule-pack. Maker-checker: the approver must be a different
-   * user from the publisher, and only PUBLISHED packs are ever applied.
+   * Propose a tenant rule-pack (maker).
+   *
+   * The pack is written as DRAFT and a maker-checker request is opened. Nothing
+   * is applied until a DIFFERENT authenticated user approves it ? the approver
+   * is never a value the caller supplies in the body.
    */
-  async publish(
+  async propose(
     tenantId: string,
-    publishedBy: string,
-    approvedBy: string,
+    requestedBy: string,
     pack: {
       code: string;
       state?: string | null;
@@ -152,20 +154,31 @@ export class RulePacksService {
       payload: unknown;
       notes?: string[];
     },
-  ): Promise<void> {
-    if (publishedBy === approvedBy) {
-      throw new BadRequestException(
-        'Maker-checker: the approver must be a different user from the publisher.',
-      );
+  ): Promise<{ requestId: string; packId: string }> {
+    // Structural validation BEFORE anything is stored: a malformed pack must
+    // never reach the approver, let alone a payroll run.
+    const candidate = {
+      code: pack.code,
+      version: pack.version,
+      effectiveFrom: pack.effectiveFrom,
+      effectiveTo: pack.effectiveTo ?? null,
+      state: pack.state ?? null,
+      localBody: pack.localBody ?? null,
+      notes: pack.notes ?? [],
+      payload: pack.payload,
+    } as unknown as RulePack;
+    const problems = validateRulePack(candidate);
+    if (problems.length > 0) {
+      throw new BadRequestException(`rule-pack is not valid: ${problems.join('; ')}`);
     }
-    if (!isUuid(approvedBy)) {
-      throw new BadRequestException('approvedBy must be the approver\'s uuid.');
-    }
-    await this.db.withTenant(tenantId, async (client) => {
-      await client.query(
+
+    return this.db.withTenant(tenantId, async (client) => {
+      const inserted = await client.query<{ id: string }>(
         `INSERT INTO rule_packs
-           (tenant_id, code, state, local_body, version, effective_from, effective_to, payload, status, published_by, approved_by, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'PUBLISHED', $9, $10, $11)`,
+           (tenant_id, code, state, local_body, version, effective_from, effective_to,
+            payload, status, published_by, notes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 'DRAFT', $9, $10)
+         RETURNING id`,
         [
           tenantId,
           pack.code,
@@ -175,10 +188,57 @@ export class RulePacksService {
           pack.effectiveFrom,
           pack.effectiveTo ?? null,
           JSON.stringify(pack.payload ?? {}),
-          publishedBy,
-          approvedBy,
+          requestedBy,
           pack.notes ?? [],
         ],
+      );
+      const packId = inserted.rows[0]!.id;
+      const request = await client.query<{ id: string }>(
+        `INSERT INTO maker_checker_requests
+           (tenant_id, action, payload, requested_by, status)
+         VALUES ($1, 'rule_pack.publish', $2::jsonb, $3, 'PENDING')
+         RETURNING id`,
+        [tenantId, JSON.stringify({ packId, code: pack.code, version: pack.version }), requestedBy],
+      );
+      return { requestId: request.rows[0]!.id, packId };
+    });
+  }
+
+  /**
+   * Approve a proposed pack (checker). The approver comes from the verified
+   * session, never from the request body, and must differ from the maker.
+   */
+  async approve(tenantId: string, requestId: string, approverId: string): Promise<void> {
+    await this.db.withTenant(tenantId, async (client) => {
+      const request = await client.query<{ id: string; requested_by: string; status: string; payload: { packId?: string } }>(
+        `SELECT id, requested_by, status, payload
+           FROM maker_checker_requests
+          WHERE tenant_id = $1 AND id = $2 AND action = 'rule_pack.publish'`,
+        [tenantId, requestId],
+      );
+      const row = request.rows[0];
+      if (!row) throw new BadRequestException('approval request not found');
+      if (row.status !== 'PENDING') {
+        throw new BadRequestException(`request is already ${row.status}`);
+      }
+      if (row.requested_by === approverId) {
+        throw new BadRequestException(
+          'Maker-checker: the approver must be a different user from the proposer.',
+        );
+      }
+      const packId = row.payload?.packId;
+      if (!packId) throw new BadRequestException('request does not reference a rule-pack');
+
+      await client.query(
+        `UPDATE rule_packs SET status = 'PUBLISHED', approved_by = $3
+          WHERE tenant_id = $1 AND id = $2 AND status = 'DRAFT'`,
+        [tenantId, packId, approverId],
+      );
+      await client.query(
+        `UPDATE maker_checker_requests
+            SET status = 'APPROVED', approved_by = $3, decided_at = now()
+          WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, requestId, approverId],
       );
     });
     // A published pack takes effect immediately ? drop the cached copy.

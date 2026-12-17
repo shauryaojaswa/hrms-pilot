@@ -121,17 +121,19 @@ resource "aws_ecs_task_definition" "api" {
         { name = "PORT", value = tostring(var.api_container_port) },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
+        { name = "AUTH_MODE", value = "jwt" },
         { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
         { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },
         { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
+        { name = "CORS_ORIGINS", value = var.cors_origins },
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
       ]
 
       secrets = [
-        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
-        { name = "DIRECT_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
       ]
 
       logConfiguration = {
@@ -177,16 +179,14 @@ resource "aws_ecs_task_definition" "worker" {
         { name = "WORKER_MODE", value = "true" },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
-        { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
-        { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },
-        { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
+        { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
       ]
 
       secrets = [
-        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
-        { name = "DIRECT_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
       ]
 
       logConfiguration = {

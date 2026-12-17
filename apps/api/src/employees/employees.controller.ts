@@ -12,6 +12,7 @@ export class EmployeesController {
 
   @Get()
   async list(@Tenant() ctx: TenantContext, @Query() q: any) {
+    requireRoles(ctx, 'hr.view');
     return toJsonSafe(await this.svc.list(ctx.tenantId, q));
   }
 
@@ -23,6 +24,7 @@ export class EmployeesController {
 
   @Get(':id')
   async get(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    requireRoles(ctx, 'hr.view');
     return toJsonSafe(await this.svc.get(ctx.tenantId, id));
   }
 
@@ -34,6 +36,7 @@ export class EmployeesController {
 
   @Get(':id/salary-versions')
   async listSv(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    requireRoles(ctx, 'hr.view');
     const items = await this.svc.listSalaryVersions(ctx.tenantId, id);
     return toJsonSafe({ items });
   }

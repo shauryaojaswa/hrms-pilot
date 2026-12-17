@@ -323,7 +323,7 @@ describe('payroll API', () => {
     expect(ptBefore.amountPaise).toBe('20000');
 
     // Publish a tenant override: flat ₹300 for everyone in MH (maker = caller, checker = USER_2).
-    const published = await call('/v1/rule-packs', {
+    const proposed = await call('/v1/rule-packs', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -333,7 +333,6 @@ describe('payroll API', () => {
         state: 'MH',
         version: 'tenant-mh-flat-300',
         effectiveFrom: '2026-01-01',
-        approvedBy: USER_2,
         notes: ['Integration test override.'],
         payload: {
           variants: [
@@ -352,7 +351,18 @@ describe('payroll API', () => {
         },
       },
     });
+    expect(proposed.status).toBe(201);
+    expect(proposed.json.status).toBe('PENDING_APPROVAL');
+
+    // A pack is never applied until a DIFFERENT authenticated user approves it.
+    const published = await call(`/v1/rule-packs/requests/${proposed.json.requestId}/approve`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_2,
+      roles: ['payroll.rules.publish'],
+    });
     expect(published.status).toBe(201);
+    expect(published.json.status).toBe('PUBLISHED');
 
     // Only the tenant's pack is listed now — the platform one was replaced, not stacked.
     const listed = await call('/v1/rule-packs?code=PT&state=MH', {
@@ -377,8 +387,8 @@ describe('payroll API', () => {
     expect(ptAfter.amountPaise).toBe('30000');
   });
 
-  it('rejects a rule-pack without a different approver', async () => {
-    const response = await call('/v1/rule-packs', {
+  it('refuses self-approval of a proposed rule-pack', async () => {
+    const proposed = await call('/v1/rule-packs', {
       method: 'POST',
       tenantId: tenantA,
       userId: USER_1,
@@ -388,11 +398,18 @@ describe('payroll API', () => {
         state: 'MH',
         version: 'self-approved',
         effectiveFrom: '2026-01-01',
-        approvedBy: USER_1,
         payload: { variants: [] },
       },
     });
-    expect(response.status).toBe(400);
+    expect(proposed.status).toBe(201);
+
+    const selfApprove = await call(`/v1/rule-packs/requests/${proposed.json.requestId}/approve`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.rules.publish'],
+    });
+    expect(selfApprove.status).toBe(400);
   });
 
   it('reports health without a tenant context', async () => {

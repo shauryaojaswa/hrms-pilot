@@ -1,0 +1,127 @@
+# Feature matrix — evidence, not claims
+
+Baseline commit: **570d9e0** (main). Environment: Windows 11 Home, Docker Desktop WSL2, Postgres
+17.12 container, Node 26, 8 GB RAM. Every status below was checked against that commit by the
+commands in §Verification. A schema, a controller stub, a page or a summary is **not** `DONE`.
+
+Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
+`BLOCKED_EXTERNAL` (needs a human: credentials, portal, bank, device, SME), `UNVERIFIED`
+(implemented but never proven against the real thing).
+
+---
+
+## 1. The payroll wedge
+
+| Capability | DB | Engine | API | Worker | Web | Tests | External validation | Status | Next action |
+|---|---|---|---|---|---|---|---|---|---|
+| Money model (bigint paise, named rounding) | n/a | ✔ | ✔ | ✔ | ✔ | 8 + property suite | n/a | **DONE** | — |
+| Deterministic payroll engine + hashes | n/a | ✔ | ✔ | ✔ | ✔ | 3,000+ generated + golden | n/a | **DONE** | — |
+| Wage base (Code on Wages s.2(y) 50% rule) | n/a | ✔ | ✔ | ✔ | — | ✔ incl. MoLE illustration | SME sign-off pending | **DONE** (law unverified by SME) | SME review |
+| PF / EPS / EDLI / admin | n/a | ✔ | ✔ | ✔ | ✔ | ✔ incl. Sep-2026 split | EPFO portal not run | **UNVERIFIED** | Portal dry run |
+| ESI | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | portal reading differs (gross vs wages) | **UNVERIFIED** | SME decision |
+| Professional tax — 36 states/UTs | n/a | ✔ | ✔ | ✔ | ✔ | 27 state vectors | 7 states deliberately unencoded | **PARTIAL** | Encode states before selling there |
+| Labour welfare fund — 16 charging states | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | Kerala unencoded | **PARTIAL** | Same |
+| TDS (ITA 2025, both regimes, 87A relief) | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | RPU/FVU never run | **UNVERIFIED** | SME + Form 138 spec |
+| Gratuity / statutory bonus provisions | n/a | ✔ | ✔ | ✔ | ✔ | ✔ | — | **DONE** (provision only) | — |
+| Rule-packs, effective-dated, tenant overrides | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ + cache-invalidation test | — | **DONE** | — |
+| Salary versions (ChangeSet, effective-dated) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** | Mid-period split (see §6) |
+| Payroll run: compute + persist + statements | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ incl. live HTTP flow | — | **DONE** | Worker-queued runs (Phase 2) |
+| Payroll preview | n/a | ✔ | ✔ | — | ✔ | ✔ | — | **DONE** (bounded ≤100) | — |
+| Maker-checker approval | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **PARTIAL** — blockers are not yet a gate | Stop-ship #2 (agent lane) |
+| Payroll lock | ✔ | n/a | **MISSING endpoint** | — | UI calls it | — | — | **PARTIAL** | Add endpoint + contract (Phase 0) |
+| Blockers as financial gates | — | — | — | — | — | — | — | **MISSING** | Stop-ship #2 (agent lane) |
+| Duplicate-obligation prevention / idempotency | partial | n/a | — | — | — | — | — | **MISSING** | Stop-ship #3 (agent lane) |
+| Complete snapshot (one-time, loans, TDS declarations) | tables exist | ✔ | **hard-coded empty** | same | — | — | — | **PARTIAL** | Stop-ship #4 (agent lane) |
+| Frozen run manifest (packs, policy, hashes) | partial | n/a | partial | partial | — | — | — | **PARTIAL** | Stop-ship #11 (agent lane) |
+| Arrears / retro recomputation | — | ✔ (helper) | — | — | — | — | — | **MISSING** | Phase 2 |
+| Loans / advances / F&F / off-cycle runs | tables | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
+| Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
+| Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Bank files (HDFC/SBI/ICICI/AXIS/CSV) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no bank template** | **UNVERIFIED** — must stay disabled for payment | Obtain templates |
+| Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
+| Statutory exports (ECR/ESI/PT/LWF/24Q/register) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no portal run** | **UNVERIFIED** — ECR layout corrected; ESI/24Q wrong format | Obtain templates |
+| Compliance calendar / challan status | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Parallel-run reconciliation workspace | — | — | — | — | — | — | — | **MISSING** | Phase 2 (the go-live gate) |
+
+## 2. Attendance and leave
+
+| Capability | DB | API | Web | Tests | External validation | Status | Next action |
+|---|---|---|---|---|---|---|---|
+| Attendance day rows + summary | ✔ | ✔ | ✔ | ✔ | — | **DONE** | — |
+| Manual day entry / day grid | ✔ | ✔ | ✔ | E2E failing | — | **PARTIAL** | Fix E2E journey |
+| CSV import (idempotent) | ✔ | ✔ | ✔ | ✔ | — | **DONE** | — |
+| Period lock | ✔ | ✔ | ✔ | — | — | **PARTIAL** — mutation after lock not rejected in SQL | Stop-ship #7 |
+| Biometric device ingestion | tables only | — | — | — | **no device** | **MISSING** | Phase 3 (needs device model) |
+| Shifts / rosters / holidays | tables | ✔ | ✔ | — | — | **PARTIAL** | Phase 3 |
+| Leave types / ledger / accrual | tables | — | — | — | — | **MISSING** | Phase 3 |
+| Leave request → approve → payroll | — | — | — | — | — | **MISSING** | Phase 3 |
+| Regularization with maker-checker | — | — | — | — | — | **MISSING** | Phase 3 |
+| Cross-midnight / timezone day computation | ✔ (library) | — | — | ✔ | — | **PARTIAL** | Phase 3 |
+
+## 3. Platform, security and operations
+
+| Capability | Status | Evidence / gap | Next action |
+|---|---|---|---|
+| Tenant isolation (RLS + FORCE + tenant FKs) | **DONE** | 85 checks, 0 failures, live Postgres | — |
+| Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
+| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
+| Maker-checker (bank, payroll, rule-pack) | **PARTIAL** | rule-pack approver is caller-supplied | Stop-ship #6 |
+| Production login (Cognito OIDC + PKCE, HttpOnly session) | **MISSING** | pasted-JWT + localStorage dev flow only | Phase 1 (agent lane) |
+| Dev headers impossible in production | **MISSING** | `AUTH_MODE` defaults to `dev` | Stop-ship #1 (agent lane) |
+| Server-side authorization on every route | **PARTIAL** | several reads lack role requirements | Stop-ship #6 |
+| Sensitive-data masking / encryption | **PARTIAL** | bank numbers masked; no field encryption | Phase 1 |
+| DPDP workflows (notice/consent/retention/erasure) | **MISSING** | — | Phase 1 |
+| Idempotency keys on mutations | **PARTIAL** | notifications only | Stop-ship #3 |
+| Worker: leased, resumable jobs | **DONE** (logic) | end-to-end job test | Queue real runs (Phase 2) |
+| Deployment env contract (Terraform ↔ code) | **MISMATCHED** | secret names differ; image entrypoints unproven | Stop-ship #1 (agent lane) |
+| Web hosting path in Terraform | **MISSING** | Terraform deploys API/worker only | Phase 1 |
+| CI (tests, RLS, builds, Terraform) | **PARTIAL** | workflow exists; DB job unproven | Stop-ship #12 (agent lane) |
+| Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
+| Observability (structured logs, alerts) | **PARTIAL** | error logging only | Phase 1 |
+| Backup / PITR restore drill | **MISSING** | RDS configured, never drilled | Phase 5 |
+| Rate limits / quotas | **MISSING** | — | Phase 5 |
+
+## 4. Wider HRMS suite (deliberately not started)
+
+Onboarding workflows, confirmation/transfer/separation, document vault, letters, employee
+self-service, manager self-service, action inbox, tenant administration UI, standard reports,
+expenses, recruitment, performance, helpdesk, assets, engagement, accounting integrations,
+native mobile, SAML/SCIM, advanced analytics, AI assistance — all **MISSING** by design until
+the payroll/attendance gates are green (Phase 6).
+
+## 5. Verification (what was run at the baseline commit)
+
+| Check | Command | Result |
+|---|---|---|
+| Unit + integration | `npm test` | **3,105 passed**, 19 files |
+| Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
+| Type check (web) | `npm run typecheck:web` | clean |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **85 checks, 0 failures** |
+| Migrations | `node db/scripts/migrate.mjs --status` | 13 applied |
+| Web production build | `npm run build -w @hrms/web` | 19 routes |
+| Containers | `docker build --build-arg APP=api|worker .` | both built earlier this session |
+| Terraform | `terraform fmt -check` / `validate` | clean / valid |
+| Browser journeys | `npx playwright test` | **3 passed, 6 failed** — not evidence yet |
+| Load (300 VU read) | `tests/load/load.mjs` | 169 rps, p95 1.2 s (target 300 ms) — see report |
+
+## 6. Known defects carried into Phase 0
+
+1. Payroll **lock endpoint missing** while the UI and contract reference it.
+2. **Blockers do not gate approval** (agent lane).
+3. **Duplicate salary obligations** possible (agent lane).
+4. Snapshot hard-codes empty one-time/loans/TDS (agent lane).
+5. **TDS annual-exemption sign error** suspected in the engine (agent lane).
+6. Attendance **lock is not enforced in SQL** (Phase 0/3).
+7. **Mid-period salary revision** is not split across a period (Phase 2).
+8. Rule-pack approver is a caller-supplied UUID, not a second authenticated actor (Phase 0).
+9. Playwright journeys fail; some specs swallow assertion failures.
+10. Deployment env contract mismatch; dev auth reachable in production builds.
+
+## 7. External blockers (human input required)
+
+- **Pilot data**: employee master, structures, policies, opening YTD, 2–3 months of incumbent payroll.
+- **Payroll SME/counsel**: every open item in `docs/ALGORITHMS.md`; the states the client uses.
+- **Biometric device**: model, protocol, credentials, a test device.
+- **Bank templates** and a validation contact; **EPFO/ESIC/state/TDS** templates and portal access.
+- **AWS**: credentials or OIDC permission, domain/DNS/ACM, notification provider.

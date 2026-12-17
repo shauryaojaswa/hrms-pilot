@@ -31,6 +31,19 @@ import {
 // Calendar dates must stay 'YYYY-MM-DD' strings — see the module comment.
 configurePgDateParsers();
 
+const isProd = process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production';
+
+if (isProd) {
+  const missing: string[] = [];
+  if (!process.env.APP_DATABASE_URL) missing.push('APP_DATABASE_URL');
+  if (!process.env.DATABASE_URL) missing.push('DATABASE_URL');
+  if (!process.env.AWS_REGION) missing.push('AWS_REGION');
+  if (!process.env.S3_BUCKET && !process.env.S3_BUCKET_NAME) missing.push('S3_BUCKET');
+  if (missing.length > 0) {
+    throw new Error(`Missing required production configuration: ${missing.join(', ')}`);
+  }
+}
+
 const config = {
   appDatabaseUrl:
     process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms',
@@ -39,6 +52,7 @@ const config = {
   pollIntervalMs: Number(process.env.WORKER_POLL_MS ?? 2_000),
   leaseSeconds: Number(process.env.WORKER_LEASE_SECONDS ?? 300),
   maxAttempts: Number(process.env.WORKER_MAX_ATTEMPTS ?? 5),
+  poolMax: Number(process.env.PG_POOL_MAX ?? 4),
 };
 
 const DEFAULT_POLICY: PayrollPolicy = {
@@ -67,7 +81,7 @@ class WorkerDatabase {
   constructor(connectionString: string) {
     this.pool = new pg.Pool({
       connectionString,
-      max: 4,
+      max: config.poolMax,
       application_name: `hrms-${config.workerId}`,
     });
   }

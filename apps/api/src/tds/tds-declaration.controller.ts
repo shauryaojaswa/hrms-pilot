@@ -25,6 +25,7 @@ export class TdsDeclarationsController {
     @Param('id') employeeId: string,
     @Query('financialYear') financialYear?: string,
   ): Promise<unknown> {
+    requireRoles(context, 'hr.view');
     this.requireEmployeeId(employeeId);
     return toJsonSafe(await this.declarations.get(context, employeeId, financialYear));
   }

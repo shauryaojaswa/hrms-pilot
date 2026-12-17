@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { rupeesToPaise as R } from '@hrms/money';
+import { rupeesToPaise as R, paise } from '@hrms/money';
 import {
   VERIFIED_RULE_PACKS,
   computeAnnualTax,
   computeEmployeePayroll,
+  computeMonthlyTds,
   computePayrollRun,
   resolveRulePack,
   type ComponentDef,
@@ -332,5 +333,36 @@ describe('input hash pins the applied law', () => {
   it('is deterministic for identical inputs', () => {
     expect(compute().inputHash).toBe(compute().inputHash);
     expect(compute().outputHash).toBe(compute().outputHash);
+  });
+});
+
+describe('TDS annual-exemption cap never subtracts un-exempted money', () => {
+  const pack = () => resolveRulePack<TdsPayload>(VERIFIED_RULE_PACKS, 'TDS', '2026-11-30');
+
+  it('caps a monthly exemption whose annual projection exceeds the cap without reducing projected taxable salary', () => {
+    const result = computeMonthlyTds({
+      input: {
+        regime: 'NEW',
+        monthsElapsedBefore: 0,
+        ytdTaxablePaise: paise(0),
+        ytdTdsPaise: paise(0),
+        ytdPtPaise: paise(0),
+        previousEmployerIncomePaise: paise(0),
+        previousEmployerTdsPaise: paise(0),
+        deductions: {},
+        hra: null,
+        childrenCount: 0,
+        annualClaims: {},
+        annualEmployerNpsPaise: paise(0),
+      },
+      currentMonthTaxablePaise: R('100000'),
+      monthlyExemptions: { GIFT: R('2000') },
+      currentMonthPtPaise: paise(0),
+      projectedAnnualSalaryPaise: R('1200000'),
+      pack: pack(),
+    });
+    // Cap on GIFT is ₹15,000/yr; monthly ₹2,000 × 12 = ₹24,000 exceeds it.
+    // Projected taxable salary must subtract only the capped ₹15,000, not ₹33,000.
+    expect(result.projectedTaxableSalaryPaise).toBe(R('1185000'));
   });
 });

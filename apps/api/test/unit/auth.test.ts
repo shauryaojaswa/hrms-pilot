@@ -4,6 +4,7 @@ import type { KeyLike } from 'jose';
 import { AuthService, UnauthorizedError } from '../../src/auth/auth.service.js';
 import { contextFromClaims } from '../../src/auth/tenant-claims.js';
 import { loadCognitoConfig } from '../../src/auth/cognito-verifier.js';
+import { loadConfig } from '../../src/config.js';
 
 process.env.AUTH_MODE = 'jwt';
 process.env.COGNITO_USER_POOL_ID = 'ap-south-1_testpool';
@@ -111,5 +112,36 @@ describe('AuthService.verify', () => {
     });
     const ctx = await svc.verify(`Bearer ${token}`);
     expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['payroll.run', 'payroll.approve'] });
+  });
+});
+
+describe('production refuses dev auth', () => {
+  it('throws when AUTH_MODE=dev and NODE_ENV=production', () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        AUTH_MODE: 'dev',
+        DATABASE_URL: 'postgres://x',
+        APP_DATABASE_URL: 'postgres://y',
+        PORT: '3000',
+        PG_POOL_MAX: '10',
+        COGNITO_USER_POOL_ID: 'ap-south-1_pool',
+        COGNITO_CLIENT_ID: 'client',
+        S3_BUCKET: 'bucket',
+        AWS_REGION: 'ap-south-1',
+        CORS_ORIGINS: 'https://app.example.com',
+      } as any),
+    ).toThrow();
+  });
+
+  it('dev-header path is closed in jwt mode (missing header rejected)', async () => {
+    const svc = new (await import('../../src/auth/auth.service.js')).AuthService(
+      loadCognitoConfig(),
+      undefined,
+      'jwt',
+    );
+    await expect(svc.verify(undefined)).rejects.toBeInstanceOf(
+      (await import('../../src/auth/auth.service.js')).UnauthorizedError,
+    );
   });
 });

@@ -1,15 +1,6 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Get,
-  Inject,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { toJsonSafe } from '../common/serialize.js';
-import { isDateString, isUuid } from '../common/validation.js';
+import { isDateString } from '../common/validation.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -26,6 +17,7 @@ export class RulePacksController {
     @Query('state') state: string | undefined,
     @Tenant() context: TenantContext,
   ): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
     const packs = await this.rulePacks.effective(context.tenantId, { code, state });
     return toJsonSafe({
       count: packs.length,
@@ -43,12 +35,14 @@ export class RulePacksController {
   }
 
   /**
-   * Publish a tenant rule-pack. Maker-checker: the caller is the maker, and the
-   * body names a DIFFERENT user as the approver. A tenant pack replaces the
-   * platform pack with the same code + state + local body.
+   * Propose a tenant rule-pack (maker).
+   *
+   * The pack is validated structurally, stored as DRAFT and a maker-checker
+   * request is opened. Nothing is applied until a DIFFERENT authenticated user
+   * approves it — the approver is never a value the caller supplies.
    */
   @Post()
-  async publish(
+  async propose(
     @Tenant() context: TenantContext,
     @Body()
     body: {
@@ -60,13 +54,12 @@ export class RulePacksController {
       effectiveTo?: string | null;
       payload?: unknown;
       notes?: string[];
-      approvedBy?: string;
     },
   ): Promise<unknown> {
     requireRoles(context, 'payroll.rules.publish');
     const message = this.validatePack(body);
     if (message !== null) throw new BadRequestException(message);
-    await this.rulePacks.publish(context.tenantId, context.userId, body.approvedBy!, {
+    const proposed = await this.rulePacks.propose(context.tenantId, context.userId, {
       code: body.code!,
       state: body.state ?? null,
       localBody: body.localBody ?? null,
@@ -76,7 +69,15 @@ export class RulePacksController {
       payload: body.payload,
       notes: body.notes,
     });
-    return { status: 'PUBLISHED', code: body.code, version: body.version };
+    return { status: 'PENDING_APPROVAL', ...proposed };
+  }
+
+  /** Approve a proposed pack (checker) — a second, different user. */
+  @Post('requests/:id/approve')
+  async approve(@Tenant() context: TenantContext, @Param('id') requestId: string): Promise<unknown> {
+    requireRoles(context, 'payroll.rules.publish');
+    await this.rulePacks.approve(context.tenantId, requestId, context.userId);
+    return { status: 'PUBLISHED', requestId };
   }
 
   private validatePack(body: {
@@ -85,7 +86,6 @@ export class RulePacksController {
     effectiveFrom?: string;
     effectiveTo?: string | null;
     payload?: unknown;
-    approvedBy?: string;
   }): string | null {
     const codes = ['PF', 'ESI', 'PT', 'LWF', 'TDS', 'BONUS', 'GRATUITY', 'WAGES'];
     if (!body.code || !codes.includes(body.code)) return 'code must be a known rule-pack code';
@@ -97,7 +97,6 @@ export class RulePacksController {
       return 'effectiveTo must be a YYYY-MM-DD date';
     }
     if (body.payload === null || typeof body.payload !== 'object') return 'payload must be an object';
-    if (!body.approvedBy || !isUuid(body.approvedBy)) return 'approvedBy must be the approver\'s uuid';
     return null;
   }
 }

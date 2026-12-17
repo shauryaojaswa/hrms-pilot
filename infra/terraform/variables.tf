@@ -315,6 +315,12 @@ variable "waf_rate_limit" {
   }
 }
 
+variable "cors_origins" {
+  description = "Comma-separated list of allowed browser origins for the API (CORS_ORIGINS). Never a wildcard."
+  type        = string
+  default     = ""
+}
+
 variable "api_pool_max" {
   description = <<-EOT
     Application-side connection pool size. The API sits in front of PgBouncer in

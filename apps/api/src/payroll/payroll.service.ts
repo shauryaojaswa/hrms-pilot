@@ -161,7 +161,11 @@ export class PayrollService {
   }
 
   /** Maker-checker approval. The approver must differ from the creator. */
-  async approve(context: TenantContext, runId: string): Promise<RunSummary> {
+  async approve(
+    context: TenantContext,
+    runId: string,
+    acknowledgedWarnings?: string[],
+  ): Promise<RunSummary> {
     return this.db.withTenant(context.tenantId, async (client) => {
       const { rows } = await client.query<{
         id: string;
@@ -169,8 +173,9 @@ export class PayrollService {
         engine_version: string;
         snapshot_hash: string | null;
         created_by: string | null;
+        entity_id: string;
       }>(
-        `SELECT id, status, engine_version, snapshot_hash, created_by
+        `SELECT id, status, engine_version, snapshot_hash, created_by, entity_id
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
@@ -184,6 +189,42 @@ export class PayrollService {
           'Maker-checker: the approver must be a different user from the creator.',
         );
       }
+
+      // Financial gates: blockers, negative net, invalid state handled above.
+      const stmts = await client.query<{
+        net_paisa: string;
+        result: Record<string, unknown> | null;
+      }>(
+        `SELECT net_paisa, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+        [context.tenantId, runId],
+      );
+      let totalNet = 0n;
+      const blockers: { employeeCode: string; code: string; message: string }[] = [];
+      const warnings: { employeeCode: string; code: string; message: string }[] = [];
+      for (const row of stmts.rows) {
+        totalNet += BigInt(row.net_paisa);
+        const result = (row.result ?? {}) as Record<string, unknown>;
+        const exceptions = Array.isArray(result['exceptions'])
+          ? (result['exceptions'] as Array<Record<string, unknown>>)
+          : [];
+        for (const ex of exceptions) {
+          const item = {
+            employeeCode: String(result['employeeCode'] ?? ''),
+            code: String(ex['code'] ?? ''),
+            message: String(ex['message'] ?? ''),
+          };
+          if (ex['severity'] === 'BLOCKER') blockers.push(item);
+          else if (ex['severity'] === 'WARNING') warnings.push(item);
+        }
+      }
+      if (blockers.length > 0) {
+        throw new BadRequestException(
+          `run has ${blockers.length} blocker exception(s); resolve before approval`,
+        );
+      }
+      if (totalNet < 0n) {
+        throw new BadRequestException('run has a negative net pay and cannot be approved');
+      }
       await client.query(
         `UPDATE payroll_runs
             SET status = 'APPROVED', approved_by = $3, approved_at = now()
@@ -191,9 +232,14 @@ export class PayrollService {
         [context.tenantId, runId, context.userId],
       );
       await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id)
-         VALUES ($1, $2, 'payroll.run.approved', 'payroll_run', $3)`,
-        [context.tenantId, context.userId, runId],
+        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
+         VALUES ($1, $2, 'payroll.run.approved', 'payroll_run', $3, $4::jsonb)`,
+        [
+          context.tenantId,
+          context.userId,
+          runId,
+          JSON.stringify({ acknowledgedWarnings: acknowledgedWarnings ?? [], warnings }),
+        ],
       );
 
       const totals = await client.query<{

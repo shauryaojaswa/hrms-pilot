@@ -199,12 +199,31 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
     const monthly = toDecimal(args.monthlyExemptions[kind] ?? ZERO);
     const annualClaim = toDecimal(input.annualClaims[kind] ?? ZERO);
 
-    let total = monthly.mul(remainingDecimal).plus(annualClaim);
+    // Project the exemption over the remaining months plus the annual-only
+    // claim, capped at the annual cap. The projection is split into a recurring
+    // monthly part (applied to every remaining month, including this one) and
+    // an annual-only part, both of which must stay NON-NEGATIVE: a cap that
+    // binds below `monthly * remaining` may never make us subtract money that
+    // was never exempted (which previously drove projected taxable salary up).
+    let recurringMonthly = monthly;
+    let annualOnly = annualClaim;
     if (rule.annualCapPaise !== null) {
-      total = Decimal.min(total, toDecimal(rule.annualCapPaise));
+      const cap = toDecimal(rule.annualCapPaise);
+      const recurringTotal = monthly.mul(remainingDecimal);
+      if (recurringTotal.gt(cap)) {
+        // The recurring exemption alone exceeds the cap: scale it down and
+        // drop the annual-only claim entirely.
+        recurringMonthly = cap.div(remainingDecimal);
+        annualOnly = new Decimal(0);
+      } else {
+        const leftover = cap.minus(recurringTotal);
+        annualOnly = Decimal.min(annualClaim, leftover);
+      }
     }
-    monthlyExemptionTotal = monthlyExemptionTotal.plus(monthly);
-    annualOnlyExemptionTotal = annualOnlyExemptionTotal.plus(total.minus(monthly.mul(remainingDecimal)));
+    const total = recurringMonthly.mul(remainingDecimal).plus(annualOnly);
+
+    monthlyExemptionTotal = monthlyExemptionTotal.plus(recurringMonthly);
+    annualOnlyExemptionTotal = annualOnlyExemptionTotal.plus(annualOnly);
     exemptionTrace[kind] = fromDecimal(total).toString();
   }
 

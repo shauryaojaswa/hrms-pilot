@@ -63,6 +63,29 @@ interface AttendanceRow {
   ot_minutes: number;
 }
 
+interface TdsDeclarationRow {
+  employee_id: string;
+  regime: 'NEW' | 'OLD';
+  hra_monthly_rent_paisa: string | null;
+  hra_city: string | null;
+  children_count: number;
+  annual_claims: Record<string, string>;
+  deductions: Record<string, string>;
+  previous_employer_income_paisa: string;
+  previous_employer_tds_paisa: string;
+  annual_employer_nps_paisa: string;
+  financial_year: string;
+}
+
+interface OneTimeRow {
+  employee_id: string;
+  code: string;
+  label: string;
+  kind: 'EARNING' | 'DEDUCTION';
+  amount_paisa: string;
+  wage_character: string | null;
+}
+
 export function ageInYears(dateOfBirth: string, asOf: string): number {
   const birth = new Date(`${dateOfBirth}T00:00:00Z`);
   const end = new Date(`${asOf}T00:00:00Z`);
@@ -166,6 +189,27 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
+  const tdsDeclarations = await client.query<TdsDeclarationRow>(
+    `SELECT DISTINCT ON (employee_id) employee_id, regime, hra_monthly_rent_paisa, hra_city,
+            children_count, annual_claims, deductions, previous_employer_income_paisa,
+            previous_employer_tds_paisa, annual_employer_nps_paisa, financial_year
+       FROM tds_declarations
+      WHERE employee_id = ANY($1::uuid[])
+        AND recorded_until IS NULL
+        AND valid_from <= $3::date
+      ORDER BY employee_id, valid_from DESC`,
+    [ids, period.periodStart, period.periodEnd],
+  );
+
+  const oneTimeEntries = await client.query<OneTimeRow>(
+    `SELECT o.employee_id, o.code, o.label, o.kind, o.amount_paisa, o.wage_character
+       FROM one_time_entries o
+       JOIN payroll_periods p ON p.tenant_id = o.tenant_id AND p.id = o.period_id
+      WHERE o.employee_id = ANY($1::uuid[])
+        AND p.start_date = $2::date AND p.end_date = $3::date`,
+    [ids, period.periodStart, period.periodEnd],
+  );
+
   const versionByEmployee = new Map<string, SalaryVersionRow>();
   for (const row of salaryVersions.rows) {
     if (!versionByEmployee.has(row.employee_id)) {
@@ -177,6 +221,18 @@ export async function assembleSnapshots(
     const list = daysByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     daysByEmployee.set(row.employee_id, list);
+  }
+
+  const tdsByEmployee = new Map<string, TdsDeclarationRow>();
+  for (const row of tdsDeclarations.rows) {
+    if (!tdsByEmployee.has(row.employee_id)) tdsByEmployee.set(row.employee_id, row);
+  }
+
+  const oneTimeByEmployee = new Map<string, OneTimeRow[]>();
+  for (const row of oneTimeEntries.rows) {
+    const list = oneTimeByEmployee.get(row.employee_id) ?? [];
+    list.push(row);
+    oneTimeByEmployee.set(row.employee_id, list);
   }
 
   const assembled: EmployeeSnapshot[] = [];
@@ -192,6 +248,12 @@ export async function assembleSnapshots(
     }
     const flags = employee.statutory_flags ?? {};
     const days = daysByEmployee.get(employee.id) ?? [];
+    if (days.length === 0) {
+      throw new PayrollInputError(
+        `Employee ${employee.employee_code} has no attendance rows for ${period.periodStart}..${period.periodEnd}. ` +
+          'Record attendance for the period before running payroll.',
+      );
+    }
     const dayRows: AttendanceDay[] = days.map((row) => ({
       date: String(row.day_date),
       status: row.status,
@@ -229,7 +291,14 @@ export async function assembleSnapshots(
       monthly,
       attendance: summariseAttendance(days),
       days: dayRows.length > 0 ? dayRows : null,
-      oneTime: [],
+      oneTime: (oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({
+        code: row.code,
+        name: row.label,
+        kind: row.kind,
+        amountPaise: BigInt(row.amount_paisa) as Paise,
+        character: (row.wage_character as any) ?? 'SPECIAL_ALLOWANCE',
+        tdsWage: false,
+      })),
       loans: [],
       pf: {
         applicable: flags.pf !== false,
@@ -257,7 +326,49 @@ export async function assembleSnapshots(
         daysWorkedInYear:
           typeof flags.bonusDaysWorkedInYear === 'number' ? flags.bonusDaysWorkedInYear : null,
       },
-      tds: null,
+      tds: (() => {
+        const decl = tdsByEmployee.get(employee.id);
+        if (!decl) return null;
+        const month = Number(period.periodStart.slice(5, 7));
+        const monthsElapsedBefore = month >= 4 ? month - 4 : month + 8;
+        const annualClaims: Record<string, bigint> = {};
+        for (const [k, v] of Object.entries(decl.annual_claims ?? {})) annualClaims[k] = BigInt(String(v));
+        const deductions: Record<string, bigint> = {};
+        for (const [k, v] of Object.entries(decl.deductions ?? {})) {
+          deductions[k] = BigInt(String(v));
+        }
+        // Map declaration deduction keys (80C etc.) to TdsDeductions field names.
+        const mappedDeductions: any = {};
+        const keyMap: Record<string, string> = {
+          '80C': 'section80C',
+          '80D': 'section80D',
+          '80CCD1B': 'section80CCD1B',
+          '80G': 'section80G',
+          '80TTA': 'section80TTA',
+          '80E': 'section80E',
+          '80GG': 'section80GG',
+        };
+        for (const [k, v] of Object.entries(deductions)) {
+          mappedDeductions[keyMap[k] ?? k] = v;
+        }
+        return {
+          regime: decl.regime,
+          monthsElapsedBefore,
+          ytdTaxablePaise: 0n as Paise,
+          ytdTdsPaise: 0n as Paise,
+          ytdPtPaise: 0n as Paise,
+          previousEmployerIncomePaise: BigInt(decl.previous_employer_income_paisa) as Paise,
+          previousEmployerTdsPaise: BigInt(decl.previous_employer_tds_paisa) as Paise,
+          deductions: mappedDeductions,
+          hra:
+            decl.hra_monthly_rent_paisa === null
+              ? null
+              : { monthlyRentPaise: BigInt(decl.hra_monthly_rent_paisa) as Paise, city: decl.hra_city ?? '' },
+          childrenCount: decl.children_count,
+          annualClaims,
+          annualEmployerNpsPaise: BigInt(decl.annual_employer_nps_paisa) as Paise,
+        };
+      })(),
     });
   }
   return assembled;

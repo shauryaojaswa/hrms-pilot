@@ -27,14 +27,33 @@ jobs:
         run: npm run typecheck
 
       - name: Tests
-        run: npm test
+        run: npx vitest run apps/api/test/unit
+
+  web:
+    name: Web typecheck + build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Web typecheck
+        run: npm run typecheck:web
+
+      - name: Web build
+        run: npm --workspace @hrms/web run build
 
   db-verify:
     name: DB verify (Postgres 17 + migrations + RLS)
     runs-on: ubuntu-latest
-    # Note: RLS verifier requires BOTH DATABASE_URL (owner/superuser context used by migrate/verify scripts)
-    # and APP_DATABASE_URL (app role). The app role (hrms_app) must exist; db/migrations/0001_platform.sql
-    # creates it when absent, so run migrations first (this job does), then verify RLS.
     services:
       postgres:
         image: postgres:17-alpine
@@ -71,8 +90,11 @@ jobs:
       - name: Verify RLS
         run: npm run db:verify
 
-  build:
-    name: Build (${{ matrix.app }})
+      - name: API integration tests (app role login)
+        run: npx vitest run apps/api/test/api.integration.test.ts
+
+  containers:
+    name: Container build (${{ matrix.app }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -82,29 +104,46 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Esbuild bundle check (fast fail)
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ matrix.app }}" = "api" ]; then
-            npx esbuild apps/api/src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/${{ matrix.app }}.js --packages=external --log-level=warning
-          else
-            # worker may not exist yet in some branches; fail clearly if entrypoint missing
-            if [ ! -f "apps/worker/src/main.ts" ]; then
-              echo "apps/worker/src/main.ts not found (expected while worker app is being added). Failing fast."
-              exit 1
-            fi
-            npx esbuild apps/worker/src/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/${{ matrix.app }}.js --packages=external --log-level=warning
-          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Docker build (${{ matrix.app }})
-        run: docker build --build-arg APP=${{ matrix.app }} .
+        run: docker build --build-arg APP=${{ matrix.app }} -t hrms-${{ matrix.app }}:ci .
+
+      - name: Smoke test image
+        run: |
+          if [ "${{ matrix.app }}" = "api" ]; then
+            docker run -d --name smoke -p 3000:3000 \
+              -e NODE_ENV=development \
+              -e PORT=3000 \
+              -e AUTH_MODE=dev \
+              -e DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
+              -e APP_DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
+              hrms-api:ci
+            sleep 5
+            curl -fsS http://localhost:3000/health
+          fi
+
+  terraform:
+    name: Terraform fmt + validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.0
+
+      - name: Terraform fmt
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init
+        working-directory: infra/terraform
+        run: terraform init -backend=false
+
+      - name: Terraform validate
+        working-directory: infra/terraform
+        run: terraform validate
