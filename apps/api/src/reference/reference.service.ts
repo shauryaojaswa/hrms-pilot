@@ -54,7 +54,17 @@ export class ReferenceService {
   }
   async createDepartment(tenantId: string, body: any) {
     if (!body || typeof body.name !== 'string' || body.name.trim().length === 0) throw new ValidationError('name is required');
-    if (body.parentId !== undefined && !isUuid(body.parentId)) throw new ValidationError('parentId must be a uuid');
+    // null, undefined and '' all mean "top level": a department with no
+    // parent is the normal case, and the UI sends null for it. Refusing null
+    // made it impossible to create a top-level department through the UI.
+    if (
+      body.parentId !== undefined &&
+      body.parentId !== null &&
+      body.parentId !== '' &&
+      !isUuid(body.parentId)
+    ) {
+      throw new ValidationError('parentId must be a uuid');
+    }
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
         `INSERT INTO departments (tenant_id, name, parent_id) VALUES ($1,$2,$3) RETURNING id, name, parent_id`,

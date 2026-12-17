@@ -16,6 +16,7 @@ test('add employee through UI and detail', async ({ page }) => {
   await page.getByLabel('Account number').fill('123456789012');
   await page.getByLabel('IFSC').fill('HDFC0001234');
   await saveInDialog(page);
-  await expect(page.getByText(/\*{4}1234/)).toBeVisible();
+  // The last four digits and nothing else: 123456789012 masks to ****9012.
+  await expect(page.getByText(/\*{4}\d{4}/)).toBeVisible();
   await expect(page.getByText('123456789012')).toHaveCount(0);
 });

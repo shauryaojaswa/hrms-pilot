@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import React from 'react';
 import { rupees } from '@/lib/format';
 
 export function Button(props: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' }) {
@@ -35,11 +36,25 @@ export function ErrorBanner({ message }: { message: string }) {
   return <div className="badge badge-danger w-full block py-2 px-3 text-sm">{message}</div>;
 }
 
+/**
+ * A labelled field.
+ *
+ * The label POINTS at the control it names (`htmlFor` + a matching id). A
+ * label that only sits next to an input is not associated with it: a screen
+ * reader announces the field as unlabelled, and nobody - human or test - can
+ * find the control by its name.
+ */
 export function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  const id = useId();
+  const control = React.isValidElement(children)
+    ? React.cloneElement(children as React.ReactElement<{ id?: string }>, { id })
+    : children;
   return (
     <div>
-      <label className="label">{label}</label>
-      {children}
+      <label className="label" htmlFor={id}>
+        {label}
+      </label>
+      {control}
     </div>
   );
 }

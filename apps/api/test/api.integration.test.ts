@@ -504,6 +504,32 @@ describe('payroll API', () => {
     expect(selfApprove.status).toBe(400);
   });
 
+  it('creates a top-level department when the parent is null', async () => {
+    // The UI sends parentId: null for a department with no parent. Refusing
+    // null made it impossible to create a top-level department through the UI.
+    const name = `Top level ${Date.now()}`;
+    const created = await call('/v1/departments', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['hr.write'],
+      body: { name, parentId: null },
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    expect(created.json.name).toBe(name);
+    expect(created.json.parentId ?? null).toBeNull();
+
+    // A parent that is not a uuid is still refused.
+    const bad = await call('/v1/departments', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['hr.write'],
+      body: { name: `Bad parent ${Date.now()}`, parentId: 'not-a-uuid' },
+    });
+    expect(bad.status).toBe(400);
+  });
+
   it('reports health without a tenant context', async () => {
     const live = await call('/health');
     expect(live.status).toBe(200);

@@ -280,6 +280,14 @@ export class BankService {
     if (!isUuid(batchId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(context.tenantId, async (client) => {
       const row = await this.lockBatch(client, context.tenantId, batchId);
+      // Maker-checker: the person who hands the money over must not be the
+      // person who built the file. One actor who can both generate and send is
+      // one actor who can pay the payroll without a second pair of eyes.
+      if (row.created_by !== null && row.created_by === context.userId) {
+        throw new BadRequestException(
+          'Maker-checker: the bank file must be sent by a different user than the one who generated it.',
+        );
+      }
       this.transition(row.status, 'SENT');
       await client.query(
         `UPDATE disbursement_batches
@@ -419,9 +427,9 @@ export class BankService {
     client: pg.PoolClient,
     tenantId: string,
     batchId: string,
-  ): Promise<{ id: string; status: string }> {
-    const result = await client.query<{ id: string; status: string }>(
-      `SELECT id, status FROM disbursement_batches
+  ): Promise<{ id: string; status: string; created_by: string | null }> {
+    const result = await client.query<{ id: string; status: string; created_by: string | null }>(
+      `SELECT id, status, created_by FROM disbursement_batches
         WHERE tenant_id = $1 AND id = $2
         FOR UPDATE`,
       [tenantId, batchId],
