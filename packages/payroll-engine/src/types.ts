@@ -141,6 +141,15 @@ export interface OneTimeEntry {
   trace?: TraceNode;
 }
 
+export interface FbpEntry {
+  /** Daily FBP amount in paise. */
+  dailyPaise: Paise;
+  /** YYYY-MM-DD inclusive; defaults to period start. */
+  effectiveFrom?: string | null;
+  /** YYYY-MM-DD inclusive; null = open-ended. */
+  effectiveTo?: string | null;
+}
+
 export interface LoanEmi {
   code: string;
   name: string;
@@ -227,6 +236,8 @@ export interface EmployeeSnapshot {
    */
   days: AttendanceDay[] | null;
   oneTime: OneTimeEntry[];
+  /** Per-day FBP (food & beverage) allowances — paid per payable day, outside wages. */
+  fbp?: FbpEntry[];
   loans: LoanEmi[];
   pf: {
     /** Covered under EPF at all. */

@@ -65,8 +65,17 @@ interface JobPayload {
 
 class WorkerDatabase {
   readonly pool: pg.Pool;
+  /**
+   * The queue this worker takes jobs from.
+   *
+   * It is per instance on purpose: a test that shares the production queue
+   * competes with the jobs of every other test file, and the worker claims the
+   * oldest job - not the one the test just queued.
+   */
+  private readonly queue: string;
 
-  constructor(connectionString: string) {
+  constructor(connectionString: string, options: { queue?: string } = {}) {
+    this.queue = options.queue ?? config.queue;
     this.pool = new pg.Pool({
       connectionString,
       max: config.poolMax,
@@ -100,7 +109,7 @@ class WorkerDatabase {
         job_attempts: number;
       }>(
         `SELECT * FROM claim_next_job($1, $2, $3, $4)`,
-        [config.queue, config.workerId, config.leaseSeconds, config.maxAttempts],
+        [this.queue, config.workerId, config.leaseSeconds, config.maxAttempts],
       );
       const row = rows[0];
       if (!row) return null;

@@ -503,6 +503,95 @@ export class EmployeesService {
     });
   }
 
+  async listReimbursements(tenantId: string, employeeId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new (require('@nestjs/common').BadRequestException)('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      const r = await c.query(
+        'SELECT id, purpose, amount_paisa, incurred_on, proof_ref, status, created_at FROM employee_reimbursements WHERE tenant_id=$1 AND employee_id=$2 ORDER BY incurred_on DESC',
+        [tenantId, employeeId],
+      );
+      return r.rows.map((x: any) => ({
+        id: x.id,
+        purpose: x.purpose,
+        amountPaise: String(x.amount_paisa),
+        incurredOn: x.incurred_on,
+        proofRef: x.proof_ref ?? null,
+        status: x.status,
+        createdAt: x.created_at instanceof Date ? x.created_at.toISOString() : x.created_at,
+      }));
+    });
+  }
+
+  async createReimbursement(tenantId: string, employeeId: string, body: any, userId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new (require('@nestjs/common').BadRequestException)('id must be a uuid');
+    const purpose = String(body?.purpose ?? '').trim();
+    if (purpose.length === 0) throw new (require('@nestjs/common').BadRequestException)('purpose is required');
+    if (!/^-?\d+$/.test(String(body?.amountPaise ?? ''))) throw new (require('@nestjs/common').BadRequestException)('amountPaise must be integer paise string');
+    if (typeof body?.incurredOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.incurredOn)) throw new (require('@nestjs/common').BadRequestException)('incurredOn must be YYYY-MM-DD');
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      const r = await c.query(
+        `INSERT INTO employee_reimbursements (tenant_id, employee_id, purpose, amount_paisa, incurred_on, proof_ref, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, purpose, amount_paisa, incurred_on, proof_ref, status, created_at`,
+        [tenantId, employeeId, purpose, body.amountPaise, body.incurredOn, body.proofRef ?? null, userId],
+      );
+      const x = r.rows[0];
+      return {
+        id: x.id,
+        purpose: x.purpose,
+        amountPaise: String(x.amount_paisa),
+        incurredOn: x.incurred_on,
+        proofRef: x.proof_ref ?? null,
+        status: x.status,
+        createdAt: x.created_at instanceof Date ? x.created_at.toISOString() : x.created_at,
+      };
+    });
+  }
+
+  async listFbp(tenantId: string, employeeId: string) {
+    return this.db.withTenant(tenantId, async (c) => {
+      const r = await c.query(
+        'SELECT id, daily_paisa, effective_from, effective_to, created_at FROM employee_fbp WHERE tenant_id=$1 AND employee_id=$2 ORDER BY effective_from DESC',
+        [tenantId, employeeId],
+      );
+      return r.rows.map((x: any) => ({
+        id: x.id,
+        dailyPaise: String(x.daily_paisa),
+        effectiveFrom: x.effective_from,
+        effectiveTo: x.effective_to ?? null,
+        createdAt: x.created_at instanceof Date ? x.created_at.toISOString() : x.created_at,
+      }));
+    });
+  }
+
+  async createFbp(tenantId: string, employeeId: string, body: any, userId: string) {
+    if (!/^-?\d+$/.test(String(body?.dailyPaise ?? ''))) throw new (require('@nestjs/common').BadRequestException)('dailyPaise must be integer paise string');
+    if (typeof body?.effectiveFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)) throw new (require('@nestjs/common').BadRequestException)('effectiveFrom must be YYYY-MM-DD');
+    const effectiveTo = body?.effectiveTo == null ? null : String(body.effectiveTo);
+    if (effectiveTo !== null && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)) throw new (require('@nestjs/common').BadRequestException)('effectiveTo must be YYYY-MM-DD');
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      const r = await c.query(
+        `INSERT INTO employee_fbp (tenant_id, employee_id, daily_paisa, effective_from, effective_to, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, daily_paisa, effective_from, effective_to, created_at`,
+        [tenantId, employeeId, body.dailyPaise, body.effectiveFrom, effectiveTo, userId],
+      );
+      const x = r.rows[0];
+      return {
+        id: x.id,
+        dailyPaise: String(x.daily_paisa),
+        effectiveFrom: x.effective_from,
+        effectiveTo: x.effective_to ?? null,
+        createdAt: x.created_at instanceof Date ? x.created_at.toISOString() : x.created_at,
+      };
+    });
+  }
+
+
   async approveBankAccount(tenantId: string, employeeId: string, accountId: string, userId: string) {
     if (!isUuid(employeeId) || !isUuid(accountId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(tenantId, async (c) => {

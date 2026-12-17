@@ -28,7 +28,7 @@ import {
 import { orderComponents } from './dag.js';
 import { evaluateFormula } from './formula.js';
 import { hashObject } from './hash.js';
-import { computePeriodMath, computeSegmentPayableDays, daysBetween, monthOf } from './period.js';
+import { computePeriodMath, computeSegmentPayableDays, daysBetween, lopWeight, monthOf } from './period.js';
 import {
   resolveRulePack,
   resolveRulePackSegments,
@@ -559,6 +559,53 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
         rule: 'EARNING.oneTime',
         inputs: { amountPaise: entry.amountPaise.toString(), character: entry.character },
         notes: ['One-time entry — not prorated.'],
+      },
+    });
+  }
+
+
+  // ── 6b. FBP (food & beverage) per-day allowance ───────────────────────
+  // FBP is a PER-DAY allowance: daily amount times payable days (service
+  // days minus LOP), computed outside the salary structure so it does not
+  // dilute the 50% wages add-back. FBP is OUTSIDE wages (not part of CTC).
+  const fbpEntries = snapshot.fbp ?? [];
+  let fbpAmountTotal = ZERO;
+  let fbpPayableDaysTotal = new Decimal('0');
+  for (const entry of fbpEntries) {
+    const from = (entry.effectiveFrom && entry.effectiveFrom > period.periodStart) ? entry.effectiveFrom : period.periodStart;
+    const to = (entry.effectiveTo && entry.effectiveTo < period.periodEnd) ? entry.effectiveTo : period.periodEnd;
+    const serviceFrom = from > snapshot.joinDate ? from : snapshot.joinDate;
+    const serviceTo = (snapshot.exitDate && snapshot.exitDate < to) ? snapshot.exitDate : to;
+    if (serviceFrom > serviceTo) continue;
+    let payable = new Decimal('0');
+    if (snapshot.days) {
+      for (const day of snapshot.days) {
+        if (day.date < serviceFrom || day.date > serviceTo) continue;
+        if (day.date < snapshot.joinDate) continue;
+        if (snapshot.exitDate && day.date > snapshot.exitDate) continue;
+        payable = payable.plus(new Decimal(1).minus(lopWeight(day.status)));
+      }
+    } else {
+      const days = daysBetween(serviceFrom, serviceTo);
+      payable = new Decimal(days).mul(math.factor);
+    }
+    const amt = fromDecimal(toDecimal(entry.dailyPaise).mul(payable), RoundingMode.HALF_UP);
+    fbpAmountTotal = (fbpAmountTotal + amt) as Paise;
+    fbpPayableDaysTotal = fbpPayableDaysTotal.plus(payable);
+  }
+  if (fbpEntries.length > 0) {
+    lines.push({
+      code: 'FBP',
+      name: 'Food & Beverage Allowance (FBP)',
+      kind: 'EARNING',
+      amountPaise: fbpAmountTotal,
+      trace: {
+        rule: 'FBP.perDay',
+        inputs: {
+          entries: fbpEntries.length,
+          payableDays: fbpPayableDaysTotal.toString(),
+        },
+        notes: ['FBP is a per-day allowance, paid for payable days; outside wages (not part of CTC).'],
       },
     });
   }

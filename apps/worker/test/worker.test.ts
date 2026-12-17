@@ -13,12 +13,15 @@ const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
+const TEST_QUEUE = 'payroll.run.worker-test';
 const db = new WorkerDatabase(
   process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms',
+  { queue: TEST_QUEUE },
 );
 
 let tenantId: string;
 let employeeId: string;
+let entityId: string;
 
 const COMPONENTS = {
   components: [
@@ -58,6 +61,7 @@ beforeAll(async () => {
       [tenantId],
     )
   ).rows[0].id;
+  entityId = entity;
   const location = (
     await owner.query(
       `INSERT INTO work_locations (tenant_id, entity_id, name, state_code)
@@ -107,12 +111,29 @@ afterAll(async () => {
 
 describe('worker: job lifecycle', () => {
   it('computes a queued run and finishes the job exactly once', async () => {
+    // The API creates the run and queues the job; the worker only computes it.
+    const period = (
+      await owner.query(
+        `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
+         VALUES ($1, 2026, 11, '2026-11-01', '2026-11-30') RETURNING id`,
+        [tenantId],
+      )
+    ).rows[0].id;
+    const runId = (
+      await owner.query(
+        `INSERT INTO payroll_runs
+           (tenant_id, period_id, entity_id, status, engine_version, total_employee_count, chunk_size)
+         VALUES ($1, $2, $3, 'COMPUTING', '0.2.0', 1, 25) RETURNING id`,
+        [tenantId, period, entityId],
+      )
+    ).rows[0].id;
+
     await owner.query(
       `INSERT INTO jobs (tenant_id, queue, payload)
-       VALUES ($1, 'payroll.run', $2::jsonb)`,
-      [
-        tenantId,
+       VALUES ($1, $2, $3::jsonb)`,
+      [tenantId, TEST_QUEUE,
         JSON.stringify({
+          runId,
           period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
           employeeIds: [employeeId],
         }),
@@ -169,9 +190,8 @@ describe('worker: job lifecycle', () => {
       [tenantId],
     );
     await owner.query(
-      `INSERT INTO jobs (tenant_id, queue, payload) VALUES ($1, 'payroll.run', $2::jsonb)`,
-      [
-        tenantId,
+      `INSERT INTO jobs (tenant_id, queue, payload) VALUES ($1, $2, $3::jsonb)`,
+      [tenantId, TEST_QUEUE,
         JSON.stringify({
           runId: (
             await owner.query(`SELECT id FROM payroll_runs WHERE tenant_id = $1`, [tenantId])

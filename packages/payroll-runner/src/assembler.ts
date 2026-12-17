@@ -95,6 +95,21 @@ interface OneTimeRow {
   wage_character: string | null;
 }
 
+interface ReimbursementRow {
+  employee_id: string;
+  id: string;
+  purpose: string;
+  amount_paisa: string;
+  incurred_on: string;
+}
+
+interface FbpRow {
+  employee_id: string;
+  daily_paisa: string;
+  effective_from: string;
+  effective_to: string | null;
+}
+
 interface LoanInstalmentRow {
   employee_id: string;
   total_paisa: string;
@@ -257,6 +272,24 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
+  const reimbursements = await client.query<ReimbursementRow>(
+    `SELECT employee_id, id, purpose, amount_paisa, incurred_on
+       FROM employee_reimbursements
+      WHERE employee_id = ANY($1::uuid[])
+        AND status = 'APPROVED'
+        AND incurred_on BETWEEN $2::date AND $3::date`,
+    [ids, period.periodStart, period.periodEnd],
+  );
+
+  const fbpRows = await client.query<FbpRow>(
+    `SELECT employee_id, daily_paisa, effective_from, effective_to
+       FROM employee_fbp
+      WHERE employee_id = ANY($1::uuid[])
+        AND effective_from <= $3::date
+        AND (effective_to IS NULL OR effective_to >= $2::date)`,
+    [ids, period.periodStart, period.periodEnd],
+  );
+
   const loanInstalments = await client.query<LoanInstalmentRow>(
     `SELECT l.employee_id, li.total_paisa
        FROM employee_loan_instalments li
@@ -309,6 +342,20 @@ export async function assembleSnapshots(
     const list = oneTimeByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     oneTimeByEmployee.set(row.employee_id, list);
+  }
+
+  const reimbursementsByEmployee = new Map<string, ReimbursementRow[]>();
+  for (const row of reimbursements.rows) {
+    const list = reimbursementsByEmployee.get(row.employee_id) ?? [];
+    list.push(row);
+    reimbursementsByEmployee.set(row.employee_id, list);
+  }
+
+  const fbpByEmployee = new Map<string, FbpRow[]>();
+  for (const row of fbpRows.rows) {
+    const list = fbpByEmployee.get(row.employee_id) ?? [];
+    list.push(row);
+    fbpByEmployee.set(row.employee_id, list);
   }
 
   const loanInstalmentsByEmployee = new Map<string, LoanInstalmentRow[]>();
@@ -447,13 +494,28 @@ export async function assembleSnapshots(
       revisions: salarySlices,
       attendance: summariseAttendance(days),
       days: dayRows.length > 0 ? dayRows : null,
-      oneTime: (oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({
-        code: row.code,
-        name: row.label,
-        kind: row.kind,
-        amountPaise: BigInt(row.amount_paisa) as Paise,
-        character: (row.wage_character as any) ?? 'SPECIAL_ALLOWANCE',
-        tdsWage: false,
+      oneTime: [
+        ...(oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({
+          code: row.code,
+          name: row.label,
+          kind: row.kind,
+          amountPaise: BigInt(row.amount_paisa) as Paise,
+          character: (row.wage_character as any) ?? 'SPECIAL_ALLOWANCE',
+          tdsWage: false,
+        })),
+        ...(reimbursementsByEmployee.get(employee.id) ?? []).map((row) => ({
+          code: 'REIMBURSEMENT',
+          name: `Reimbursement: ${row.purpose}`,
+          kind: 'EARNING' as const,
+          amountPaise: BigInt(row.amount_paisa) as Paise,
+          character: 'REIMBURSEMENT' as any,
+          tdsWage: false,
+        })),
+      ],
+      fbp: (fbpByEmployee.get(employee.id) ?? []).map((row) => ({
+        dailyPaise: BigInt(row.daily_paisa) as Paise,
+        effectiveFrom: row.effective_from,
+        effectiveTo: row.effective_to,
       })),
       loans: (loanInstalmentsByEmployee.get(employee.id) ?? []).map((row) => ({
         code: 'LOAN_EMI',

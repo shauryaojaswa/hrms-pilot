@@ -84,4 +84,28 @@ export class EmployeesController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.closeLoan(ctx.tenantId, id, loanId));
   }
+
+  @Get(':id/reimbursements')
+  async listReimb(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    requireRoles(ctx, 'hr.view');
+    return toJsonSafe(await this.svc.listReimbursements(ctx.tenantId, id));
+  }
+
+  @Post(':id/reimbursements')
+  async createReimb(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.createReimbursement(ctx.tenantId, id, body, ctx.userId));
+  }
+
+  @Get(':id/fbp')
+  async listFbp(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    requireRoles(ctx, 'hr.view');
+    return toJsonSafe(await this.svc.listFbp(ctx.tenantId, id));
+  }
+
+  @Post(':id/fbp')
+  async createFbp(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.createFbp(ctx.tenantId, id, body, ctx.userId));
+  }
 }

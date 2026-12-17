@@ -34,7 +34,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Complete snapshot (one-time, loans, TDS declarations) | yes | yes | yes | yes | - | yes | - | **DONE** | Saved TDS declarations and one-time entries enter the same computation path; missing salary or attendance is refused, never assumed |
 | Frozen run manifest (packs, policy, hashes) | yes | n/a | yes | yes | - | yes | - | **DONE** | Period, entity, policy, resolved pack versions, engine version and input/result hashes persisted on the run; retries verify the frozen hash |
 | Arrears / retro recomputation | — | ✔ (helper) | — | — | — | — | — | **MISSING** | Phase 2 |
-| Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a full-and-final settlement is a distinct run kind with terminal dues (gratuity, leave encashment, notice pay) from the last drawn wages, and an off-cycle run uses the law of ITS period; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed; the loan schedule itself is not built | the leave balance and the notice period |
+| Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a loan has an exact EMI schedule and its instalment is deducted once, committed by the approval; a full-and-final settlement is a distinct run kind with terminal dues from the last drawn wages; an off-cycle run uses the law of ITS period; **FBP is a per-day allowance** paid for the days in service and reduced by a LOP day; a reimbursement is a one-time earning OUTSIDE the wages add-back and outside the TDS projection; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed | the leave balance and the notice period |
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
 | Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
@@ -109,7 +109,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **104 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **106 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |
