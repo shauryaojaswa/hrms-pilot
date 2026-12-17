@@ -84,6 +84,9 @@ export interface Employee {
   locationId?: string;
   departmentId?: string;
   designationId?: string;
+  /** YYYY-MM-DD */
+  dateOfJoining?: string;
+  dateOfExit?: string | null;
 }
 
 export interface AttendanceDay {
