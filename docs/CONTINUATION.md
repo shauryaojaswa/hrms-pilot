@@ -28,6 +28,37 @@ blocks every later one.
 
 ---
 
+## 0.1 Phase 0 outcome (commit f304ae3)
+
+**Closed in Phase 0 (each with a regression test):**
+
+| Item | Where |
+|---|---|
+| TDS annual-exemption sign error (a capped monthly exemption silently reduced projected taxable salary) | `packages/payroll-engine/src/tds.ts` + regression test |
+| Blockers / negative net / invalid state now REFUSE approval and lock, with audited warning acknowledgement | `apps/api/src/payroll/payroll.service.ts`, migration 0014 |
+| Run idempotency by request hash, one active run per tenant/period/entity, supersession status | migrations 0014/0016 |
+| Per-employee payment-obligation ledger, serialised bank batches | migration 0015, `apps/api/src/bank/**` |
+| Snapshot completeness: saved TDS declarations and one-time entries enter the computation; missing salary or attendance is REFUSED, never assumed | `packages/payroll-runner/src/assembler.ts` |
+| Frozen run manifest (period, entity, policy, pack versions, engine version, hashes) persisted; retries verify it | migration 0014, `packages/payroll-runner/src/persist.ts` |
+| Payroll lock endpoint (the UI already called it) | `POST /v1/payroll/runs/:id/lock` |
+| Rule-pack publication by two authenticated actors, with structural validation before storage | `apps/api/src/rule-packs/**` |
+| Attendance lock enforced in the database (a locked day can only be unlocked) | migrations 0020/0021 |
+| Deployment environment contract matched end to end (owner vs app role, AUTH_MODE, CORS, pool) | `infra/terraform/ecs.tf`, `apps/api/src/config.ts` |
+| Production refuses to start without complete Cognito configuration; dev headers impossible when AUTH_MODE=jwt | `apps/api/src/config.ts`, `apps/worker/src/main.ts` |
+| Role checks added to sensitive reads | `apps/api/src/**` |
+| CI now runs typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + a smoke test, Terraform fmt/init/validate | `.github/workflows/**` |
+| Container installs made resilient (retries, prefer-offline) | `Dockerfile` |
+
+**Baseline at f304ae3:** 3,113 tests green (20 files) - typecheck clean - **86 RLS checks, 0 failures**
+(40 tenant tables) - both container images build - web production build 19 routes - Terraform valid.
+
+**Next (Phase 1):** Cognito hosted OIDC/PKCE with an HttpOnly session (the UI still has a pasted-JWT
+dev login); the web hosting path in Terraform (it deploys API and worker only); remote state +
+GitHub OIDC deploy; structured logs and alarms; and a restore drill. Until the Cognito flow exists,
+the product must stay in shadow-calculation mode: no approval-to-payment, no statutory filing.
+
+---
+
 ## 1. Where things stand (verified, not claimed)
 
 | Check | Result |
