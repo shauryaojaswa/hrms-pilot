@@ -85,13 +85,44 @@ shadow-calculation mode: no approval-to-payment, no statutory filing.
 
 ---
 
+## 0.3 Phase 2 (the pilot vertical slice)
+
+**What was measured, with the numbers:** `node tests/load/pilot-run.mjs --employees 200`
+(writes `tests/load/artifacts/pilot-run.json`; the write-up is in
+`docs/performance/LOAD-TEST-REPORT.md`).
+
+| Step | Time |
+|---|---|
+| Import: 200 employees, 200 salary versions, 6,000 attendance days from a 6,000-row CSV | 10.3 s |
+| 200 bank accounts, each created and approved by a second person | 3.2 s |
+| **The payroll run: 200 employees computed, frozen, persisted** | **5.2 s** |
+| Approval by a second user, after acknowledging the warnings | 139 ms |
+| Lock | 55 ms |
+| Bank file: 200 payment lines | 489 ms |
+| **The whole cycle** | **19.4 s** |
+
+The money checks all pass: one statement per employee, the statements add up to the run, the
+bank's control total is the net, every statement has lines and every line has a trace.
+
+**What is now built for Phase 2:**
+
+| Capability | Where |
+|---|---|
+| Parallel-run reconciliation: import the incumbent file, compare every employee and component, classify each difference (DATA / RULE / BUG) with a note, and export a hashed report | `apps/api/src/reconciliation/**`, `apps/web/src/app/reconciliation/**`, migration 0023 |
+| Mid-period salary revision: the period is paid in slices and the line trace shows which slice produced which amount | `packages/payroll-engine/src/compute.ts`, `packages/payroll-runner/src/assembler.ts` |
+| Arrears from a backdated revision: separate, traced lines, paid exactly once (a retry or a later period cannot pay them twice) | `packages/payroll-engine/src/arrears.ts`, migration 0024 |
+
+**What Phase 2 still needs:** the heavy run on the worker (the 200-employee run is still computed
+inside the request); the import must also bring **bank accounts and TDS declarations** (without
+them every imported employee raises `TDS_INPUT_MISSING` until a person declares it); off-cycle
+runs, mid-month exit and full-and-final; the compliance calendar and filing status.
 ## 1. Where things stand (verified, not claimed)
 
 | Check | Result |
 |---|---|
-| Tests | **3,156 passing** (24 files) — `npm test` |
+| Tests | **3,164 passing** (26 files) — `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **97 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **99 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **9 Playwright journeys green** against a production build — `cd apps/web && npx playwright test` |
