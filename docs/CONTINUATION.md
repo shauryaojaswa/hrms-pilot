@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**100 RLS checks, 0 failures** (43 tenant tables + 2 identity tables with their own rules) -
+**104 RLS checks, 0 failures** (47 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;

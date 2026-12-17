@@ -88,7 +88,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 |---|---|---|---|
 | 200 employees through the whole cycle with no developer SQL | yes | n/a | 200 employees, 200 salary versions, 6,000 attendance days imported through the API; the month run, approved by a second person, locked and turned into a bank file; the run takes 5.2 s and the whole cycle 19.4 s | `tests/load/pilot-run.mjs` |
 | Every rupee traceable | yes | n/a | every statement has lines, every line has a trace, and the statement totals equal the run totals and the bank control total | the same run |
-| Parallel-run reconciliation (import the incumbent, compare, classify, sign) | yes | n/a | one comparison row per employee per component, classified DATA / RULE / BUG with a note; the report is hashed so a later reader can tell it was not edited | run it against the client's own file |
+| Parallel-run reconciliation (import the incumbent, compare, classify, sign) | yes | n/a | one comparison row per employee per component, classified DATA / RULE / BUG with a note; the report is hashed so a later reader can tell it was not edited; **rehearsed end to end** with a synthetic incumbent file: exactly the difference we introduced, to the paisa | run it against the client's own file |
 | Mid-period salary revision, split and traced | yes | n/a | a revision inside the period is paid in slices, each prorated, and the line trace shows which slice produced which amount | - |
 | Arrears from a backdated revision, paid exactly once | yes | n/a | a backdated revision produces ARREARS lines with a trace to the version that caused them; the paid-once key makes a retry or a later period unable to pay them twice | - |
 | The heavy run on the worker (resumable, chunked, per-tenant fair) | yes | n/a | the run is enqueued and computed on the worker in chunks of 25 employees; the progress is visible, a chunk can be re-claimed without duplicating a statement, and a half-finished run can never be approved | a worker under load with several tenants, and a run that fails halfway and is resumed |
@@ -106,10 +106,10 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,178 passed**, 28 files |
+| Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **100 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **104 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

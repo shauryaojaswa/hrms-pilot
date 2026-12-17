@@ -102,6 +102,34 @@ whose status was `PENDING`. The lease expired and nothing reclaimed it - the mon
 COMPUTING for ever, with no error anywhere. The payroll of 200 employees had silently stopped.
 The claim now also takes a job whose lease has expired (migration 0029), and the attempts counter
 still bounds the retries.
+## The reconciliation rehearsal
+
+**Harness:** `node tests/load/reconciliation-rehearsal.mjs` (writes
+`tests/load/artifacts/reconciliation-rehearsal.json`).
+
+The pilot's real gate is a parallel run: the client's incumbent payroll next to ours, every
+rupee of difference explained and signed off. The rehearsal runs that loop end to end with a
+synthetic "incumbent" file, because the loop has to work before the client's data arrives.
+
+| Step | What happened |
+|---|---|
+| Three employees are paid | a real run, through the API |
+| The incumbent file is built | the run's own figures, with one component amount 10,000 paise (Rs 100) lower |
+| The file is imported and compared | exactly one difference |
+| The difference is classified | RULE, with a note, and the note is kept |
+| The report is signed | the hash changes when the classification changes |
+
+| Check | Result |
+|---|---|
+| One difference found | ok |
+| It is the difference we made | ok (10,000 paise, to the paisa) |
+| The classification is recorded | ok |
+| The report is signed | ok |
+
+**What the rehearsal changed.** The comparison reported every component our run has and the
+incumbent's file does not, which buried the one difference that mattered in 25 others. The file
+now defines the scope: a component the incumbent did not report cannot be compared, and the
+totals (gross and net) always are.
 ## The pilot vertical slice, 200 employees
 
 **Date:** 2026-12-17 (the run that produced `tests/load/artifacts/pilot-run.json`)

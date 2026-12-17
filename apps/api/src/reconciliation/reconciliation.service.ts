@@ -176,8 +176,11 @@ export class ReconciliationService {
         const codes = new Set<string>([...ours.components.keys(), ...theirs.components.keys(), 'GROSS', 'NET']);
         for (const comp of codes) {
           const ourAmt = comp === 'GROSS' ? ours.gross : comp === 'NET' ? ours.net : (ours.components.get(comp) ?? 0n);
-          // only include component if present on either side as a component? For GROSS/NET always compare.
-          const theirHas = comp === 'GROSS' ? true : comp === 'NET' ? true : (theirs.components.has(comp) || ours.components.has(comp));
+          // The FILE defines the scope: a component the incumbent did not
+          // report cannot be compared, and reporting it as a difference would
+          // bury the differences that matter in noise. GROSS and NET are
+          // always compared - they cover everything.
+          const theirHas = comp === 'GROSS' || comp === 'NET' ? true : theirs.components.has(comp);
           if (!theirHas) continue;
           const theirAmt = comp === 'GROSS' ? theirs.gross : comp === 'NET' ? theirs.net : (theirs.components.get(comp) ?? 0n);
           if (ourAmt !== theirAmt) {
