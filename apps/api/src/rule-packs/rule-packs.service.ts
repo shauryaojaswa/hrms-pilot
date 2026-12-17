@@ -7,12 +7,13 @@
  * engine's "latest effective date wins" rule would make the outcome depend on
  * version strings, which is not a governance model.
  */
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import {
   VERIFIED_RULE_PACKS,
   type RulePack,
   type RulePackCode,
 } from '@hrms/payroll-engine';
+import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 
 interface RulePackRow {
@@ -26,6 +27,28 @@ interface RulePackRow {
   notes: string[] | null;
 }
 
+/**
+ * JSON stores paise as decimal strings; the engine needs bigint. Every field
+ * whose name ends in "Paise" is money, so the conversion is mechanical and
+ * total — a pack loaded from the database is indistinguishable from one
+ * compiled into the engine.
+ */
+export function normalizePayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalizePayload);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key.endsWith('Paise') && typeof item === 'string' && /^-?\d+$/.test(item)) {
+        out[key] = BigInt(item);
+      } else {
+        out[key] = normalizePayload(item);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 export function rowToPack(row: RulePackRow): RulePack {
   return {
     code: row.code as RulePackCode,
@@ -35,7 +58,7 @@ export function rowToPack(row: RulePackRow): RulePack {
     state: row.state,
     localBody: row.local_body,
     notes: row.notes ?? [],
-    payload: row.payload,
+    payload: normalizePayload(row.payload),
   } as RulePack;
 }
 
@@ -92,13 +115,12 @@ export class RulePacksService {
     });
 
     const merged = mergeRulePacks(VERIFIED_RULE_PACKS, tenantPacks);
-    if (filter.code !== undefined) {
-      return merged.filter((pack) => pack.code === filter.code);
-    }
-    if (filter.state !== undefined) {
-      return merged.filter((pack) => pack.state === filter.state);
-    }
-    return merged;
+    // Both filters apply together: ?code=PT&state=MH means PT packs for MH only.
+    return merged.filter(
+      (pack) =>
+        (filter.code === undefined || pack.code === filter.code) &&
+        (filter.state === undefined || pack.state === filter.state),
+    );
   }
 
   /**
@@ -121,7 +143,12 @@ export class RulePacksService {
     },
   ): Promise<void> {
     if (publishedBy === approvedBy) {
-      throw new Error('Maker-checker: the approver must be a different user from the publisher.');
+      throw new BadRequestException(
+        'Maker-checker: the approver must be a different user from the publisher.',
+      );
+    }
+    if (!isUuid(approvedBy)) {
+      throw new BadRequestException('approvedBy must be the approver\'s uuid.');
     }
     await this.db.withTenant(tenantId, async (client) => {
       await client.query(

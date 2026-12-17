@@ -307,6 +307,94 @@ describe('payroll API', () => {
     expect(response.json.packs.every((pack: any) => pack.code === 'PT')).toBe(true);
   });
 
+  it('a tenant rule-pack replaces the platform pack in a real payroll run', async () => {
+    // Before: platform Maharashtra PT on ₹24,000 = ₹200.
+    const before = await call('/v1/payroll/preview', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+      body: {
+        period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
+        employeeIds: [employeeA],
+      },
+    });
+    const ptBefore = before.json.results[0].lines.find((line: any) => line.code === 'PT');
+    expect(ptBefore.amountPaise).toBe('20000');
+
+    // Publish a tenant override: flat ₹300 for everyone in MH (maker = caller, checker = USER_2).
+    const published = await call('/v1/rule-packs', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.rules.publish'],
+      body: {
+        code: 'PT',
+        state: 'MH',
+        version: 'tenant-mh-flat-300',
+        effectiveFrom: '2026-01-01',
+        approvedBy: USER_2,
+        notes: ['Integration test override.'],
+        payload: {
+          variants: [
+            {
+              gender: null,
+              ageMinYears: null,
+              ageMaxYears: null,
+              frequency: 'MONTHLY',
+              chargeMonths: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+              basis: 'GROSS',
+              slabBasis: 'MONTHLY',
+              monthOverride: null,
+              slabs: [{ minPaise: '0', maxPaise: null, amountPaise: '30000' }],
+            },
+          ],
+        },
+      },
+    });
+    expect(published.status).toBe(201);
+
+    // Only the tenant's pack is listed now — the platform one was replaced, not stacked.
+    const listed = await call('/v1/rule-packs?code=PT&state=MH', {
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    expect(listed.json.packs.map((pack: any) => pack.version)).toEqual(['tenant-mh-flat-300']);
+
+    // And the payroll uses it.
+    const after = await call('/v1/payroll/preview', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+      body: {
+        period: { periodStart: '2026-11-01', periodEnd: '2026-11-30', financialYear: '2026-27' },
+        employeeIds: [employeeA],
+      },
+    });
+    const ptAfter = after.json.results[0].lines.find((line: any) => line.code === 'PT');
+    expect(ptAfter.amountPaise).toBe('30000');
+  });
+
+  it('rejects a rule-pack without a different approver', async () => {
+    const response = await call('/v1/rule-packs', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.rules.publish'],
+      body: {
+        code: 'PT',
+        state: 'MH',
+        version: 'self-approved',
+        effectiveFrom: '2026-01-01',
+        approvedBy: USER_1,
+        payload: { variants: [] },
+      },
+    });
+    expect(response.status).toBe(400);
+  });
+
   it('reports health without a tenant context', async () => {
     const live = await call('/health');
     expect(live.status).toBe(200);
