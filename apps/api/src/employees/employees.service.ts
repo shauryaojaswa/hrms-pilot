@@ -276,6 +276,75 @@ export class EmployeesService {
       bankAccounts,
     };
   }
+
+  /**
+   * Add a bank account to an existing employee.
+   *
+   * Bank details change through maker-checker: the account starts
+   * PENDING_APPROVAL and becomes ACTIVE only when a DIFFERENT user approves it.
+   * The full account number is stored; every response masks it.
+   */
+  async addBankAccount(tenantId: string, employeeId: string, body: any, userId: string) {
+    if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
+    const holder = String(body?.accountHolder ?? '').trim();
+    const number = String(body?.accountNumber ?? '').replace(/\s/g, '');
+    const ifsc = String(body?.ifsc ?? '').trim().toUpperCase();
+    if (holder.length === 0) throw new BadRequestException('accountHolder is required');
+    if (!/^\d{6,25}$/.test(number)) throw new BadRequestException('accountNumber must be 6-25 digits');
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new BadRequestException('ifsc must look like HDFC0001234');
+    return this.db.withTenant(tenantId, async (c) => {
+      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
+      const inserted = await c.query(
+        `INSERT INTO employee_bank_accounts
+           (tenant_id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,coalesce($7,false),'PENDING_APPROVAL',$8)
+         RETURNING id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from`,
+        [tenantId, employeeId, holder, number, ifsc, body?.bankName ?? null, body?.isPrimary ?? false, userId],
+      );
+      return maskBankRow(inserted.rows[0]);
+    });
+  }
+
+  /**
+   * Approve a bank account. Maker-checker: the approver must not be the creator.
+   */
+  async approveBankAccount(tenantId: string, employeeId: string, accountId: string, userId: string) {
+    if (!isUuid(employeeId) || !isUuid(accountId)) throw new BadRequestException('id must be a uuid');
+    return this.db.withTenant(tenantId, async (c) => {
+      const row = await c.query(
+        'SELECT id, created_by, status FROM employee_bank_accounts WHERE tenant_id=$1 AND employee_id=$2 AND id=$3',
+        [tenantId, employeeId, accountId],
+      );
+      if (row.rows.length === 0) throw new NotFoundException('bank account not found');
+      const account = row.rows[0];
+      if (account.created_by === userId) {
+        throw new BadRequestException('Maker-checker: the approver must be a different user from the creator.');
+      }
+      const updated = await c.query(
+        `UPDATE employee_bank_accounts
+            SET status='ACTIVE', approved_by=$4, valid_from=current_date
+          WHERE tenant_id=$1 AND id=$2
+          RETURNING id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from`,
+        [tenantId, accountId, employeeId, userId],
+      );
+      return maskBankRow(updated.rows[0]);
+    });
+  }
+}
+
+/** A bank account as the API may show it: the number is NEVER returned in full. */
+function maskBankRow(row: any) {
+  return {
+    id: row.id,
+    accountHolder: row.account_holder,
+    accountNumberMasked: '****' + String(row.account_number ?? '').slice(-4),
+    ifsc: row.ifsc,
+    bankName: row.bank_name,
+    isPrimary: row.is_primary,
+    status: row.status,
+    validFrom: row.valid_from ? String(row.valid_from) : null,
+  };
 }
 
 function subtractDay(dateStr: string): string {

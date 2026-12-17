@@ -43,4 +43,20 @@ export class EmployeesController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createSalaryVersion(ctx.tenantId, id, body, ctx.userId));
   }
+
+  @Post(':id/bank-accounts')
+  async addBank(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.addBankAccount(ctx.tenantId, id, body, ctx.userId));
+  }
+
+  @Post(':id/bank-accounts/:accountId/approve')
+  async approveBank(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Param('accountId') accountId: string,
+  ) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.approveBankAccount(ctx.tenantId, id, accountId, ctx.userId));
+  }
 }
