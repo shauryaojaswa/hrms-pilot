@@ -23,11 +23,11 @@ every statutory rule traceable to a cited primary source.
   mid-month law changes, e.g. PF ceiling ₹25,000 from 17 Sep 2026).
 - Engines: PF (EPF/EPS/EDLI/admin, statutory ceiling, VPF), ESI (0.75/3.25 %, round-up, coverage
   flag), PT (36 states/UTs: 20 live, 2 zero, 14 never-levied; 6 deliberately unencoded), LWF
-  (16 charging states, 20 zero states; Kerala unencoded), wages (Code on Wages 50 % add-back),
+  (17 charging states, 19 zero states; the Kerala Shops & CE fund is not modelled), wages (Code on Wages 50 % add-back),
   TDS (old/new regime, ITA 2025 from FY 2026-27, 87A marginal relief), gratuity, bonus, arrears.
 - `packages/attendance-sheet` — biometric punches → day sheet → `AttendanceSummary` (the interim
   bridge into the engine until Phase 4).
-- 70 automated tests (43 engine/money/attendance + 27 state PT/LWF vectors with boundary cases).
+- 2,979 automated tests (the engine, the money package, the attendance sheet, and 28 state PT/LWF vectors with boundary cases).
 - [ALGORITHMS.md](ALGORITHMS.md) — verified rules, citations, confidence, open SME flags.
 - `STATE-RULES-RESEARCH-2026-12-17.md` — primary-source research for every state.
 
@@ -37,7 +37,7 @@ every statutory rule traceable to a cited primary source.
   scenarios and reconcile to the rupee against the incumbent (greytHR/HROne).
 - SME sign-off on the flagged items in ALGORITHMS.md (WB 1607-F.T. gazette, Kerala LWF deduction
   month, Odisha LWF split, Punjab PT threshold, MP exemption notification, gratuity tax base).
-- Encode any of the 7 unencoded states if the client has employees there (currently fail loudly).
+- Encode any of the 6 unencoded states if the client has employees there (currently fail loudly).
 
 **Exit gate:** golden scenarios reproduce the incumbent's last 2 months to ₹0 for every employee
 (within the client's states), output hash stable across runs. **Approx. 1–2 weeks** (mostly the
@@ -64,8 +64,8 @@ immutable payroll runs, with tenant isolation enforced by Postgres, not by appli
   (structural + live two-tenant isolation proof, rolled back atomically).
 - `db/docker-compose.yml` (Postgres 17 + app role bootstrap) and `db/scripts/dev-bootstrap.ps1`
   (engine → compose → migrate → verify in one shot).
-- ✅ **Applied and verified against live Postgres 17.12 in Docker** — 8 migrations applied,
-  **81 RLS checks, 0 failures** (all 35 tenant tables force-RLS'd; cross-tenant INSERT/UPDATE/DELETE,
+- ✅ **Applied and verified against live Postgres 17.12 in Docker** — 22 migrations applied,
+  **99 RLS checks, 0 failures** (all 42 tenant tables force-RLS'd; cross-tenant INSERT/UPDATE/DELETE,
   cross-tenant FK, append-only enforcement, audit hash chain, privilege boundaries and the
   worker's one-job-at-a-time cross-tenant claim all verified).
 - ✅ **API slice (`apps/api`, NestJS)** — tenant guard (dev headers now, JWT-ready), every query
@@ -74,7 +74,7 @@ immutable payroll runs, with tenant isolation enforced by Postgres, not by appli
   immutable persisted runs (frozen inputs, money lines, statements, audit trail), maker-checker
   approval with role checks. Covered by a **live end-to-end integration test** (provision two
   tenants → seed → run payroll over HTTP → money persisted → other tenant gets 404 → self-approval
-  rejected). Total suite: **3,017 tests green**, typecheck clean.
+  rejected). Total suite: **3,164 tests green**, typecheck clean.
 
 **Delivered since (API complete)**
 
@@ -114,55 +114,6 @@ attendance ? payroll run ? statements) and through the worker.
 client's payroll data + SME time).
 
 ---
-
-## Phase 2 — Data layer, tenancy, and API (in progress)
-
-**Goal:** a deployable multi-tenant backend that stores employees, structures, rule-packs, and
-immutable payroll runs, with tenant isolation enforced by Postgres, not by application discipline.
-
-**Delivered so far**
-
-- `db/migrations/0001…0004` — tenants, users, memberships, settings, maker-checker, idempotency,
-  hash-chained audit log, outbox, jobs, org + employees + bitemporal salary versions, biometric
-  devices + punches + attendance days + leave ledger, rule-packs, payroll periods/runs/steps/
-  frozen input snapshots/append-only lines/statements/TDS ledger.
-- RLS pattern on every tenant table: `ENABLE` + `FORCE ROW LEVEL SECURITY`, deny-by-default
-  `app_current_tenant()` predicate, composite tenant-safe FKs, append-only triggers, every index
-  leading with `tenant_id`, `hrms_app` role with no BYPASSRLS and no write rights on append-only
-  tables or tenants.
-- `db/scripts/migrate.mjs` (forward-only, checksum-guarded), `db/scripts/verify-rls.mjs`
-  (structural + live two-tenant isolation proof, rolled back atomically).
-- `db/docker-compose.yml` (Postgres 17 + app role bootstrap) and `db/scripts/dev-bootstrap.ps1`
-  (engine → compose → migrate → verify in one shot).
-- ✅ **Applied and verified against live Postgres 17.12 in Docker** — 8 migrations applied,
-  **81 RLS checks, 0 failures** (all 35 tenant tables force-RLS'd; cross-tenant INSERT/UPDATE/DELETE,
-  cross-tenant FK, append-only enforcement, audit hash chain, privilege boundaries and the
-  worker's one-job-at-a-time cross-tenant claim all verified).
-- ✅ **API slice (`apps/api`, NestJS)** — tenant guard (dev headers now, JWT-ready), every query
-  through a transaction with `set_config('app.tenant_id', …, true)`, rule-pack merge (platform law +
-  tenant overrides), snapshot assembly from employee/salary/attendance rows, payroll preview and
-  immutable persisted runs (frozen inputs, money lines, statements, audit trail), maker-checker
-  approval with role checks. Covered by a **live end-to-end integration test** (provision two
-  tenants → seed → run payroll over HTTP → money persisted → other tenant gets 404 → self-approval
-  rejected). Total suite: **3,017 tests green**, typecheck clean.
-
-**Remaining**
-
-- Worker process: job claiming through `claim_next_job()` (migration 0008 — the only cross-tenant
-  door, leasing one job at a time), payroll-run orchestration on the `jobs` queue with
-  `payroll_run_steps` resume, the outbox relay, payslip PDF and statutory exports.
-- OIDC auth (Cognito JWT) replacing dev headers; employee/salary write APIs and the ChangeSet flow.
-- Bank files + disbursement saga; audit log viewer.
-- AWS `ap-south-1` environment: Terraform under `infra/terraform/` (VPC, RDS, ECS, ALB/WAF,
-  S3/KMS, Cognito, PgBouncer), CI running `npm test` + `typecheck` + the RLS suite.
-- AWS `ap-south-1` environment (Terraform): ECS Fargate or single EC2 for API/worker, RDS Postgres 17
-  single-AZ + PITR, S3 + CloudFront, ALB + WAF, Cognito, Secrets Manager; CI (GitHub Actions) running
-  `npm test` + `typecheck` + RLS verification; staging + prod.
-- Seed the pilot tenant.
-
-**Exit gate:** API deployed in `ap-south-1`; CI green including RLS suite; a payroll run for 200
-seeded employees completes end-to-end via API in < 30 s with snapshot hash matching a local
-recompute; audit log chain verifies; restore-from-PITR drill passes. **Approx. 3–4 weeks.**
 
 ---
 
@@ -235,14 +186,18 @@ calculation errors; all statutory remittances reconciled; the next tenant can be
 
 ## Timeline summary
 
-| Phase | Content | Estimate | Status |
-|---|---|---|---|
-| **1** | Salary engine + verified rules (all states) | 1–2 wks remaining | Core done; 70 tests green |
-| **2** | DB/RLS + API + AWS ap-south-1 deploy | 3–4 wks | **Schema live + RLS verified (71 checks)**; API next |
-| **3** | Next.js web app | 3–4 wks | Not started |
-| **4** | Biometric attendance | 3–4 wks | Punches→sheet bridge exists |
-| **5** | Parallel run, go-live, tenant #2+ | 3–4 wks | Not started |
-| | **Total to client #1 live** | **≈ 14–18 weeks** | |
+| Phase | Content | Status |
+|---|---|---|
+| **1** | Salary engine + verified rules (all states) | **Core done** — 2,979 engine tests; 6 states deliberately unencoded, loudly |
+| **2** | DB/RLS + API + the AWS shape | **Code done** — 22 migrations, 99 RLS checks, 3,164 tests, 9 browser journeys green; **the apply is waiting on AWS credentials** |
+| **3** | Next.js web app | **Core done** — the journeys a payroll team touches; the wider HRMS modules are deliberately not started |
+| **4** | Biometric attendance | **The bridge exists** (punches → day sheet); the device gateway waits on the device model and credentials |
+| **5** | Parallel run, go-live, tenant #2+ | **The comparison workspace is built** (import the incumbent, classify every difference, sign the report); **the client's own file and the portal/bank validation are human inputs** |
+
+**What is left is mostly not engineering:** AWS credentials and a domain, the client's employee master
+and two or three months of incumbent payroll, a payroll SME for the flagged rules, a biometric
+device, and the bank and portal templates. The engineering that remains is listed with its next
+action in [FEATURE-MATRIX.md](FEATURE-MATRIX.md).
 
 Phase 2 and 3 can partially overlap once the API contract is frozen; Phase 4 device work can start
 in parallel from week 3 of Phase 2 if device model and credentials are available. Cost to run
