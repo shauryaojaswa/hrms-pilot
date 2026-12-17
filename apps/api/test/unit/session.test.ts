@@ -38,7 +38,9 @@ describe('SessionService', () => {
   it('rejects tampered cookie', () => {
     const s = new SessionService();
     const rec = s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
-    const cookie = s.signSessionCookie(rec.id, rec.expiresAt) + 'x';
+    const parts = s.signSessionCookie(rec.id, rec.expiresAt).split('.');
+    parts[2] = parts[2]!.slice(0, -1) + (parts[2]!.endsWith('a') ? 'b' : 'a');
+    const cookie = parts.join('.');
     expect(s.resolveFromCookie(`hrms_session=${cookie}`)).toBeNull();
   });
 
