@@ -100,7 +100,6 @@ CREATE TABLE payroll_inputs_snapshot (
   input_rev     int NOT NULL DEFAULT 1,
   payload       jsonb NOT NULL,
   hash          text NOT NULL,
-  computed_at   timestamptz,
   PRIMARY KEY (tenant_id, run_id, employee_id, input_rev),
   FOREIGN KEY (tenant_id, run_id) REFERENCES payroll_runs (tenant_id, id),
   FOREIGN KEY (tenant_id, employee_id) REFERENCES employees (tenant_id, id)
@@ -141,13 +140,29 @@ CREATE TABLE payroll_statements (
   net_paisa         bigint NOT NULL,
   employer_cost_paisa bigint NOT NULL DEFAULT 0,
   output_hash       text NOT NULL,
-  pdf_s3_key        text,
-  published_at      timestamptz,
   UNIQUE (tenant_id, run_id, employee_id),
   FOREIGN KEY (tenant_id, run_id) REFERENCES payroll_runs (tenant_id, id),
   FOREIGN KEY (tenant_id, employee_id) REFERENCES employees (tenant_id, id)
 );
 CREATE TRIGGER payroll_statements_immutable BEFORE UPDATE OR DELETE ON payroll_statements FOR EACH ROW EXECUTE FUNCTION reject_mutation();
+
+-- Non-money, mutable metadata for a statement: PDF location and publication state.
+-- Kept out of payroll_statements so the money row stays strictly append-only.
+CREATE TABLE payroll_statement_artifacts (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id         uuid NOT NULL REFERENCES tenants(id),
+  run_id            uuid NOT NULL,
+  employee_id       uuid NOT NULL,
+  pdf_s3_key        text,
+  pdf_generated_at  timestamptz,
+  published_at      timestamptz,
+  published_by      uuid,
+  updated_at        timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, run_id, employee_id),
+  FOREIGN KEY (tenant_id, run_id, employee_id) REFERENCES payroll_statements (tenant_id, run_id, employee_id)
+);
+CREATE TRIGGER payroll_statement_artifacts_updated_at BEFORE UPDATE ON payroll_statement_artifacts
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- TDS computed per month accumulates into the FY ledger; rows are never edited, only appended.
 CREATE TABLE tds_ledger (
@@ -196,7 +211,7 @@ DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY[
     'payroll_periods', 'payroll_runs', 'payroll_run_steps', 'payroll_inputs_snapshot',
-    'payroll_lines', 'payroll_statements', 'tds_ledger', 'one_time_entries'
+    'payroll_lines', 'payroll_statements', 'payroll_statement_artifacts', 'tds_ledger', 'one_time_entries'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -207,5 +222,5 @@ BEGIN
   END LOOP;
 END $$;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON payroll_periods, payroll_runs, payroll_run_steps, one_time_entries TO hrms_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON payroll_periods, payroll_runs, payroll_run_steps, one_time_entries, payroll_statement_artifacts TO hrms_app;
 GRANT SELECT, INSERT ON payroll_inputs_snapshot, payroll_lines, payroll_statements, tds_ledger TO hrms_app;

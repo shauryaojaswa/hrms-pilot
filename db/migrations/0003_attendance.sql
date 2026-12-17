@@ -64,8 +64,12 @@ CREATE TABLE holidays (
   holiday_date    date NOT NULL,
   name            text NOT NULL,
   kind            text NOT NULL DEFAULT 'PUBLIC' CHECK (kind IN ('PUBLIC', 'OPTIONAL', 'RESTRICTED')),
-  UNIQUE (tenant_id, holiday_date, location_id, name),
   FOREIGN KEY (tenant_id, location_id) REFERENCES work_locations (tenant_id, id)
+);
+-- A table-level UNIQUE would not dedupe when location_id IS NULL (state-wide holidays), so the
+-- tenant-wide row is keyed on a sentinel UUID.
+CREATE UNIQUE INDEX holidays_uq ON holidays (
+  tenant_id, holiday_date, coalesce(location_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(name)
 );
 
 CREATE TABLE leave_types (

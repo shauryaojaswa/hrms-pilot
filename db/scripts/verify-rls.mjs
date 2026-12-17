@@ -88,9 +88,9 @@ try {
       )
     ORDER BY c.relname
   `);
-  // 8 (0001) + 9 (0002) + 7 (0003) + 9 (0004). `tenants` uses `id` as its tenant key and is
+  // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004). `tenants` uses `id` as its tenant key and is
   // covered by the isolation checks below. Update this constant in the same PR as any new table.
-  check(structure.rows.length === 33, `found ${structure.rows.length} tenant-scoped tables (expected 33)`);
+  check(structure.rows.length === 34, `found ${structure.rows.length} tenant-scoped tables (expected 34)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);

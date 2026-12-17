@@ -247,3 +247,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO hr
 REVOKE UPDATE, DELETE ON audit_log FROM hrms_app;
 -- Tenants are created only through provision_tenant(); the app may read and update its own row.
 REVOKE INSERT, DELETE ON tenants FROM hrms_app;
+-- The migration bookkeeping table (created by db/scripts/migrate.mjs) is off-limits to the app.
+DO $$
+BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+    REVOKE ALL ON TABLE schema_migrations FROM hrms_app;
+  END IF;
+END $$;

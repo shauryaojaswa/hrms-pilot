@@ -101,6 +101,7 @@ CREATE INDEX employees_location_idx ON employees (tenant_id, location_id, status
 CREATE TRIGGER employees_updated_at BEFORE UPDATE ON employees FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Bank accounts change history: account-number changes require maker-checker.
+-- Rows are never rewritten: closing a version sets valid_to/status only; a new account is a new row.
 CREATE TABLE employee_bank_accounts (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id       uuid NOT NULL REFERENCES tenants(id),
@@ -121,6 +122,19 @@ CREATE TABLE employee_bank_accounts (
   FOREIGN KEY (tenant_id, employee_id) REFERENCES employees (tenant_id, id)
 );
 CREATE INDEX employee_bank_accounts_emp_idx ON employee_bank_accounts (tenant_id, employee_id, valid_from DESC);
+
+CREATE OR REPLACE FUNCTION guard_bank_account_columns() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.tenant_id <> OLD.tenant_id OR NEW.employee_id <> OLD.employee_id
+     OR NEW.account_holder <> OLD.account_holder OR NEW.account_number <> OLD.account_number
+     OR NEW.ifsc <> OLD.ifsc OR NEW.valid_from <> OLD.valid_from OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+    RAISE EXCEPTION 'employee_bank_accounts: immutable column changed — insert a new version instead';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER employee_bank_accounts_guard BEFORE UPDATE ON employee_bank_accounts
+  FOR EACH ROW EXECUTE FUNCTION guard_bank_account_columns();
 
 -- ───────────────────────── salary structures & versions ─────────────────────────
 
@@ -196,5 +210,5 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   legal_entities, work_locations, departments, designations, employees,
   salary_structures, structure_components, employee_salary_versions
 TO hrms_app;
--- Bank details: the app may never UPDATE/DELETE a row; it closes valid_to and inserts a new version.
-GRANT SELECT, INSERT ON employee_bank_accounts TO hrms_app;
+-- Bank details: UPDATE is limited by trigger to status / valid_to / approved_by (closing a version).
+GRANT SELECT, INSERT, UPDATE ON employee_bank_accounts TO hrms_app;
