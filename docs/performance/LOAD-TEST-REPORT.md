@@ -102,6 +102,27 @@ whose status was `PENDING`. The lease expired and nothing reclaimed it - the mon
 COMPUTING for ever, with no error anywhere. The payroll of 200 employees had silently stopped.
 The claim now also takes a job whose lease has expired (migration 0029), and the attempts counter
 still bounds the retries.
+## The fairness measurement
+
+**Harness:** `node tests/load/worker-fairness.mjs` (writes
+`tests/load/artifacts/worker-fairness.json`).
+
+The brief asks for per-tenant fairness: one tenant with 5,000 employees must not starve a tenant
+with 5. Three tenants with a month each are queued at the same time and the worker is started
+once; the measurement watches the order in which they make progress.
+
+| Check | Result |
+|---|---|
+| Every run finished | ok |
+| The tenants interleaved | ok |
+| Every tenant started before one finished | ok |
+
+The order the tenants progressed: t0:0 t1:0 t2:0 t0:25 t1:25 t2:25 t0:40 t1:40.
+
+**What the measurement found.** A deferred job kept the `run_at` it was queued with, so the
+tenant with the most chunks kept winning the queue: the first tenant ran its whole month before
+the second tenant had computed a single chunk. The deferred job now goes to the back of the
+queue (`run_at = now()`), and the tenants take turns.
 ## The reconciliation rehearsal
 
 **Harness:** `node tests/load/reconciliation-rehearsal.mjs` (writes

@@ -158,7 +158,13 @@ class WorkerDatabase {
     await this.withTenant(tenantId, async (client) => {
       await client.query(
         `UPDATE jobs
-            SET status = 'PENDING', worker_id = NULL, lease_until = NULL, attempts = 0, updated_at = now()
+            SET status = 'PENDING', worker_id = NULL, lease_until = NULL, attempts = 0,
+                -- The deferred job goes to the BACK of the queue. Without this
+                -- it keeps the run_at it was queued with, so a tenant with many
+                -- chunks keeps winning the queue and the other tenants wait
+                -- for its whole month.
+                run_at = now(),
+                updated_at = now()
           WHERE id = $1 AND tenant_id = $2`,
         [jobId.toString(), tenantId],
       );
