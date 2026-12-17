@@ -181,6 +181,8 @@ export class RulePacksService {
         ],
       );
     });
+    // A published pack takes effect immediately ? drop the cached copy.
+    this.packCache.delete(tenantId);
   }
 }
 
