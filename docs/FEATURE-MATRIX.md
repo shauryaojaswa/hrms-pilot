@@ -34,14 +34,14 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Complete snapshot (one-time, loans, TDS declarations) | yes | yes | yes | yes | - | yes | - | **DONE** | Saved TDS declarations and one-time entries enter the same computation path; missing salary or attendance is refused, never assumed |
 | Frozen run manifest (packs, policy, hashes) | yes | n/a | yes | yes | - | yes | - | **DONE** | Period, entity, policy, resolved pack versions, engine version and input/result hashes persisted on the run; retries verify the frozen hash |
 | Arrears / retro recomputation | — | ✔ (helper) | — | — | — | — | — | **MISSING** | Phase 2 |
-| Loans / advances / F&F / off-cycle runs | tables | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a full-and-final settlement is a distinct run kind with terminal dues (gratuity, leave encashment, notice pay) from the last drawn wages, and an off-cycle run uses the law of ITS period; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed; the loan schedule itself is not built | the leave balance and the notice period |
 | Variance attribution (run vs previous) | — | — | ✔ | — | ✔ | — | — | **PARTIAL** | Phase 2 |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
 | Payslip PDF / bulk release / S3 artifacts | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
 | Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | - | yes | yes | **no bank template** | **UNVERIFIED** - must stay disabled for payment | The layouts are coded but no bank has confirmed them: obtain a template and a validation contact |
 | Disbursement state machine | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (logic) | Wire to real bank |
 | Statutory exports (ECR/ESI/PT/LWF/24Q/register) | ✔ | n/a | ✔ | — | ✔ | ✔ | **no portal run** | **UNVERIFIED** — ECR layout corrected; ESI/24Q wrong format | Obtain templates |
-| Compliance calendar / challan status | — | — | — | — | — | — | — | **MISSING** | Phase 2 |
+| Compliance calendar / challan status | yes | n/a | yes | yes | - | yes | - | **DONE** | what is due, when and whether it has been filed; the amount comes from the run, never recomputed; a filing keeps its reference and a correction keeps the earlier record; a filing with a different amount shows the difference in paise; the file formats stay marked unverified | - |
 | Parallel-run reconciliation workspace | — | — | — | — | — | — | — | **MISSING** | Phase 2 (the go-live gate) |
 
 ## 2. Attendance and leave
@@ -93,7 +93,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Arrears from a backdated revision, paid exactly once | yes | n/a | a backdated revision produces ARREARS lines with a trace to the version that caused them; the paid-once key makes a retry or a later period unable to pay them twice | - |
 | The heavy run on the worker (resumable, chunked, per-tenant fair) | yes | n/a | the run is enqueued and computed on the worker in chunks of 25 employees; the progress is visible, a chunk can be re-claimed without duplicating a statement, and a half-finished run can never be approved | a worker under load with several tenants, and a run that fails halfway and is resumed |
 | The import brings everything the pilot needs | yes | n/a | employees, salary versions, attendance, bank accounts (as PENDING_APPROVAL, so a second person still approves them) and TDS declarations; an amount in the file is converted from rupees to paise exactly, and an unreadable amount is refused rather than guessed | the pilot measurement used a file without bank or TDS columns, so those columns are covered by their own tests only |
-| Off-cycle runs, mid-month exit, full-and-final | **MISSING** | n/a | the engine covers none of them | Phase 2 |
+| Off-cycle runs, mid-month exit, full-and-final | yes | n/a | a joiner is paid for the days in service and the rules see the shortened month; someone who leaves is paid up to that day and is not charged for the days after; a full-and-final settlement is a distinct run kind with terminal dues (gratuity, leave encashment, notice pay) computed from the last drawn wages; an off-cycle run uses the law and the rule packs of ITS period | the leave balance and the notice period are not in the data model, so those dues raise a warning instead of being assumed |
 ## 4. Wider HRMS suite (deliberately not started)
 
 Onboarding workflows, confirmation/transfer/separation, document vault, letters, employee
@@ -136,6 +136,7 @@ the payroll/attendance gates are green (Phase 6).
 15. **A run refuses to start when one employee is not ready** (no salary version, no attendance sheet, or a sheet that does not cover the days in service): the API answers with a 400 that names the employee and what is missing. That is deliberate for now - nothing is assumed - but Phase 2 changes it to the target design: compute the run, record the unready employees as BLOCKERS, and let the operator resolve them before approval.
 16. **The worker never started on a path with a space in it** (`file:///${argv[1]}` does not match `import.meta.url` when the path is percent-encoded): the queue was never drained and every run sat at COMPUTING. The check now uses `pathToFileURL`.
 17. **An imported amount was read as paise when the file stated rupees**: 50,000 rupees of declared rent became 500 rupees, and the HRA exemption collapsed a hundredfold. A column whose header says paise holds paise; every other money column is converted exactly, and an unreadable amount is refused.
+18. **A worker that died stranded the month**: the job stayed LEASED, the claim only ever took a PENDING job, so the payroll of 200 employees stopped silently with no error anywhere. The claim now takes a job whose lease has expired, and the drill in `tests/load/worker-drill.mjs` kills the worker mid-month to prove it: the month finishes with exactly one statement, one obligation and one set of lines per employee.
 
 ## 7. External blockers (human input required)
 
