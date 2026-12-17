@@ -114,7 +114,7 @@ the payroll/attendance gates are green (Phase 6).
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |
 | Terraform | `terraform fmt -check` / `validate` | clean / valid |
-| Browser journeys | `npx playwright test` (apps/web) | **10 passed, 0 failed** - every journey runs against a production build, with the payroll worker running, and the suite runs in CI too |
+| Browser journeys | `npx playwright test` (apps/web) | **11 passed, 0 failed** - every journey runs against a production build, with the payroll worker running, and the suite runs in CI too |
 | Load (300 VU read) | `tests/load/load.mjs` | 169 rps, p95 1.2 s (target 300 ms) — see report |
 
 ## 6. Known defects carried into Phase 0
