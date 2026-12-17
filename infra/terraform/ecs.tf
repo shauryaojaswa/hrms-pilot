@@ -126,6 +126,7 @@ resource "aws_ecs_task_definition" "api" {
         { name = "COGNITO_ISSUER", value = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}" },
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
+        { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
       ]
 
       secrets = [
@@ -295,15 +296,6 @@ resource "aws_ecs_service" "api" {
   depends_on = [aws_lb_listener_rule.api]
 }
 
-resource "aws_ecs_capacity_provider" "spot" {
-  name     = "${local.name_prefix}-fargate-spot"
-  provider = "FARGATE_SPOT"
-
-  tags = {
-    Name = "${local.name_prefix}-fargate-spot"
-  }
-}
-
 resource "aws_ecs_service" "worker" {
   name            = "worker"
   cluster         = aws_ecs_cluster.main.id
@@ -314,9 +306,14 @@ resource "aws_ecs_service" "worker" {
   # The API stays on on-demand — it serves users.
   launch_type = var.worker_use_spot ? null : "FARGATE"
 
-  capacity_provider_strategy {
-    capacity_provider = var.worker_use_spot ? aws_ecs_capacity_provider.spot.name : null
-    weight            = 1
+  # FARGATE_SPOT is a built-in ECS capacity provider: it is referenced by name,
+  # never created as a resource.
+  dynamic "capacity_provider_strategy" {
+    for_each = var.worker_use_spot ? [1] : []
+    content {
+      capacity_provider = "FARGATE_SPOT"
+      weight            = 1
+    }
   }
 
   deployment_circuit_breaker {

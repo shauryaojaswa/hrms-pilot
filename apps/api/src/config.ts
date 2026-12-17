@@ -26,6 +26,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ownerDatabaseUrl: owner,
     appDatabaseUrl: app,
     authMode: env.AUTH_MODE === 'jwt' ? 'jwt' : 'dev',
-    poolMax: Number(env.PG_POOL_MAX ?? 10),
+    poolMax: Number(env.PG_POOL_MAX ?? 50),
   };
 }

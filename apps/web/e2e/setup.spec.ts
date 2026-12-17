@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login } from './helper';
+import { loadContext, login, saveInDialog } from './helper';
 
 test('create department and designation through UI', async ({ page }) => {
   const ctx = loadContext();
@@ -7,23 +7,19 @@ test('create department and designation through UI', async ({ page }) => {
 
   const deptName = `E2E Dept ${Date.now()}`;
   await page.goto('/setup/departments');
-  await page.getByRole('button', { name: 'New department' }).click();
-  await page.getByLabel('Name').fill(deptName);
-  await page.evaluate(() => {
-    const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save');
-    (btn as HTMLButtonElement)?.click();
-  });
-  await expect(page.getByRole('dialog')).toBeHidden({ timeout: 15000 });
-  await expect(page.getByText(deptName)).toBeVisible();
+  await page.getByRole('button', { name: /New department/i }).click();
+  const deptDialog = page.getByRole('dialog');
+  await deptDialog.getByLabel('Name').fill(deptName);
+  await saveInDialog(page);
+  await expect(deptDialog).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByText(deptName, { exact: true }).first()).toBeVisible();
 
   const desigName = `E2E Desig ${Date.now()}`;
   await page.goto('/setup/designations');
   await page.getByRole('button', { name: /New designation/i }).click();
-  await page.getByLabel('Name').fill(desigName);
-  await page.evaluate(() => {
-    const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Save');
-    (btn as HTMLButtonElement)?.click();
-  });
-  await expect(page.getByRole('dialog')).toBeHidden({ timeout: 15000 });
-  await expect(page.getByText(desigName)).toBeVisible();
+  const desigDialog = page.getByRole('dialog');
+  await desigDialog.getByLabel('Name').fill(desigName);
+  await saveInDialog(page);
+  await expect(desigDialog).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByText(desigName, { exact: true }).first()).toBeVisible();
 });

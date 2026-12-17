@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 export interface TestContext {
   tenantId: string;
@@ -21,11 +21,20 @@ export async function login(page: Page, ctx: TestContext) {
   await page.getByLabel('User UUID').fill(ctx.userId);
   await page.getByLabel('Roles (comma separated)').fill(ctx.roles);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.waitForURL('/');
+  // A client-side route change never fires a new load event, so waitForURL's
+  // default waitUntil ('load') can hang. The auto-retrying assertion is the
+  // robust idiom for SPA navigations.
+  await expect(page).toHaveURL('/');
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 20_000 });
+}
+
+/** Click the Save button inside the open dialog, scoped to that dialog. */
+export async function saveInDialog(page: Page) {
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^save$/i }).click();
 }
 
 export async function logout(page: Page) {
-  // clear storage
   await page.evaluate(() => {
     localStorage.clear();
   });

@@ -63,6 +63,16 @@ export class EmployeesService {
         ORDER BY created_at`,
       [tenantId, ids],
     );
+    // The current CTC, so a list page does not have to ask for it row by row.
+    const salary = await c.query(
+      `SELECT DISTINCT ON (employee_id) employee_id, ctc_paisa
+         FROM employee_salary_versions
+        WHERE tenant_id=$1 AND employee_id = ANY($2::uuid[])
+          AND valid_from <= current_date
+          AND (valid_to IS NULL OR valid_to >= current_date)
+        ORDER BY employee_id, valid_from DESC`,
+      [tenantId, ids],
+    );
     const byEmployee = new Map<string, any[]>();
     for (const account of accounts.rows) {
       const list = byEmployee.get(account.employee_id) ?? [];
@@ -77,6 +87,9 @@ export class EmployeesService {
       });
       byEmployee.set(account.employee_id, list);
     }
+    const ctcByEmployee = new Map<string, string>(
+      salary.rows.map((row: any) => [row.employee_id, String(row.ctc_paisa)]),
+    );
     return rows.map((row) => ({
       id: row.id,
       employeeCode: row.employee_code,
@@ -91,6 +104,7 @@ export class EmployeesService {
       designationId: row.designation_id ?? undefined,
       statutoryFlags: row.statutory_flags ?? {},
       bankAccounts: byEmployee.get(row.id) ?? [],
+      ctcPaise: ctcByEmployee.get(row.id) ?? null,
     }));
   }
 

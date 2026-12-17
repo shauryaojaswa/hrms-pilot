@@ -26,10 +26,14 @@ export default defineConfig({
       cwd: '../..',
     },
     {
-      command: 'npm run dev -w @hrms/web',
+      // A production build, not the dev server: during development Next
+      // recompiles chunks in place, and a page that loads mid-recompile gets a
+      // stale chunk (404) and never hydrates — which looks exactly like a
+      // product bug ("the button does nothing").
+      command: 'npm run build -w @hrms/web && npm run start -w @hrms/web',
       url: 'http://localhost:3001',
       reuseExistingServer: true,
-      timeout: 120_000,
+      timeout: 300_000,
       cwd: '../..',
     },
   ],

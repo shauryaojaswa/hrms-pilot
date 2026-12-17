@@ -82,6 +82,17 @@ export function mergeRulePacks(
 
 @Injectable()
 export class RulePacksService {
+  /**
+   * Effective packs per tenant, cached for a few seconds.
+   *
+   * The platform law is compiled in; only the tenant's own packs come from the
+   * database, and they change a handful of times a year. Reading them on every
+   * payroll request held a pool connection for a query that almost always
+   * returned the same rows.
+   */
+  private readonly packCache = new Map<string, { at: number; packs: RulePack[] }>();
+  private static readonly CACHE_MS = 5_000;
+
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
 
   /** Every pack that could apply to this tenant, platform + tenant overrides. */
@@ -89,6 +100,10 @@ export class RulePacksService {
     tenantId: string,
     filter: { code?: string; state?: string | null } = {},
   ): Promise<RulePack[]> {
+    const cached = this.packCache.get(tenantId);
+    if (cached && Date.now() - cached.at < RulePacksService.CACHE_MS) {
+      return applyFilter(cached.packs, filter);
+    }
     const tenantPacks = await this.db.withTenant(tenantId, async (client) => {
       const conditions: string[] = ["status = 'PUBLISHED'"];
       const params: unknown[] = [];
@@ -115,12 +130,8 @@ export class RulePacksService {
     });
 
     const merged = mergeRulePacks(VERIFIED_RULE_PACKS, tenantPacks);
-    // Both filters apply together: ?code=PT&state=MH means PT packs for MH only.
-    return merged.filter(
-      (pack) =>
-        (filter.code === undefined || pack.code === filter.code) &&
-        (filter.state === undefined || pack.state === filter.state),
-    );
+    this.packCache.set(tenantId, { at: Date.now(), packs: merged });
+    return applyFilter(merged, filter);
   }
 
   /**
@@ -171,4 +182,16 @@ export class RulePacksService {
       );
     });
   }
+}
+
+/** Both filters apply together: ?code=PT&state=MH means PT packs for MH only. */
+function applyFilter(
+  packs: readonly RulePack[],
+  filter: { code?: string; state?: string | null },
+): RulePack[] {
+  return packs.filter(
+    (pack) =>
+      (filter.code === undefined || pack.code === filter.code) &&
+      (filter.state === undefined || pack.state === filter.state),
+  );
 }

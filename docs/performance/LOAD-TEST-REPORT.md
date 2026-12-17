@@ -158,4 +158,23 @@ completed did so with 0 % server errors and multi-second queueing at 300 VUs.
 
 ## Highest sustained concurrency
 
-See the 100-VU comparison below: [pending]
+**This machine cannot serve 300 users within the latency targets.** It sustains 300 *sessions*
+without server errors in the read and payroll scenarios, but at multi-second latencies. A read
+sweep brackets the breaking point:
+
+| VUs | RPS | p50 | p95 | worst-endpoint p95 | Error rate | Read target |
+|---:|---:|---:|---:|---:|---:|---|
+| 30 | 22.5 | 23 ms | 161 ms | 196 ms | 0 % | **PASS** |
+| 100 | 51.8 | 25 ms | 4,107 ms | 4,283 ms | 0 % | FAIL |
+| 300 | 37.0 | 3,873 ms | 23,399 ms | 26,652 ms | 0 % | FAIL |
+
+So the highest concurrency that met the read target on this machine was **30 virtual users**
+(p95 196 ms), and it breaks between 30 and 100. Even at 100 VUs the first 20 s served ~75 req/s at
+p95 49 ms before the queue built, i.e. the capacity exists briefly but the pool/event loop cannot
+sustain it.
+
+Two 100-VU mixed runs were also attempted; both were aborted seconds after start when the
+environment killed the process tree, so they produced no artifact and are not counted.
+
+The numbers are pessimistic versus production: API, load generator, Postgres, a Next dev server and
+a Playwright suite all shared this 8-core / 8 GB machine, and free RAM stayed at 0.2–1.3 GB.

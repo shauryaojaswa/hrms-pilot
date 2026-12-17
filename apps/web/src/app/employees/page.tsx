@@ -71,7 +71,17 @@ export default function EmployeesPage() {
     api
       .get<ListResponse<Employee>>(`/v1/employees?${params.toString()}`)
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (cancelled) return;
+        setData(res);
+        // The list response carries the current CTC, so a page of employees is
+        // one request — not one request per row.
+        const seeded: Record<string, string | null> = {};
+        for (const employee of res.items ?? []) {
+          if (employee.ctcPaise !== undefined) seeded[employee.id] = employee.ctcPaise;
+        }
+        if (Object.keys(seeded).length > 0) {
+          setCtcById((prev) => ({ ...seeded, ...prev }));
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(errorMessage(err, 'Could not load employees.'));
@@ -87,7 +97,9 @@ export default function EmployeesPage() {
 
   useEffect(() => {
     if (!data) return;
+    // Only rows whose CTC the API did not supply need a lookup of their own.
     const ids = data.items
+      .filter((employee) => employee.ctcPaise === undefined)
       .map((employee) => employee.id)
       .filter((id) => !requestedCtc.current.has(id) && !inflightCtc.current.has(id));
     if (ids.length === 0) return;

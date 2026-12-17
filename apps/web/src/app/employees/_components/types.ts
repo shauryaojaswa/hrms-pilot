@@ -44,6 +44,9 @@ export interface Employee {
   designationId?: string;
   statutoryFlags?: StatutoryFlags;
   bankAccounts?: BankAccount[];
+  /** Current annual CTC in paise — sent by the list endpoint so a page of
+   *  employees costs one request instead of one per row. */
+  ctcPaise?: string | null;
 }
 
 export interface WorkLocation {

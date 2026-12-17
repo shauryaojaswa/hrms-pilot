@@ -314,3 +314,16 @@ variable "waf_rate_limit" {
     error_message = "waf_rate_limit must be between 100 and 2,000,000,000."
   }
 }
+
+variable "api_pool_max" {
+  description = <<-EOT
+    Application-side connection pool size. The API sits in front of PgBouncer in
+    transaction mode, so this pool multiplexes onto PgBouncer's backend pool: a
+    pool larger than PgBouncer's default_pool_size keeps PgBouncer busy, and a
+    pool smaller than it wastes backends. The load test showed the pool being
+    the queue (p95 seconds) with 10 connections against 300 users.
+  EOT
+  type        = number
+  default     = 50
+}
+
