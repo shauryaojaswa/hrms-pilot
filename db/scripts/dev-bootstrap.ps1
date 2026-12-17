@@ -12,7 +12,9 @@ param(
   [switch]$SkipEngineStart
 )
 
-$ErrorActionPreference = 'Stop'
+# Native commands (docker, node) write to stderr when they fail; under 'Stop' that becomes a
+# terminating error, which killed the first run of this script. We check exit codes explicitly.
+$ErrorActionPreference = 'Continue'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $compose = Join-Path $repo 'db\docker-compose.yml'
 $log = Join-Path $repo 'db\bootstrap.log'
@@ -26,7 +28,7 @@ function Say($m) {
 if (Test-Path $log) { Remove-Item $log -Force }
 
 function Engine-Ready {
-  docker info --format '{{.ServerVersion}}' 2>$null | Out-Null
+  cmd.exe /c "docker info --format {{.ServerVersion}} 2>nul" | Out-Null
   return $LASTEXITCODE -eq 0
 }
 
@@ -80,3 +82,8 @@ try {
 finally {
   Pop-Location
 }
+
+# One-shot: remove the logon task that launched this script.
+Unregister-ScheduledTask -TaskName 'HRMS-Dev-Bootstrap' -Confirm:$false -ErrorAction SilentlyContinue
+Say 'Logon task removed; bootstrap is complete.'
+

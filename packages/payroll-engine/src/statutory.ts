@@ -310,16 +310,37 @@ export interface PtInput {
 export interface PtResult {
   amountPaise: Paise;
   lines: PayrollLine[];
+  /** Which slab basis the pack used — MONTHLY, HALF_YEARLY or ANNUAL. */
+  slabBasis: 'MONTHLY' | 'HALF_YEARLY' | 'ANNUAL';
+  /** The amount the slab was tested against (basis × multiplier). */
+  slabInputPaise: Paise;
+  /** True when no variant matched the employee's gender/age and a fallback was applied. */
+  variantFallback: boolean;
 }
 
-function selectVariant(variants: readonly PtVariant[], input: PtInput): PtVariant | null {
+interface VariantSelection {
+  variant: PtVariant | null;
+  /** false → the pack had no variant matching gender/age and a fallback was used. */
+  matched: boolean;
+}
+
+function selectVariant(variants: readonly PtVariant[], input: PtInput): VariantSelection {
   for (const variant of variants) {
     if (variant.gender !== null && variant.gender !== input.gender) continue;
     if (variant.ageMinYears !== null && (input.ageYears === null || input.ageYears < variant.ageMinYears)) continue;
     if (variant.ageMaxYears !== null && (input.ageYears === null || input.ageYears >= variant.ageMaxYears)) continue;
-    return variant;
+    return { variant, matched: true };
   }
-  return null;
+  // No variant matched this employee's gender/age. Returning "no PT" here would
+  // silently UNDER-charge — a Maharashtra employee recorded as OTHER, or a
+  // Karnataka employee of unknown age, would escape the tax completely. Fall
+  // back to the pack's default variant (highest rate in practice) and flag it
+  // so payroll can correct the master data.
+  const catchAll = variants.find(
+    (v) => v.gender === null && v.ageMinYears === null && v.ageMaxYears === null,
+  );
+  const fallback = catchAll ?? variants[0];
+  return { variant: fallback ?? null, matched: false };
 }
 
 export function computePt(input: PtInput): PtResult {
@@ -327,6 +348,9 @@ export function computePt(input: PtInput): PtResult {
   if (input.exempt) {
     return {
       amountPaise: ZERO,
+      slabBasis: 'MONTHLY',
+      slabInputPaise: ZERO,
+      variantFallback: false,
       lines: [
         line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
           rule: 'PT.exempt',
@@ -337,10 +361,14 @@ export function computePt(input: PtInput): PtResult {
     };
   }
 
-  const variant = selectVariant(payload.variants, input);
+  const selection = selectVariant(payload.variants, input);
+  const variant = selection.variant;
   if (!variant) {
     return {
       amountPaise: ZERO,
+      slabBasis: 'MONTHLY',
+      slabInputPaise: ZERO,
+      variantFallback: false,
       lines: [
         line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
           rule: 'PT.noVariant',
@@ -352,7 +380,13 @@ export function computePt(input: PtInput): PtResult {
     };
   }
   if (!variant.chargeMonths.includes(input.month)) {
-    return { amountPaise: ZERO, lines: [] };
+    return {
+      amountPaise: ZERO,
+      slabBasis: variant.slabBasis,
+      slabInputPaise: ZERO,
+      variantFallback: !selection.matched,
+      lines: [],
+    };
   }
 
   const basisAmount = variant.basis === 'GROSS' ? input.grossPaise : input.statutoryWagesPaise;
@@ -372,8 +406,28 @@ export function computePt(input: PtInput): PtResult {
   const specialMonth = variant.monthOverride !== null && variant.monthOverride.month === input.month;
   const amount = specialMonth && slab.overrideAmountPaise !== undefined ? slab.overrideAmountPaise : slab.amountPaise;
 
+  const notes: string[] = [];
+  if (!selection.matched) {
+    notes.push(
+      `No PT variant matched gender "${input.gender}" / age ${input.ageYears ?? 'unknown'}; ` +
+        'the default (highest-rate) variant was applied. Correct the master data.',
+    );
+  }
+  if (variant.slabBasis !== 'MONTHLY') {
+    notes.push(
+      `Slab tested on ${variant.slabBasis.toLowerCase()} income projected from this month's ` +
+        `${variant.basis.toLowerCase()} (×${multiplier}) — verify for mid-period joiners or LOP.`,
+    );
+  }
+  if (specialMonth && slab.overrideAmountPaise !== undefined) {
+    notes.push(`Month override applied (${slab.overrideAmountPaise.toString()} paise).`);
+  }
+
   return {
     amountPaise: amount,
+    slabBasis: variant.slabBasis,
+    slabInputPaise: slabInput,
+    variantFallback: !selection.matched,
     lines: [
       line('PT', 'Professional Tax', 'DEDUCTION', amount, {
         rule: 'PT.slab',
@@ -388,11 +442,9 @@ export function computePt(input: PtInput): PtResult {
           slabMaxPaise: slab.maxPaise === null ? null : slab.maxPaise.toString(),
           frequency: variant.frequency,
           month: input.month,
+          variantMatched: selection.matched,
         },
-        notes:
-          specialMonth && slab.overrideAmountPaise !== undefined
-            ? [`Month override applied (${slab.overrideAmountPaise.toString()} paise).`]
-            : [],
+        notes,
       }),
     ],
   };

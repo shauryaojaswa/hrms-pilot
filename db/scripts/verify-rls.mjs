@@ -20,9 +20,9 @@
 import pg from 'pg';
 
 const ownerUrl =
-  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:5432/hrms';
+  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const appUrl =
-  process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:5432/hrms';
+  process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms';
 
 const db = new pg.Client({ connectionString: ownerUrl });
 
@@ -97,7 +97,7 @@ try {
   }
 
   const globalTables = await db.query(`
-    SELECT c.relname FROM pg_class c
+    SELECT c.relname AS table_name FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind = 'r'
       AND NOT EXISTS (
@@ -106,7 +106,10 @@ try {
       )
     ORDER BY c.relname
   `);
-  const allowedGlobal = new Set(['schema_migrations', 'rule_packs']);
+  // `tenants` IS the tenant registry — its key column is `id`, not `tenant_id`,
+  // and it is protected by the `tenant_self` policy (checked in the isolation
+  // section below). `rule_packs` is global reference data plus tenant-private packs.
+  const allowedGlobal = new Set(['schema_migrations', 'rule_packs', 'tenants']);
   for (const row of globalTables.rows) {
     check(allowedGlobal.has(row.table_name), `non-tenant table ${row.table_name} is an expected global table`);
   }
@@ -178,9 +181,20 @@ try {
   await db.query('SET LOCAL ROLE hrms_app');
 
   // 2a. No tenant context → zero rows everywhere.
-  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'rule_packs']) {
+  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     check(rows[0].n === 0, `no context: ${table} returns 0 rows (got ${rows[0].n})`);
+  }
+  // rule_packs is the ONE deliberate exception: global platform packs
+  // (tenant_id IS NULL) are reference data every tenant may read. No TENANT's
+  // private pack may ever be visible without a tenant context.
+  {
+    const global = await db.query(`SELECT count(*)::int AS n FROM rule_packs WHERE tenant_id IS NULL`);
+    const privateVisible = await db.query(
+      `SELECT count(*)::int AS n FROM rule_packs WHERE tenant_id IS NOT NULL`,
+    );
+    check(privateVisible.rows[0].n === 0, `no context: no tenant-private rule pack is visible (got ${privateVisible.rows[0].n})`);
+    check(global.rows[0].n >= 1, `no context: global platform rule packs are readable (${global.rows[0].n})`);
   }
 
   // 2b. Context = A → only A's rows.

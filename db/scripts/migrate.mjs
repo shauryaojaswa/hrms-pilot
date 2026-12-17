@@ -12,7 +12,7 @@ import pg from 'pg';
 const here = dirname(fileURLToPath(import.meta.url));
 const migrationsDir = join(here, '..', 'migrations');
 const databaseUrl =
-  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:5432/hrms';
+  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 

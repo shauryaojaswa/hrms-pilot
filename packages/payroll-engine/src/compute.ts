@@ -99,20 +99,38 @@ function applyRounding(value: Decimal, policy: RoundingPolicy): Paise {
   }
 }
 
+/**
+ * The statutory period a PT slab is actually tested against.
+ *  HALF_YEARLY → Apr–Sep or Oct–Mar (the Indian financial half-years).
+ *  ANNUAL      → the financial year, Apr–Mar.
+ * Used to detect employees whose actual income for the basis period cannot be
+ * projected from a single month's wages.
+ */
+function basisPeriodFor(
+  slabBasis: 'MONTHLY' | 'HALF_YEARLY' | 'ANNUAL',
+  periodEnd: string,
+): { from: string; to: string } | null {
+  const year = Number(periodEnd.slice(0, 4));
+  const month = monthOf(periodEnd);
+  if (slabBasis === 'HALF_YEARLY') {
+    return month >= 4 && month <= 9
+      ? { from: `${year}-04-01`, to: `${year}-09-30` }
+      : { from: `${year}-10-01`, to: `${year + 1}-03-31` };
+  }
+  if (slabBasis === 'ANNUAL') {
+    return month >= 4
+      ? { from: `${year}-04-01`, to: `${year + 1}-03-31` }
+      : { from: `${year - 1}-04-01`, to: `${year}-03-31` };
+  }
+  return null;
+}
+
 export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   const engineVersion = input.engineVersion ?? ENGINE_VERSION;
   const { snapshot, period, policy } = input;
   const lines: PayrollLine[] = [];
   const exceptions: PayrollException[] = [];
   const versions: Record<string, string> = {};
-
-  const inputHash = hashObject({
-    snapshot,
-    period,
-    policy,
-    rulePacks: input.rulePacks,
-    engineVersion,
-  });
 
   // ── 1. Period arithmetic ────────────────────────────────────────────────
   const math = computePeriodMath(period, snapshot, policy);
@@ -141,6 +159,42 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   const lwfPack = resolveRulePack<LwfPayload>(input.rulePacks, 'LWF', asOf, snapshot.state);
   const gratuityPack = resolveRulePack<GratuityPayload>(input.rulePacks, 'GRATUITY', asOf);
   const bonusPack = resolveRulePack<BonusPayload>(input.rulePacks, 'BONUS', asOf);
+
+  // PF and ESI can change MID-PERIOD (the 17 Sep 2026 ceiling change), so they
+  // resolve to a list of segments rather than a single pack.
+  const pfSegments = resolveRulePackSegments<PfPayload>(
+    input.rulePacks,
+    'PF',
+    period.periodStart,
+    period.periodEnd,
+  );
+  const esiSegments = resolveRulePackSegments<EsiPayload>(
+    input.rulePacks,
+    'ESI',
+    period.periodStart,
+    period.periodEnd,
+  );
+
+  // The input hash pins the ACTUAL law applied — not the tenant's whole pack
+  // library. Two tenants running identical data under identical packs now share
+  // an inputHash, and a pack change that does not affect this employee leaves
+  // the hash untouched.
+  const inputHash = hashObject({
+    snapshot,
+    period,
+    policy,
+    engineVersion,
+    appliedPacks: {
+      WAGES: wagesPack,
+      TDS: tdsPack,
+      PT: ptPack,
+      LWF: lwfPack,
+      GRATUITY: gratuityPack,
+      BONUS: bonusPack,
+      PF: pfSegments.map((segment) => segment.pack),
+      ESI: esiSegments.map((segment) => segment.pack),
+    },
+  });
 
   versions.WAGES = wagesPack.version;
   versions.TDS = tdsPack.version;
@@ -397,12 +451,6 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     return allocations;
   };
 
-  const pfSegments = resolveRulePackSegments<PfPayload>(
-    input.rulePacks,
-    'PF',
-    period.periodStart,
-    period.periodEnd,
-  );
   versions.PF = pfSegments.map((s) => s.pack.version).join('+');
   const pfAllocated = allocate(
     wages.statutoryWagesPaise,
@@ -422,12 +470,6 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   });
   lines.push(...pf.lines);
 
-  const esiSegments = resolveRulePackSegments<EsiPayload>(
-    input.rulePacks,
-    'ESI',
-    period.periodStart,
-    period.periodEnd,
-  );
   versions.ESI = esiSegments.map((s) => s.pack.version).join('+');
   // The ESI base is a DATA choice: the Code says s.2(88) wages, the (stale)
   // ESIC portal still says gross including HRA/OT/conveyance.
@@ -470,6 +512,36 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     pack: ptPack,
   });
   lines.push(...pt.lines);
+  if (pt.variantFallback) {
+    exceptions.push({
+      code: 'PT_VARIANT_FALLBACK',
+      severity: 'WARNING',
+      message:
+        `No professional-tax variant matched gender "${snapshot.pt.gender}" / age ` +
+        `${snapshot.pt.ageYears === null ? 'unknown' : snapshot.pt.ageYears.toString()}. The default ` +
+        'variant was applied — correct the employee master data before approving the run.',
+    });
+  }
+  if (pt.slabBasis !== 'MONTHLY' && pt.amountPaise > ZERO) {
+    const basis = basisPeriodFor(pt.slabBasis, period.periodEnd);
+    const partialService =
+      basis !== null &&
+      ((snapshot.joinDate > basis.from) ||
+        (snapshot.exitDate !== null && snapshot.exitDate < basis.to));
+    const lopAffectsBasis = math.lopDays.gt(0);
+    if (partialService || lopAffectsBasis) {
+      exceptions.push({
+        code: 'PT_BASIS_PROJECTED',
+        severity: 'WARNING',
+        message:
+          `Professional tax was assessed on ${pt.slabBasis.toLowerCase()} income projected from this ` +
+          'month (×6 / ×12)' +
+          (partialService ? ' and the employee was not in service for the whole basis period' : '') +
+          (lopAffectsBasis ? ' and the month carries loss of pay' : '') +
+          '. Verify the slab against the actual income for that period.',
+      });
+    }
+  }
 
   lines.push(
     ...computeLwf({
@@ -720,6 +792,18 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   };
 }
 
+/** Per-state establishment-level LWF minimum check for one run. */
+export interface LwfEstablishmentMinimum {
+  state: string;
+  packVersion: string;
+  /** Statutory minimum employer contribution per establishment per period. */
+  minimumPaise: Paise;
+  /** What the per-employee collection came to. */
+  collectedPaise: Paise;
+  /** Top-up the employer still owes to reach the minimum. */
+  shortfallPaise: Paise;
+}
+
 export interface RunResult {
   results: PayrollResult[];
   totalGrossPaise: Paise;
@@ -730,8 +814,11 @@ export interface RunResult {
   pfAdminRawPaise: Paise;
   /** Shortfall that must be topped up to meet the establishment minimum (0 when not binding). */
   pfAdminTopUpPaise: Paise;
-  blockers: { employeeCode: string; code: string; message: string }[];
-  warnings: { employeeCode: string; code: string; message: string }[];
+  /** Employer LWF top-ups needed to reach establishment minimums. */
+  lwfEmployerMinTopUpPaise: Paise;
+  lwfEstablishmentMinimums: LwfEstablishmentMinimum[];
+  blockers: { employeeCode: string; code: string; message: string; scope?: string }[];
+  warnings: { employeeCode: string; code: string; message: string; scope?: string }[];
   runHash: string;
 }
 
@@ -740,6 +827,23 @@ export function computePayrollRun(
   inputs: readonly ComputeInput[],
   rulePacks: readonly RulePack[],
 ): RunResult {
+  if (inputs.length === 0) {
+    return {
+      results: [],
+      totalGrossPaise: ZERO,
+      totalDeductionsPaise: ZERO,
+      totalNetPaise: ZERO,
+      totalEmployerPaise: ZERO,
+      pfAdminRawPaise: ZERO,
+      pfAdminTopUpPaise: ZERO,
+      lwfEmployerMinTopUpPaise: ZERO,
+      lwfEstablishmentMinimums: [],
+      blockers: [],
+      warnings: [],
+      runHash: hashObject([]),
+    };
+  }
+
   const results = inputs.map(computeEmployeePayroll);
   const blockers: RunResult['blockers'] = [];
   const warnings: RunResult['warnings'] = [];
@@ -763,6 +867,62 @@ export function computePayrollRun(
     : pfPack.payload.adminMinWithoutMembersPaise;
   const pfAdminTopUpPaise = pfAdminRawPaise < minimum ? ((minimum - pfAdminRawPaise) as Paise) : ZERO;
 
+  // ── Establishment-level LWF minimums ─────────────────────────────────────
+  // Madhya Pradesh (₹2,500) and Chhattisgarh (₹1,500) require the EMPLOYER to
+  // remit at least that much per establishment per half-year, whatever the
+  // per-employee collection came to. The per-employee engine cannot see this —
+  // it is a property of the establishment, so it is settled here.
+  //
+  // ASSUMPTION: one establishment per state per tenant. A tenant running
+  // several establishments in one state must compute the run per establishment
+  // (the API groups by legal entity + work location) — otherwise the minimum
+  // would be under-applied.
+  const byState = new Map<string, { asOf: string; month: number; collected: Paise }>();
+  for (let index = 0; index < results.length; index++) {
+    const snapshot = inputs[index]!.snapshot;
+    const collected =
+      results[index]!.lines.find((l) => l.code === 'LWF_EMPLOYER')?.amountPaise ?? ZERO;
+    const entry = byState.get(snapshot.state) ?? {
+      asOf: inputs[index]!.period.periodEnd,
+      month: monthOf(inputs[index]!.period.periodEnd),
+      collected: ZERO,
+    };
+    entry.collected = (entry.collected + collected) as Paise;
+    byState.set(snapshot.state, entry);
+  }
+
+  const lwfEstablishmentMinimums: LwfEstablishmentMinimum[] = [];
+  let lwfEmployerMinTopUpPaise = ZERO;
+  for (const [state, entry] of byState) {
+    const pack = resolveRulePack<LwfPayload>(rulePacks, 'LWF', entry.asOf, state);
+    const establishmentMinimum = pack.payload.employerMinPerEstablishmentPaise;
+    if (establishmentMinimum === null) continue;
+    if (!pack.payload.chargeMonths.includes(entry.month)) continue;
+    const shortfall =
+      entry.collected < establishmentMinimum
+        ? ((establishmentMinimum - entry.collected) as Paise)
+        : ZERO;
+    lwfEmployerMinTopUpPaise = (lwfEmployerMinTopUpPaise + shortfall) as Paise;
+    lwfEstablishmentMinimums.push({
+      state,
+      packVersion: pack.version,
+      minimumPaise: establishmentMinimum,
+      collectedPaise: entry.collected,
+      shortfallPaise: shortfall,
+    });
+    if (shortfall > ZERO) {
+      warnings.push({
+        employeeCode: '',
+        scope: state,
+        code: 'LWF_ESTABLISHMENT_MINIMUM',
+        message:
+          `Employer LWF collected ${entry.collected.toString()} paise in ${state}, below the ` +
+          `establishment minimum of ${establishmentMinimum.toString()} paise — top up ` +
+          `${shortfall.toString()} paise before remitting (pack ${pack.version}).`,
+      });
+    }
+  }
+
   return {
     results,
     totalGrossPaise: results.reduce((t, r) => (t + r.grossPaise) as Paise, ZERO),
@@ -771,6 +931,8 @@ export function computePayrollRun(
     totalEmployerPaise: results.reduce((t, r) => (t + r.employerContributionsPaise) as Paise, ZERO),
     pfAdminRawPaise,
     pfAdminTopUpPaise,
+    lwfEmployerMinTopUpPaise,
+    lwfEstablishmentMinimums,
     blockers,
     warnings,
     runHash: hashObject(results.map((r) => r.outputHash)),

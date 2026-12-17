@@ -15,10 +15,14 @@ Connection strings (override with env vars):
 
 | Purpose | Variable | Default |
 |---|---|---|
-| Migrations / owner | `DATABASE_URL` | `postgres://postgres:hrms_dev_only@localhost:5432/hrms` |
-| Runtime app | `APP_DATABASE_URL` | `postgres://hrms_app:hrms_app_dev_only@localhost:5432/hrms` |
+| Migrations / owner | `DATABASE_URL` | `postgres://postgres:hrms_dev_only@localhost:55432/hrms` |
+| Runtime app | `APP_DATABASE_URL` | `postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms` |
 
 These credentials exist only in local Docker. Production uses Secrets Manager.
+
+**Host port:** the container is published on **55432**, not 5432, because this machine already runs a
+native `postgresql-x64-17` service on 5432. Both can run side by side; point `DATABASE_URL` at
+whichever you intend to use.
 
 ## No Docker? (Windows Home / virtualization disabled)
 

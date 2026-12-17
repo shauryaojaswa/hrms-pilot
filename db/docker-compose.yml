@@ -7,7 +7,10 @@ services:
       POSTGRES_PASSWORD: hrms_dev_only
       POSTGRES_DB: hrms
     ports:
-      - "5432:5432"
+      # Host port 55432: this machine already runs a native postgresql-x64-17
+      # service on 5432. The container keeps 5432 INSIDE; only the published
+      # host port differs, so the two coexist.
+      - "55432:5432"
     volumes:
       - hrms_pgdata:/var/lib/postgresql/data
       - ./init/00-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
