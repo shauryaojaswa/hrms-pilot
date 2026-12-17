@@ -97,13 +97,14 @@ try {
   // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004) + 1 (0008: outbox_dead_letter)
   // + 1 (0009: tds_declarations) + 2 (0010: disbursement_batches, disbursement_lines)
   // + 1 (0010: notifications) + 2 (0023: reconciliation_imports, reconciliation_differences)
-  // + 1 (0024: salary_revision_arrears) + 2 (0028: compliance_calendar_items, compliance_filings).
+  // + 1 (0024: salary_revision_arrears) + 2 (0028: compliance_calendar_items, compliance_filings)
+  // + 2 (0030: employee_loans, employee_loan_instalments).
   // 0026 added columns to payroll_runs, not a table.
   // `tenants` uses `id` as its tenant key and is covered by the isolation checks
   // below. The identity tables (app_sessions, oauth_auth_requests) are NOT tenant
   // tables: they are listed and checked separately. Update this constant in the
   // same PR as any new table.
-  check(structure.rows.length === 45, `found ${structure.rows.length} tenant-scoped tables (expected 45)`);
+  check(structure.rows.length === 47, `found ${structure.rows.length} tenant-scoped tables (expected 47)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);

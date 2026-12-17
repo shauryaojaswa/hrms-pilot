@@ -399,7 +399,10 @@ export class PayrollService {
         throw new BadRequestException(`run is ${run.status}; only an APPROVED run can be locked`);
       }
 
-      const statements = await client.query<{ net_paisa: string; result: Record<string, unknown> | null }>(
+      const statements = await client.query<{
+        net_paisa: string;
+        result: Record<string, unknown> | null;
+      }>(
         `SELECT net_paisa, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
         [context.tenantId, runId],
       );
@@ -491,11 +494,23 @@ export class PayrollService {
       // Financial gates: blockers, negative net, invalid state handled above.
       const stmts = await client.query<{
         net_paisa: string;
+        employee_id: string;
         result: Record<string, unknown> | null;
       }>(
-        `SELECT net_paisa, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
+        `SELECT net_paisa, employee_id, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
         [context.tenantId, runId],
       );
+      // The employees in this run, and the month it pays: the loan instalments
+      // due in that month are the ones it deducted.
+      const employeeIds = [...new Set(stmts.rows.map((row) => row.employee_id))];
+      const period = await client.query<{ month: string }>(
+        `SELECT to_char(p.start_date, 'YYYY-MM') AS month
+           FROM payroll_periods p
+           JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.period_id = p.id
+          WHERE r.tenant_id = $1 AND r.id = $2`,
+        [context.tenantId, runId],
+      );
+      const periodMonth = period.rows[0]?.month ?? '';
       let totalNet = 0n;
       const blockers: { employeeCode: string; code: string; message: string }[] = [];
       const warnings: { employeeCode: string; code: string; message: string }[] = [];
@@ -536,6 +551,23 @@ export class PayrollService {
       if (totalNet < 0n) {
         throw new BadRequestException('run has a negative net pay and cannot be approved');
       }
+      // The loan instalments this month deducted are now deducted: the money
+      // is committed. Marking them in the SAME transaction as the approval is
+      // what makes it exactly once - a recomputation before the approval still
+      // includes the instalment, and no month can deduct it twice.
+      await client.query(
+        `UPDATE employee_loan_instalments li
+            SET deducted = true, deducted_run_id = $3
+           FROM employee_loans l
+          WHERE li.tenant_id = $1
+            AND l.tenant_id = li.tenant_id
+            AND l.id = li.loan_id
+            AND l.status = 'ACTIVE'
+            AND l.employee_id = ANY($2::uuid[])
+            AND li.deducted = false
+            AND to_char(li.due_date, 'YYYY-MM') = $4`,
+        [context.tenantId, employeeIds, runId, periodMonth],
+      );
       await client.query(
         `UPDATE payroll_runs
             SET status = 'APPROVED', approved_by = $3, approved_at = now()

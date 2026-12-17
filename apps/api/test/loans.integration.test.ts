@@ -46,8 +46,8 @@ async function seedEmployee(tenantId: string, code: string) {
 
 beforeAll(async () => {
   await owner.connect();
-  tenantA = (await owner.query(`SELECT provision_tenant('loan_tenant_a') AS id`)).rows[0].id;
-  tenantB = (await owner.query(`SELECT provision_tenant('loan_tenant_b') AS id`)).rows[0].id;
+  tenantA = (await owner.query(`SELECT provision_tenant('it_loan_tenant_a') AS id`)).rows[0].id;
+  tenantB = (await owner.query(`SELECT provision_tenant('it_loan_tenant_b') AS id`)).rows[0].id;
   employeeA = await seedEmployee(tenantA, 'E1');
   employeeB = await seedEmployee(tenantB, 'E2');
 
@@ -124,7 +124,7 @@ describe('loans', () => {
       method: 'POST',
       tenantId: tenantA, userId: USER_1, roles: ['hr.write'],
     });
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(201);
     expect(res.json.status).toBe('CLOSED');
   });
 
@@ -156,5 +156,129 @@ describe('loans', () => {
       body: { principalPaise: '100', instalmentCount: 2, firstDeductionMonth: '2026-01' },
     });
     expect(res.status).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe('the loan instalment in a payroll run', () => {
+  it('the instalment is deducted exactly once', async () => {
+    // The employee needs a salary and a month of attendance to be paid at all.
+    const structure = (
+      await owner.query(
+        `INSERT INTO salary_structures (tenant_id, name, status) VALUES ($1, 'Loan Standard', 'PUBLISHED') RETURNING id`,
+        [tenantB],
+      )
+    ).rows[0].id;
+    await owner.query(
+      `INSERT INTO employee_salary_versions
+         (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from)
+       VALUES ($1, $2, $3, '24000000', $4::jsonb, '2026-07-01')`,
+      [
+        tenantB,
+        employeeB,
+        structure,
+        JSON.stringify({
+          components: [
+            {
+              code: 'BASIC',
+              name: 'Basic',
+              kind: 'EARNING',
+              source: 'FIXED',
+              rounding: 'PAISE_HALF_UP',
+              prorate: true,
+              balancing: false,
+              character: 'BASIC',
+              exemptUnder: 'NONE',
+            },
+          ],
+          monthly: { BASIC: '24000000' },
+        }),
+      ],
+    );
+    for (let day = 1; day <= 31; day++) {
+      await owner.query(
+        `INSERT INTO attendance_days
+           (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version)
+         VALUES ($1, $2, $3, 'PRESENT', 480, 0, 'test')`,
+        [tenantB, employeeB, `2026-07-${String(day).padStart(2, '0')}`],
+      );
+    }
+
+    // A loan of Rs 1,200 over 12 months at no interest: Rs 100 a month.
+    const loan = await call(`/v1/employees/${employeeB}/loans`, {
+      method: 'POST',
+      tenantId: tenantB,
+      userId: USER_1,
+      roles: ['hr.write'],
+      body: {
+        principalPaise: '120000',
+        interestRateBps: 0,
+        instalmentCount: 12,
+        firstDeductionMonth: '2026-07',
+      },
+    });
+    expect(loan.status, JSON.stringify(loan.json)).toBe(201);
+    const instalments = loan.json.schedule ?? loan.json.instalments ?? [];
+    expect(instalments.length).toBe(12);
+    expect(instalments[0].totalPaise).toBe('10000');
+
+    // July: the run deducts the July instalment.
+    const run = await call('/v1/payroll/runs?sync=true', {
+      method: 'POST',
+      tenantId: tenantB,
+      userId: USER_1,
+      roles: ['payroll.run'],
+      body: {
+        period: { periodStart: '2026-07-01', periodEnd: '2026-07-31', financialYear: '2026-27' },
+        employeeIds: [employeeB],
+      },
+    });
+    expect(run.status, JSON.stringify(run.json)).toBe(201);
+    const detail = await call(`/v1/payroll/runs/${run.json.runId}`, {
+      tenantId: tenantB,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    const statement = detail.json.results?.[0] ?? detail.json.statements?.[0];
+    const emi = (statement.lines ?? []).find((l: any) => /loan/i.test(String(l.code)));
+    expect(emi, JSON.stringify((statement.lines ?? []).map((l: any) => l.code))).toBeTruthy();
+    expect(emi.amountPaise).toBe('10000');
+
+    // Before the approval the instalment is not deducted yet: a recomputation
+    // must still include it.
+    const before = await owner.query(
+      `SELECT deducted FROM employee_loan_instalments
+        WHERE tenant_id = $1 AND due_date = '2026-07-01'`,
+      [tenantB],
+    );
+    expect(before.rows[0].deducted).toBe(false);
+
+    // The approval commits it.
+    const warningCodes = [
+      ...new Set((detail.json.run?.warnings ?? []).map((w: any) => String(w.code))),
+    ];
+    const approved = await call(`/v1/payroll/runs/${run.json.runId}/approve`, {
+      method: 'POST',
+      tenantId: tenantB,
+      userId: USER_2,
+      roles: ['payroll.approve'],
+      body: { acknowledgedWarnings: warningCodes },
+    });
+    expect(approved.status, JSON.stringify(approved.json)).toBe(201);
+
+    const after = await owner.query(
+      `SELECT deducted, deducted_run_id FROM employee_loan_instalments
+        WHERE tenant_id = $1 AND due_date = '2026-07-01'`,
+      [tenantB],
+    );
+    expect(after.rows[0].deducted).toBe(true);
+    expect(after.rows[0].deducted_run_id).toBe(run.json.runId);
+
+    // The August instalment is still waiting: it is a different instalment.
+    const august = await owner.query(
+      `SELECT deducted FROM employee_loan_instalments
+        WHERE tenant_id = $1 AND due_date = '2026-08-01'`,
+      [tenantB],
+    );
+    expect(august.rows[0].deducted).toBe(false);
   });
 });
