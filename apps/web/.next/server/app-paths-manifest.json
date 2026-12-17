@@ -1,0 +1,22 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/attendance/[employeeId]/page": "app/attendance/[employeeId]/page.js",
+  "/attendance/import/page": "app/attendance/import/page.js",
+  "/attendance/punches/page": "app/attendance/punches/page.js",
+  "/attendance/page": "app/attendance/page.js",
+  "/employees/[id]/page": "app/employees/[id]/page.js",
+  "/employees/[id]/salary/page": "app/employees/[id]/salary/page.js",
+  "/employees/[id]/tds/page": "app/employees/[id]/tds/page.js",
+  "/employees/new/page": "app/employees/new/page.js",
+  "/attendance/lock/page": "app/attendance/lock/page.js",
+  "/employees/page": "app/employees/page.js",
+  "/login/page": "app/login/page.js",
+  "/page": "app/page.js",
+  "/payroll/page": "app/payroll/page.js",
+  "/payroll/preview/page": "app/payroll/preview/page.js",
+  "/payroll/runs/[id]/page": "app/payroll/runs/[id]/page.js",
+  "/setup/entities/page": "app/setup/entities/page.js",
+  "/setup/departments/page": "app/setup/departments/page.js",
+  "/setup/page": "app/setup/page.js",
+  "/setup/locations/page": "app/setup/locations/page.js"
+}

@@ -76,6 +76,76 @@ immutable payroll runs, with tenant isolation enforced by Postgres, not by appli
   tenants → seed → run payroll over HTTP → money persisted → other tenant gets 404 → self-approval
   rejected). Total suite: **3,017 tests green**, typecheck clean.
 
+**Delivered since (API complete)**
+
+- **Every endpoint in the frozen contract** (`docs/architecture/API-CONTRACT.md`): reference data,
+  employees + salary versions (ChangeSet semantics), TDS declarations, attendance (sheet, manual
+  days, CSV import, punches, lock), payroll (preview, runs, approve, lock, statements), payslips
+  (HTML / text / JSON), six statutory exports (ECR, ESI, PT, LWF, 24Q, employee register), bank
+  files with the disbursement state machine, notifications, audit log with chain verification,
+  rule-pack publish, and bulk import (greytHR / Keka / Excel).
+- **Worker** (`apps/worker`): leased, resumable payroll jobs claimed across tenants through a
+  single `SECURITY DEFINER` function; heartbeat every 60s; idempotent writes so a re-claimed job
+  never doubles money.
+- **Shared persistence** (`packages/payroll-runner`): one implementation of "how a run is written",
+  used by both the API and the worker.
+- **Auth**: Cognito JWT verification wired into the tenant guard (dev headers for local work).
+- **Global error mapping**: validation ? 400, unencoded law ? 422, real failures ? 500 without
+  internals.
+- **Container build** (`Dockerfile`): multi-stage, app-selectable (`--build-arg APP=api|worker`),
+  non-root runtime, verified with a real `docker build`.
+
+**Verified**: 3,105 tests green ? typecheck clean ? **85 RLS checks across 39 tenant tables** ?
+the whole month end proven over real HTTP (entity ? location ? employee ? salary version ?
+attendance ? payroll run ? statements) and through the worker.
+
+**Remaining**
+
+- Finish the web modules (employees, attendance, setup) and run `next build` over the whole app.
+- AWS `ap-south-1`: apply the Terraform (`infra/terraform/`, minimum-cost pilot shape per
+  ADR-013), DNS + ACM, first deploy, CI on GitHub Actions.
+- The parallel run against the client's real payroll ? the gate that decides the numbers are right.
+- Statutory file formats must be validated against the live EPFO/ESIC/state portals before they are
+  used for a real filing (the export builders are tested against our own expectations, and the
+  reports say so).
+
+**Exit gate:** golden scenarios reproduce the incumbent's last 2 months to ₹0 for every employee
+(within the client's states), output hash stable across runs. **Approx. 1–2 weeks** (mostly the
+client's payroll data + SME time).
+
+---
+
+## Phase 2 — Data layer, tenancy, and API (in progress)
+
+**Goal:** a deployable multi-tenant backend that stores employees, structures, rule-packs, and
+immutable payroll runs, with tenant isolation enforced by Postgres, not by application discipline.
+
+**Delivered so far**
+
+- `db/migrations/0001…0004` — tenants, users, memberships, settings, maker-checker, idempotency,
+  hash-chained audit log, outbox, jobs, org + employees + bitemporal salary versions, biometric
+  devices + punches + attendance days + leave ledger, rule-packs, payroll periods/runs/steps/
+  frozen input snapshots/append-only lines/statements/TDS ledger.
+- RLS pattern on every tenant table: `ENABLE` + `FORCE ROW LEVEL SECURITY`, deny-by-default
+  `app_current_tenant()` predicate, composite tenant-safe FKs, append-only triggers, every index
+  leading with `tenant_id`, `hrms_app` role with no BYPASSRLS and no write rights on append-only
+  tables or tenants.
+- `db/scripts/migrate.mjs` (forward-only, checksum-guarded), `db/scripts/verify-rls.mjs`
+  (structural + live two-tenant isolation proof, rolled back atomically).
+- `db/docker-compose.yml` (Postgres 17 + app role bootstrap) and `db/scripts/dev-bootstrap.ps1`
+  (engine → compose → migrate → verify in one shot).
+- ✅ **Applied and verified against live Postgres 17.12 in Docker** — 8 migrations applied,
+  **81 RLS checks, 0 failures** (all 35 tenant tables force-RLS'd; cross-tenant INSERT/UPDATE/DELETE,
+  cross-tenant FK, append-only enforcement, audit hash chain, privilege boundaries and the
+  worker's one-job-at-a-time cross-tenant claim all verified).
+- ✅ **API slice (`apps/api`, NestJS)** — tenant guard (dev headers now, JWT-ready), every query
+  through a transaction with `set_config('app.tenant_id', …, true)`, rule-pack merge (platform law +
+  tenant overrides), snapshot assembly from employee/salary/attendance rows, payroll preview and
+  immutable persisted runs (frozen inputs, money lines, statements, audit trail), maker-checker
+  approval with role checks. Covered by a **live end-to-end integration test** (provision two
+  tenants → seed → run payroll over HTTP → money persisted → other tenant gets 404 → self-approval
+  rejected). Total suite: **3,017 tests green**, typecheck clean.
+
 **Remaining**
 
 - Worker process: job claiming through `claim_next_job()` (migration 0008 — the only cross-tenant
