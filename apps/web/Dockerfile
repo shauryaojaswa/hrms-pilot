@@ -65,6 +65,14 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3001
 ENV NEXT_TELEMETRY_DISABLED=1
+# Bind every interface, not the container's own name.
+#
+# The standalone server binds `process.env.HOSTNAME`, and in a container that
+# is the container's name - so the image's own health check (which asks
+# 127.0.0.1) could not reach it and the container reported itself unhealthy
+# while serving perfectly well. On Fargate the same setting makes the task
+# answer on its private address, which is what the load balancer targets.
+ENV HOSTNAME=0.0.0.0
 
 # The next user is not root: a container that does not need root is a
 # container that cannot be root.

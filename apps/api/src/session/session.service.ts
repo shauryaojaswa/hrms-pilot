@@ -172,8 +172,19 @@ export class SessionService {
     redirectUri: string;
     code: string;
     codeVerifier: string;
+    /**
+     * Where the token endpoint really is.
+     *
+     * The default is the identity provider's own domain. The override exists
+     * because the browser and the API can reach that domain by different
+     * names - behind a load balancer the browser says `localhost` and the
+     * task says the internal name - and the token exchange must go wherever
+     * the API can actually reach it, while the ISSUER (which is only
+     * compared as a string) stays the one the browser used.
+     */
+    tokenUrl?: string;
   }): Promise<{ idToken?: string; accessToken?: string }> {
-    const tokenUrl = new URL('/oauth2/token', params.domain).toString();
+    const tokenUrl = params.tokenUrl ?? new URL('/oauth2/token', params.domain).toString();
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       client_id: params.clientId,

@@ -282,6 +282,14 @@ resource "aws_ecs_task_definition" "pgbouncer" {
         { name = "DB_PORT", value = "5432" },
         { name = "DB_NAME", value = var.db_name },
         { name = "DB_USER", value = var.db_app_username },
+        # The pooler listens on LISTEN_PORT, and the image defaults it to
+        # 5432 - while the secret's URL and this task's port mapping say 6432.
+        # Without this the deployed pooler listened on 5432 and the API's
+        # DATABASE_URL pointed at a port nobody was listening on: the deployed
+        # API could never have reached its own database. It was found by
+        # running the pooler locally, which is what the local production
+        # stack is for.
+        { name = "LISTEN_PORT", value = tostring(local.pgbouncer_port) },
         # Transaction pooling is mandatory: the app issues
         # SET LOCAL app.tenant_id per transaction, and session-level state
         # must never leak between clients.

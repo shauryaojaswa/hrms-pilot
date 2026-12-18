@@ -64,6 +64,7 @@ services:
       # must never leak between clients.
       DB_HOST: db
       DB_PORT: "5432"
+      LISTEN_PORT: "6432"
       DB_NAME: hrms
       DB_USER: hrms_app
       DB_PASSWORD: hrms_app_dev_only
@@ -77,13 +78,39 @@ services:
       SERVER_RESET_QUERY: DISCARD ALL
       LOG_CONNECTIONS: "0"
       LOG_DISCONNECTIONS: "0"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U hrms_app || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  oidc:
+    image: node:22-alpine
+    container_name: hrms-local-oidc
+    working_dir: /app
+    command:
+      - node
+      - tools/oidc-stand-in.mjs
+      - --port
+      - "8443"
+      - --issuer
+      - http://localhost:8443
+    volumes:
+      # The stand-in is a development tool, not part of the product: it is
+      # mounted read-only and it never runs in a deployed environment.
+      - ../tools:/app/tools:ro
+    ports:
+      - "8443:8443"
 
   api:
     image: hrms-api:local
+    restart: unless-stopped
     container_name: hrms-local-api
     command: ["node", "dist/api.js"]
     depends_on:
       pgbouncer:
+        condition: service_healthy
+      oidc:
         condition: service_started
     environment:
       # --- the production environment contract, in full ---------------------
@@ -98,29 +125,38 @@ services:
       # The identity provider is the local stand-in. The issuer is the same
       # string for the browser and for this container, because
       # host.docker.internal resolves on both.
-      COGNITO_DOMAIN: ${OIDC_ISSUER:-http://host.docker.internal:8443}
-      COGNITO_ISSUER: ${OIDC_ISSUER:-http://host.docker.internal:8443}
-      COGNITO_JWKS_URL: ${OIDC_ISSUER:-http://host.docker.internal:8443}/.well-known/jwks.json
-      API_PUBLIC_URL: http://localhost:3000
-      WEB_APP_URL: http://localhost:3001
+      # The browser opens the hosted UI on the host port; the API reaches
+      # the same provider by its name inside the network. The ISSUER is only
+      # compared as a string, so it is the one the browser used.
+      COGNITO_DOMAIN: http://localhost:8443
+      COGNITO_ISSUER: http://localhost:8443
+      COGNITO_JWKS_URL: http://oidc:8443/.well-known/jwks.json
+      COGNITO_TOKEN_URL: http://oidc:8443/oauth2/token
+      API_PUBLIC_URL: http://api.payroll.localhost:3000
+      WEB_APP_URL: http://payroll.localhost:3001
       SESSION_SECRET: ${SESSION_SECRET:?run infra/scripts/init-local-stack.ps1 first}
       HRMS_IDENTIFIER_ENCRYPTION_KEY: ${HRMS_IDENTIFIER_ENCRYPTION_KEY:?run infra/scripts/init-local-stack.ps1 first}
-      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-payroll.localhost}
       S3_BUCKET: hrms-local-documents
       AWS_REGION: ap-south-1
-      CORS_ORIGINS: http://localhost:3001
+      CORS_ORIGINS: http://payroll.localhost:3001
+      # The documents (payslips, letters) are written to the container's own
+      # disk: there is no S3 locally, and the deployed shape stores them in
+      # the bucket.
+      DOCUMENT_STORE_PATH: /tmp/documents
     ports:
       - "3000:3000"
 
   worker:
     image: hrms-api:local
+    restart: unless-stopped
     container_name: hrms-local-worker
     # The SAME image as the API, with a different command: that is how the
     # deployed worker task runs (infra/terraform/ecs.tf).
     command: ["node", "dist/worker.js"]
     depends_on:
       pgbouncer:
-        condition: service_started
+        condition: service_healthy
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://postgres:hrms_dev_only@db:5432/hrms
@@ -140,7 +176,7 @@ services:
     container_name: hrms-local-web
     environment:
       PORT: "3001"
-      NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+      NEXT_PUBLIC_API_BASE_URL: http://api.payroll.localhost:3000
     ports:
       - "3001:3001"
 

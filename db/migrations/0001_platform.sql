@@ -141,15 +141,14 @@ CREATE TABLE maker_checker_requests (
 );
 CREATE INDEX maker_checker_pending_idx ON maker_checker_requests (tenant_id, status, created_at);
 
-CREATE TABLE idempotency_keys (
-  tenant_id     uuid NOT NULL REFERENCES tenants(id),
-  key           text NOT NULL,
-  request_hash  text NOT NULL,
-  response      jsonb,
-  status        text NOT NULL DEFAULT 'IN_PROGRESS' CHECK (status IN ('IN_PROGRESS', 'COMPLETED', 'FAILED')),
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (tenant_id, key)
-);
+-- The idempotency keys are NOT created here: migration 0045 owns that table,
+-- with the shape the code actually uses (the response status and body, kept
+-- apart). It used to be created here as well, which meant a FRESH database
+-- - a new deployment, a new environment, a rebuild - failed at 0045 with
+-- "relation idempotency_keys already exists" and every migration after it
+-- (the rate limits, the manager scope) never ran. The databases that had
+-- been migrated before 0045 existed were fine, which is why only a fresh
+-- install broke. The table is created once, by its own migration.
 
 -- ───────────────────────── audit log (append-only, hash-chained) ─────────────────────────
 
@@ -222,7 +221,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY[
-    'users', 'memberships', 'tenant_settings', 'maker_checker_requests', 'idempotency_keys',
+    'users', 'memberships', 'tenant_settings', 'maker_checker_requests',
     'audit_log', 'outbox', 'jobs'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);

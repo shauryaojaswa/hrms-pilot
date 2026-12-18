@@ -46,15 +46,51 @@ COPY apps/api ./apps/api
 COPY apps/worker ./apps/worker
 
 ENV APP=${APP}
-RUN npx esbuild "apps/${APP}/src/main.ts" \
+# The workspace packages are FIRST-PARTY code and must be IN the bundle.
+#
+# They point their package.json "main" at TypeScript sources
+# (packages/*/src/index.ts), so leaving them external - which is what
+# `--packages=external` does to every bare specifier - produced an image
+# that could not start: Node resolved @hrms/payroll-runner to a .ts file and
+# refused it. The image was never run in CI either (there is no remote), so
+# the defect shipped.
+#
+# So the first-party packages are ALIASED to their sources, which esbuild
+# compiles into the bundle, and everything else - the Nest tree, pg, jose -
+# stays external and comes from the runtime stage's node_modules.
+#
+# BOTH bundles are built: the API and the worker are the SAME image with a
+# different command (infra/terraform/ecs.tf runs `node dist/worker.js`), so an
+# image carrying only the API's bundle cannot start the worker at all.
+RUN npx esbuild "apps/api/src/main.ts" \
   --bundle \
   --platform=node \
   --target=node22 \
   --format=esm \
-  --outfile="dist/${APP}.js" \
+  --outfile="dist/api.js" \
   --packages=external \
+  --alias:@hrms/money=./packages/money/src/index.ts \
+  --alias:@hrms/payroll-engine=./packages/payroll-engine/src/index.ts \
+  --alias:@hrms/payroll-runner=./packages/payroll-runner/src/index.ts \
+  --alias:@hrms/attendance-sheet=./packages/attendance-sheet/src/index.ts \
+  --alias:@hrms/importers=./packages/importers/src/index.ts \
+  --alias:@hrms/payslip=./packages/payslip/src/index.ts \
   --log-level=warning \
-  && node -e "const fs=require('fs');const p='dist/'+process.env.APP+'.js';if(!fs.existsSync(p)){console.error('bundle missing: '+p);process.exit(1)};console.log('bundle ok: '+p+' ('+fs.statSync(p).size+' bytes)')"
+  && npx esbuild "apps/worker/src/main.ts" \
+  --bundle \
+  --platform=node \
+  --target=node22 \
+  --format=esm \
+  --outfile="dist/worker.js" \
+  --packages=external \
+  --alias:@hrms/money=./packages/money/src/index.ts \
+  --alias:@hrms/payroll-engine=./packages/payroll-engine/src/index.ts \
+  --alias:@hrms/payroll-runner=./packages/payroll-runner/src/index.ts \
+  --alias:@hrms/attendance-sheet=./packages/attendance-sheet/src/index.ts \
+  --alias:@hrms/importers=./packages/importers/src/index.ts \
+  --alias:@hrms/payslip=./packages/payslip/src/index.ts \
+  --log-level=warning \
+  && node -e "const fs=require('fs');for(const a of ['api','worker']){const p='dist/'+a+'.js';if(!fs.existsSync(p)){console.error('bundle missing: '+p);process.exit(1)}const src=fs.readFileSync(p,'utf8');if(/from\s*[\"']@hrms\//.test(src)){console.error('the '+a+' bundle still imports a workspace package at runtime');process.exit(1)}console.log('bundle ok: '+p+' ('+fs.statSync(p).size+' bytes)')}"
 
 # ---------------------------------------------------------------------------
 # Runtime: production dependencies only, non-root
@@ -81,7 +117,8 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
     --workspace=@hrms/importers --workspace=@hrms/payslip
 
-COPY --from=build /app/dist/${APP}.js ./dist/${APP}.js
+COPY --from=build /app/dist/api.js ./dist/api.js
+COPY --from=build /app/dist/worker.js ./dist/worker.js
 
 # The app role needs no privileges: run as the image's built-in non-root user.
 USER node

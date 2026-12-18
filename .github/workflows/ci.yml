@@ -98,6 +98,17 @@ jobs:
       - name: Run migrations
         run: npm run db:migrate
 
+      # A FRESH database must migrate cleanly.
+      #
+      # The chain had a hole that no existing database could see: migration
+      # 0001 created the idempotency_keys table and migration 0045 created it
+      # again, so a brand-new database - a new deployment, a new environment -
+      # failed at 0045 and every migration after it never ran. The databases
+      # here had been migrated for months, so the hole was invisible. This
+      # step creates an empty database and migrates it from zero.
+      - name: Fresh database migrates cleanly
+        run: node db/scripts/fresh-migrate-check.mjs
+
       - name: Verify RLS
         run: npm run db:verify
 
@@ -133,15 +144,58 @@ jobs:
       - name: Smoke test image
         run: |
           if [ "${{ matrix.app }}" = "api" ]; then
+            # The image is started with the PRODUCTION environment contract.
+            # A dev-mode smoke test passes on an image that cannot start in
+            # production: the production contract is fourteen variables, and a
+            # missing one must fail the build here rather than at 3 a.m. in the
+            # pilot. (The image that shipped could not start AT ALL - it
+            # resolved a workspace package to its TypeScript source. The
+            # bundle now carries the first-party packages, and this step is
+            # what would have caught it.)
             docker run -d --name smoke -p 3000:3000 \
-              -e NODE_ENV=development \
+              -e NODE_ENV=production \
               -e PORT=3000 \
-              -e AUTH_MODE=dev \
+              -e PG_POOL_MAX=10 \
+              -e AUTH_MODE=jwt \
               -e DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
               -e APP_DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
+              -e COGNITO_USER_POOL_ID=ci_local \
+              -e COGNITO_CLIENT_ID=ci-client \
+              -e COGNITO_DOMAIN=http://localhost:8443 \
+              -e COGNITO_ISSUER=http://localhost:8443 \
+              -e API_PUBLIC_URL=http://localhost:3000 \
+              -e WEB_APP_URL=http://localhost:3001 \
+              -e SESSION_SECRET=ci-session-secret-value-not-used \
+              -e HRMS_IDENTIFIER_ENCRYPTION_KEY=Y2ludmVudGlmaWVyLWtleS1ub3QtdXNlZC1pbi1wcm9kdWN0aW9u \
+              -e S3_BUCKET=ci-bucket \
+              -e AWS_REGION=ap-south-1 \
+              -e CORS_ORIGINS=http://localhost:3001 \
               hrms-api:ci
-            sleep 5
+            sleep 10
             curl -fsS http://localhost:3000/health
+            # And it must NOT accept the dev headers: in jwt mode they are not
+            # an identity.
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H 'x-tenant-id: 222baa86-61b7-48ad-8c85-64c4a8d9c904' \
+              -H 'x-user-id: 11111111-1111-4111-8111-111111111111' \
+              -H 'x-roles: hr.view' http://localhost:3000/v1/employees)
+            test "$code" = "401" -o "$code" = "403"
+          elif [ "${{ matrix.app }}" = "worker" ]; then
+            docker run -d --name smoke \
+              -e NODE_ENV=production \
+              -e DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
+              -e APP_DATABASE_URL=postgres://postgres:postgres@host.docker.internal:5432/hrms \
+              -e PG_POOL_MAX=5 \
+              -e PAYROLL_QUEUE=payroll_jobs \
+              -e SESSION_SECRET=ci-session-secret-value-not-used \
+              -e HRMS_IDENTIFIER_ENCRYPTION_KEY=Y2ludmVudGlmaWVyLWtleS1ub3QtdXNlZC1pbi1wcm9kdWN0aW9u \
+              -e S3_BUCKET=ci-bucket \
+              -e AWS_REGION=ap-south-1 \
+              hrms-api:ci node dist/worker.js
+            sleep 10
+            # The worker must say it is alive, or it is a container that
+            # starts and does nothing.
+            docker logs smoke 2>&1 | grep -q "worker alive"
           elif [ "${{ matrix.app }}" = "web" ]; then
             docker run -d --name smoke -p 3001:3001 \
               -e NODE_ENV=production \

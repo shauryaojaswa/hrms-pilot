@@ -143,6 +143,7 @@ export class AuthController {
         redirectUri,
         code,
         codeVerifier: verifier,
+        tokenUrl: process.env.COGNITO_TOKEN_URL || undefined,
       });
     } catch {
       throw new UnauthorizedException('token_exchange_failed');
