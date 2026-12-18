@@ -98,7 +98,15 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 ## 4. Wider HRMS suite (deliberately not started)
 
 Onboarding workflows, confirmation/transfer/separation, document vault, letters,
-tenant administration UI, standard reports, expenses,
+standard reports, expenses,
+
+**Tenant administration is NOT in that list any more.** A client administrator can list the
+tenant's users, bind a user to roles and to a scope (an employee, a legal entity, or neither -
+which is what makes someone a tenant administrator), change a role, deactivate a user (which
+REVOKES their sessions - a deactivated employee must not keep reading their own payslip on an
+old cookie), and read and change the tenant's feature flags, including the ones the rate
+limiter and the bank payment read. Every one of those changes is audited in the same
+transaction as the change itself.
 
 **Manager self-service and the action inbox are NOT in that list any more.** A user bound to an
 employee is the manager of everyone whose `manager_id` is that employee: they see their team with
@@ -120,7 +128,7 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,322 passed**, 52 files |
+| Unit + integration | `npm test` | **3,330 passed**, 53 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **120 checks, 0 failures** |

@@ -122,7 +122,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,322 passing** (52 files) - `npm test` |
+| Tests | **3,330 passing** (53 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
 | Tenant isolation | **120 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
@@ -337,7 +337,7 @@ callback) to match the app client. Details: `infra/README.md`.
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
 | `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap, restore-drill |
 | `infra/scripts/bootstrap-backend.{sh,ps1}` | the ONE-TIME creation of the remote state bucket and the lock table, and the backend file |
-| `apps/web/e2e/` | the 18 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, and one that opens EVERY screen and fails if any of them crashes |
+| `apps/web/e2e/` | the 19 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, and one that opens EVERY screen and fails if any of them crashes |
 | `tests/load/` | the 300-user harness and its artifacts |
 
 ## 9. Known caveats (so nobody is surprised)
