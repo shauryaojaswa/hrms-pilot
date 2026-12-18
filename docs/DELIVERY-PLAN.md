@@ -1,6 +1,6 @@
 # Delivery plan — 5 phases
 
-Status as of **17 Dec 2026**. Scope: a multi-tenant Indian HRMS whose salary engine is correct to
+Status as of **18 Dec 2026**. Scope: a multi-tenant Indian HRMS whose salary engine is correct to
 the paisa from day one, shipping first to one ~200-employee client and then to more tenants without
 a rewrite. Full architecture and rationale: [ARCHITECTURE.md](../ARCHITECTURE.md). Statutory audit
 trail: [ALGORITHMS.md](ALGORITHMS.md).
@@ -40,8 +40,8 @@ every statutory rule traceable to a cited primary source.
 - Encode any of the 6 unencoded states if the client has employees there (currently fail loudly).
 
 **Exit gate:** golden scenarios reproduce the incumbent's last 2 months to ₹0 for every employee
-(within the client's states), output hash stable across runs. **Approx. 1–2 weeks** (mostly the
-client's payroll data + SME time).
+(within the client's states), output hash stable across runs. **The gate is the client's data and the SME's time**, not engineering effort: the
+engine and the harness are ready to run the moment those two arrive.
 
 ---
 
@@ -110,17 +110,17 @@ attendance ? payroll run ? statements) and through the worker.
   reports say so).
 
 **Exit gate:** golden scenarios reproduce the incumbent's last 2 months to ₹0 for every employee
-(within the client's states), output hash stable across runs. **Approx. 1–2 weeks** (mostly the
-client's payroll data + SME time).
+(within the client's states), output hash stable across runs. **The gate is the client's data and the SME's time**, not engineering effort: the
+engine and the harness are ready to run the moment those two arrive.
 
 ---
 
 ---
 
-## Phase 3 - Attendance, leave, and real biometric automation (the gateway and leave are built; the device itself is not)
+## Phase 3 - The web app: the screens a payroll team touches daily (the core screens are built)
 
 **Goal:** everything a 200-person payroll team actually touches daily, fast, on desktop and mobile
-browser.
+browser - one screen per task, with the state of the data visible before anyone acts on it.
 
 **Deliver**
 
@@ -135,11 +135,11 @@ browser.
   in KMS; access audited; DPDP consent/notice fields.
 
 **Exit gate:** UAT script signed off by the client's payroll lead; Lighthouse performance ≥ 90 on
-core screens; zero critical/high findings in an internal security review. **Approx. 3–4 weeks.**
+core screens; zero critical/high findings in an internal security review. **The gate is the device model and its access credentials.**
 
 ---
 
-## Phase 4 - Core HR, ESS, manager workflows, and operational reporting (the privacy workflows are built; the rest is not started)
+## Phase 4 - Attendance, leave, and real biometric automation (the bridge and the leave are built; the device itself is not)
 
 **Goal:** replace manual attendance data with automated biometric-driven attendance feeding the
 engine.
@@ -157,7 +157,7 @@ engine.
 
 **Exit gate:** 30 consecutive days where biometric-derived attendance matches the manual register
 after approved regularizations; payroll computed from biometric attendance equals the Phase 1
-golden output on the same data. **Approx. 3–4 weeks** (device access is the schedule risk).
+golden output on the same data. **The gate is device access** - the model and its credentials - not engineering effort.
 
 ---
 
@@ -180,7 +180,7 @@ golden output on the same data. **Approx. 3–4 weeks** (device access is the sc
 
 **Exit gate:** two consecutive months paid from the new system with zero employee escalations from
 calculation errors; all statutory remittances reconciled; the next tenant can be provisioned in
-< 1 day. **Approx. 3–4 weeks.**
+< 1 day. **The gate is the device model and its access credentials.**
 
 ---
 
@@ -188,19 +188,20 @@ calculation errors; all statutory remittances reconciled; the next tenant can be
 
 | Phase | Content | Status |
 |---|---|---|
-| **1** | Salary engine + verified rules (all states) | **Core done** — 2,979 engine tests; 6 states deliberately unencoded, loudly |
-| **2** | DB/RLS + API + the AWS shape | **Code done** — 22 migrations, 99 RLS checks, 3,164 tests, 9 browser journeys green; **the apply is waiting on AWS credentials** |
-| **3** | Next.js web app | **Core done** — the journeys a payroll team touches; the wider HRMS modules are deliberately not started |
-| **4** | Biometric attendance | **The bridge exists** (punches → day sheet); the device gateway waits on the device model and credentials |
-| **5** | Parallel run, go-live, tenant #2+ | **The comparison workspace is built** (import the incumbent, classify every difference, sign the report); **the client's own file and the portal/bank validation are human inputs** |
+| **1** | Salary engine + verified rules (all states) | **Core done** — 2,984 engine tests; 6 states deliberately unencoded, loudly |
+| **2** | DB/RLS + API + the AWS shape | **Code done** — 42 migrations, 119 RLS checks, 3,281 tests, 11 browser journeys green; **the apply is waiting on AWS credentials** |
+| **3** | The web app: the screens a payroll team touches daily | **Core done** — 11 browser journeys green: employee master, salary, attendance, payroll run with the variance report, payslips, devices, compliance, reconciliation, the pre-flight report, the audit trail and the employee self-service. Recruitment, performance and assets are deliberately out of scope |
+| **4** | Attendance, leave and real biometric automation | **The bridge exists** (punches → day sheet → payroll; the weekly off comes from the roster; a cross-midnight punch belongs to the day the shift started); the device itself waits on the model and credentials |
+| **5** | Parallel run, go-live, tenant #2+ | **The comparison workspace is built and rehearsed twice** (import the incumbent, classify every difference, sign the report); **the client's own file and the portal/bank validation are human inputs** |
 
 **What is left is mostly not engineering:** AWS credentials and a domain, the client's employee master
 and two or three months of incumbent payroll, a payroll SME for the flagged rules, a biometric
 device, and the bank and portal templates. The engineering that remains is listed with its next
 action in [FEATURE-MATRIX.md](FEATURE-MATRIX.md).
 
-Phase 2 and 3 can partially overlap once the API contract is frozen; Phase 4 device work can start
-in parallel from week 3 of Phase 2 if device model and credentials are available. Cost to run
+Phase 2 and 3 can partially overlap once the API contract is frozen, and the Phase 4 device work can
+start in parallel as soon as the device model and credentials are available - neither waits on the
+other. What no phase can start without is listed as an external input, not as a schedule. Cost to run
 v1 stays in the ₹6–18k/month band in ARCHITECTURE.md §14 (lean pre-revenue variant → Fargate/RDS
 production shape once client #1 signs).
 

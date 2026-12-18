@@ -63,6 +63,13 @@ We accept that recommendation as the honest reading of the evidence. It is a
 commercial decision for the user, not an engineering one, so it is recorded here
 rather than acted on unilaterally.
 
+**The user decided on 18 Dec 2026: keep building to pilot.** The buy option is
+retained as a fallback, not as the plan — if the parallel run against the
+client's incumbent shows unexplained differences after two cycles, the HYBRID
+recommendation is reopened with that evidence. Until then the master brief
+stands: close the remaining engineering gates, run the parallel rehearsal, and
+do not treat a competitor's feature list as a roadmap.
+
 ## Decision
 
 ### Integrate now (pure engineering, unblocked, closes a real gap)

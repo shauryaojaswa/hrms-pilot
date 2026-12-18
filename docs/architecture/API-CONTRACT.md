@@ -112,6 +112,9 @@ GET    /v1/payroll/runs/:id                       → { run, lines, statements }
 POST   /v1/payroll/runs/:id/approve  (payroll.approve) → RunSummary
 POST   /v1/payroll/runs/:id/lock     (payroll.approve) → RunSummary
 GET    /v1/payroll/statements/:employeeId?runId=  → statement + lines
+GET    /v1/payroll/runs/:id/variance  (payroll.view) → { runId, previousRunId, rows[], totals }
+POST   /v1/payroll/runs/:id/variance/:employeeId/:componentCode/classify  (payroll.view)
+                                → { id, classification, note }
 ```
 
 `POST /v1/payroll/preview` and `POST /v1/payroll/runs` body:
@@ -131,6 +134,22 @@ A run that is not `COMPUTED` cannot be approved, and a run that failed says why 
 `failureReason`. `?sync=true` (or `{ "sync": true }` in the body) computes the run inside the
 request instead - that path exists for tests and for a deliberate "compute now", not for the
 monthly run.
+
+**The run kinds.** `REGULAR` (the month), `OFF_CYCLE`, `ARREARS`, `SUPPLEMENTARY`,
+`SETTLEMENT`, `FULL_AND_FINAL`/`FNF`, `BONUS`. The kind is chosen with
+`{ "runKind": "BONUS" }` in the body and decides which law applies: a bonus run pays the
+statutory bonus and does not double-count the monthly provisions; an off-cycle run applies the
+law of ITS period; a settlement run adds the terminal dues.
+
+**The variance.** `GET /v1/payroll/runs/:id/variance` compares a run with the previous run of
+the SAME legal entity and attributes the difference per employee AND per component:
+`{ runId, previousRunId, rows: [{ employeeId, employeeCode, fullName, componentCode,
+currentPaise, previousPaise, deltaPaise, classification, note }], totals: { currentPaise,
+previousPaise, deltaPaise } }`. The amounts are bigint paise, as strings. A component that
+exists in only ONE of the two runs is still a row - the missing side is zero, never a silence.
+With no previous run the answer is `{ previousRunId: null, rows: [] }`, NOT a 404. Each row can
+be classified `DATA`/`RULE`/`BUG` with a mandatory note; the classification is audited and
+the money columns are immutable. An unclassified row is counted and shown, never hidden.
 
 **Approval needs the warnings acknowledged.** `POST /v1/payroll/runs/:id/approve` takes
 `{ acknowledgedWarnings: string[] }` - the warning codes the approver has seen. A run with
@@ -155,9 +174,29 @@ GET    /v1/exports/24q?runId=
 GET    /v1/exports/employee-register?runId=
 POST   /v1/bank-files { runId, format: "HDFC"|"ICICI"|"SBI"|"AXIS"|"CSV" } (payroll.bank)
 GET    /v1/bank-files/:id
-GET    /v1/audit?entity=&entityId=&limit= (payroll.view) → { items: AuditEntry[] }
+GET    /v1/audit?entity=&entityId=&actorId=&action=&from=&to=&cursor=&limit=
+                       (payroll.view) → { items: AuditEntry[], nextCursor: string|null }
 POST   /v1/importers/:source { "greytHR"|"keka"|"excel" } (hr.write) → { imported, skipped, errors[] }
 ```
+
+## Compliance, pre-flight and payslips
+
+```
+GET    /v1/compliance/calendar              → the filings due, by date and status
+GET    /v1/compliance/summary               → the counts by status
+POST   /v1/compliance/items/:id/filings     → the filing status of one item
+GET    /v1/validation/report?period=YYYY-MM  → { reportId, period, summary, findings }
+GET    /v1/validation/reports                → the stored reports
+GET    /v1/payslips/:employeeId              → a payslip (scoped to the caller's employee)
+POST   /v1/payroll/runs/:id/release          (payroll.approve) → the bulk release
+GET    /v1/payroll/runs/:id/release          → the delivery status of every employee
+```
+
+**The pre-flight report is the run's own gates, told in advance.** Every finding has a severity
+that MATCHES the run: what refuses a run is a `BLOCKER`, what the run warns about is a
+`WARNING`, and each finding says what to do about it. The report never changes the data and
+never runs payroll. The stored reports are append-only, so "this was wrong yesterday and is
+still wrong today" is answerable.
 
 ## Health
 

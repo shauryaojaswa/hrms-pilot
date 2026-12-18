@@ -58,7 +58,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Leave types / ledger / accrual | yes | n/a | yes | yes | - | yes | - | **DONE** | leave types with accrual, eligibility, carry-forward and lapse; the ledger is append-only and the balance is the sum of it; an approved request makes the day PAID_LEAVE so the employee is paid for it; encashment is paid through the payroll and is NOT wages (it does not dilute the 50 % add-back) | - |
 | Leave request -> approve -> payroll | yes | n/a | yes | yes | - | yes | - | **DONE** | the ledger is append-only, the balance is its sum, an approved request makes the day PAID_LEAVE so the employee is paid for it, and the carry-forward and lapse rules are enforced | - |
 | Regularization with maker-checker | yes | n/a | yes | yes | - | yes | - | **DONE** | a manager raises a request with a reason; a SECOND person approves it; only the approval changes the day, unlocking the locked day and re-locking it in the same transaction with the original values kept; a PENDING request never changes what the payroll pays | - |
-| Cross-midnight / timezone day computation | ✔ (library) | — | — | ✔ | — | **PARTIAL** | Phase 3 |
+| Cross-midnight / timezone day computation | yes (library) | yes | yes | yes | yes | yes | - | **DONE** (for the India scope) | a punch is WALL-CLOCK local time at the work location and is assigned to the SHIFT day, honouring the roster's day boundary: the 02:00 out belongs to the 22:00 shift that started the previous evening, and the sheet proves no punch lands on the next day (`packages/attendance-sheet/test/sheet.test.ts`). The deliberate limitation: one sheet carries one wall clock, so a location in another time zone would need its own sheet - correct for an India-only pilot, not a general time-zone engine | - |
 
 ## 3. Platform, security and operations
 
@@ -78,7 +78,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Deployment env contract (Terraform and code) | yes | n/a | yes | yes | - | yes | - | **DONE** | DATABASE_URL (owner) and APP_DATABASE_URL (app role via PgBouncer) now match on both sides; CI checks it |
 | Web hosting path in Terraform | yes | n/a | yes | yes | - | yes | - | **DONE** | The web app is containerised and deployed as an ECS service behind the ALB; CI builds and pushes all three images |
 | CI (tests, RLS, builds, Terraform) | yes | n/a | n/a | n/a | yes | yes | - | **DONE** | Typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + smoke test, Terraform fmt/init/validate |
-| Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
+| Remote Terraform state / OIDC deploy | **DONE** (the procedure) | `infra/scripts/bootstrap-backend.{sh,ps1}`, `terraform init -backend-config=backend.hcl` | the AWS apply still needs credentials and a domain |
 | Observability (structured logs, alerts) | yes | n/a | yes | - | yes | yes | - | **PARTIAL** | One JSON object per line with a request id that is echoed and propagated to the worker; CloudWatch alarms exist, but no dashboard and no trace of a request across services yet |
 | Backup / PITR restore drill | yes | n/a | yes | yes | - | yes | - | **DONE** (the procedure) | the drill is rehearsed locally: dump, restore into a scratch database, run the isolation proof against the RESTORED copy (117 checks, 0 failures), compare the row counts, drop the scratch; the AWS drill against a PITR snapshot still needs credentials | the AWS drill |
 | Rate limits / quotas | **MISSING** | — | Phase 5 |
