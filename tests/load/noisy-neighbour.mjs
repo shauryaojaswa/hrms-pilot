@@ -120,6 +120,13 @@ function summarize(samples) {
   const durations = samples.map((s) => s.ms).sort((a, b) => a - b);
   const errors = samples.filter((s) => s.err || s.status >= 500).length;
   const timeouts = samples.filter((s) => s.err === 'timeout').length;
+  // REFUSED is not an error, but it is not service either. A drill that only
+  // counted 5xx would call a flood of 429s a clean pass - and the rate limiter
+  // (30 previews a minute for one identity) is exactly what would turn the
+  // noisy tenant's flood into 429s. Then the drill would be measuring the
+  // limiter and calling it fairness.
+  const refused = samples.filter((s) => s.status >= 400 && s.status < 500).length;
+  const served = samples.filter((s) => s.status >= 200 && s.status < 300).length;
   return {
     count: samples.length,
     p50: Math.round(percentile(durations, 50)),
@@ -128,7 +135,10 @@ function summarize(samples) {
     max: Math.round(durations.length ? durations[durations.length - 1] : 0),
     errors,
     timeouts,
+    refused,
+    served,
     errorRate: samples.length ? errors / samples.length : 0,
+    refusedRate: samples.length ? refused / samples.length : 0,
   };
 }
 
@@ -145,6 +155,10 @@ const report = {
   checks: {
     quietNoTimeouts: quiet.timeouts === 0,
     quietP95Under2s: quiet.p95 < 2000,
+    quietWasServed: quiet.served > 0 && quiet.refusedRate < 0.05,
+    // The flood must have REACHED the engine, or the drill proves nothing about
+    // fairness: it would be measuring the rate limiter.
+    noisyWasServed: noisy.served > 0 && noisy.refusedRate < 0.05,
   },
 };
 
@@ -153,8 +167,8 @@ mkdirSync(artifacts, { recursive: true });
 writeFileSync(join(artifacts, 'noisy-neighbour.json'), JSON.stringify(report, null, 2));
 
 console.log('\nnoisy neighbour');
-console.log(`  quiet tenant: n=${quiet.count} p50=${quiet.p50}ms p95=${quiet.p95}ms p99=${quiet.p99}ms timeouts=${quiet.timeouts}`);
-console.log(`  noisy tenant: n=${noisy.count} p50=${noisy.p50}ms p95=${noisy.p95}ms p99=${noisy.p99}ms timeouts=${noisy.timeouts}`);
+console.log(`  quiet tenant: n=${quiet.count} p50=${quiet.p50}ms p95=${quiet.p95}ms p99=${quiet.p99}ms timeouts=${quiet.timeouts} refused=${quiet.refused}`);
+console.log(`  noisy tenant: n=${noisy.count} p50=${noisy.p50}ms p95=${noisy.p95}ms p99=${noisy.p99}ms timeouts=${noisy.timeouts} refused=${noisy.refused}`);
 for (const [name, ok] of Object.entries(report.checks)) console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}`);
 if (Object.values(report.checks).some((ok) => !ok)) process.exitCode = 1;
 

@@ -245,7 +245,16 @@ function withinBudget() {
   });
 }
 
-/** The filtered search must answer from the index, not by filtering rows. */
+/**
+ * The filtered search must answer from the index, not by filtering rows.
+ *
+ * On the FIRST page of a search nothing may be discarded: every row the
+ * composite index returned is a row the officer asked for. On a LATER page
+ * the cursor legitimately discards the rows already seen - so that shape gets
+ * its own rule (answered by the index), and its cursor is the MEDIAN id of
+ * the tenant's trail rather than a number that happens to be above or below
+ * every row today.
+ */
 function filteredSearchUsesTheIndex() {
   return (measurement) => {
     const usesComposite = measurement.indexesUsed.some((i) => i.includes('tenant_entity'));
@@ -256,6 +265,22 @@ function filteredSearchUsesTheIndex() {
         ? noDiscarded
           ? 'answered by (tenant_id, entity, entity_id) with no row discarded'
           : `answered by the composite index but ${measurement.removedByFilter} row(s) were discarded by a filter`
+        : `used ${measurement.indexesUsed.join(',') || 'no index'}: the tenant's whole trail was read and filtered row by row`,
+    };
+  };
+}
+
+/**
+ * The next page of a search: the composite index must answer it, and the
+ * rows the cursor discards are the point (they are the rows already seen).
+ */
+function paginatedSearchUsesTheIndex() {
+  return (measurement) => {
+    const usesComposite = measurement.indexesUsed.some((i) => i.includes('tenant_entity'));
+    return {
+      ok: usesComposite,
+      reason: usesComposite
+        ? `answered by (tenant_id, entity, entity_id); ${measurement.removedByFilter} row(s) above the cursor were discarded, as the cursor is for`
         : `used ${measurement.indexesUsed.join(',') || 'no index'}: the tenant's whole trail was read and filtered row by row`,
     };
   };
@@ -407,7 +432,16 @@ async function both(tenant, sql, params) {
     const entityId = rows[0]?.entity_id ?? '00000000-0000-0000-0000-000000000000';
     const oldParams = [tenant, entity, entityId, null, null, null, null, null, 50];
     const newParams = [tenant, entity, entityId, 50];
-    const pagedParams = [tenant, entity, entityId, '6800', 50];
+    // The cursor for the next page is the MEDIAN id of the tenant's trail, so
+    // roughly half the rows sit above it and the measurement is about the
+    // shape of the plan rather than about whether a hard-coded number
+    // happens to sit above every row today.
+    const { rows: medianRows } = await owner.query(
+      `SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY id) AS mid FROM audit_log WHERE tenant_id = $1`,
+      [tenant],
+    );
+    const median = Math.floor(Number(medianRows[0]?.mid ?? 0));
+    const pagedParams = [tenant, entity, entityId, String(median), 50];
 
     const oldShape = await both(tenant, AUDIT_OLD, oldParams);
     results.push({
@@ -440,7 +474,7 @@ async function both(tenant, sql, params) {
 
     const pagedShape = await both(tenant, AUDIT_NEW_PAGED, pagedParams);
     record('audit trail: filtered, next page', 'the search, paginated', 'audit_log', pagedShape.custom, pagedShape.generic, [
-      filteredSearchUsesTheIndex(),
+      paginatedSearchUsesTheIndex(),
       withinBudget(),
     ]);
   }
