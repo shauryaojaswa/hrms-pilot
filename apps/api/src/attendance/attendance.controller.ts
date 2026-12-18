@@ -1,4 +1,5 @@
-﻿import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Inject, Param, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
@@ -9,7 +10,10 @@ import { AttendanceService } from './attendance.service.js';
 @Controller('v1/attendance')
 @UseGuards(TenantGuard)
 export class AttendanceController {
-  constructor(@Inject(AttendanceService) private readonly svc: AttendanceService) {}
+  constructor(
+    @Inject(AttendanceService) private readonly svc: AttendanceService,
+    @Inject(IdempotencyService) private readonly idem: IdempotencyService,
+  ) {}
 
   @Get('sheet')
   async sheet(
@@ -26,9 +30,13 @@ export class AttendanceController {
   async days(
     @Tenant() context: TenantContext,
     @Body() body: { days: any[] },
+    @Headers('idempotency-key') key?: string,
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.svc.upsertDays(context, body?.days ?? []));
+    const days = body?.days ?? [];
+    if (!key) return toJsonSafe(await this.svc.upsertDays(context, days));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/days', { days }), async () => ({ status: 201, body: await this.svc.upsertDays(context, days) }), { route: 'POST /v1/attendance/days', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post('import')
@@ -37,6 +45,7 @@ export class AttendanceController {
     @Tenant() context: TenantContext,
     @UploadedFile() file?: { buffer: Buffer },
     @Body() body?: any,
+    @Headers('idempotency-key') key?: string,
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
     let csv = '';
@@ -44,10 +53,11 @@ export class AttendanceController {
     else if (typeof body === 'string') csv = body;
     else if (body?.csv) csv = String(body.csv);
     else if (body) {
-      // maybe raw text sent as body
       try { csv = JSON.stringify(body); } catch { csv = String(body); }
     }
-    return toJsonSafe(await this.svc.importCsv(context, csv));
+    if (!key) return toJsonSafe(await this.svc.importCsv(context, csv));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/import', { csv }), async () => ({ status: 201, body: await this.svc.importCsv(context, csv) }), { route: 'POST /v1/attendance/import', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Get('punches')
@@ -65,9 +75,12 @@ export class AttendanceController {
   async lock(
     @Tenant() context: TenantContext,
     @Body() body: { periodStart: string; periodEnd: string },
+    @Headers('idempotency-key') key?: string,
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.svc.lockPeriod(context, body.periodStart, body.periodEnd));
+    if (!key) return toJsonSafe(await this.svc.lockPeriod(context, body.periodStart, body.periodEnd));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/lock', body), async () => ({ status: 201, body: await this.svc.lockPeriod(context, body.periodStart, body.periodEnd) }), { route: 'POST /v1/attendance/lock', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   // --- Regularizations (maker-checker) ---
@@ -88,9 +101,12 @@ export class AttendanceController {
   async createRegularization(
     @Tenant() context: TenantContext,
     @Body() body: { employeeId: string; date: string; status: any; workedMinutes: number; otMinutes?: number; reason: string },
+    @Headers('idempotency-key') key?: string,
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.svc.createRegularization(context, body));
+    if (!key) return toJsonSafe(await this.svc.createRegularization(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/regularizations', body), async () => ({ status: 201, body: await this.svc.createRegularization(context, body) }), { route: 'POST /v1/attendance/regularizations', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post('regularizations/:id/approve')

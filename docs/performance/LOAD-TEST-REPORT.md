@@ -393,3 +393,33 @@ also became `ON CONFLICT DO NOTHING` - the money columns are immutable by trigge
 `payroll_lines` is insert-only, so the first materialisation of a
 (run, previous run, employee, component) is authoritative and a re-read must never try to
 change a recorded amount.
+
+### The rate limiter on the request path (18 Dec 2026)
+
+The limiter counts one request per identity in the database, so it costs one round trip on every
+request. The same scenario, the same machine, the same 300 VUs:
+
+| | Before the limiter | With the limiter | Change |
+|---|---:|---:|---|
+| Requests | 28,769 | 25,290 | -12 % |
+| Throughput | 143.8 req/s | 126.5 req/s | -12 % |
+| p50 | 768 ms | 1088 ms | +42 % |
+| **p95** | **1,571 ms** | **2013 ms** | **+28 %** |
+| p99 | 2,089 ms | 2397 ms | +15 % |
+| max | 2,527 ms | 3481 ms | +38 % |
+| Errors / timeouts | 0 / 0 | 0 / 0 | - |
+
+**The readiness probe got better, not worse:** `/health/ready` p95 fell from 684 ms to 216 ms and p50 from 282 ms to 123 ms, because it now has its own
+pool instead of queueing behind the traffic it was judging.
+
+**The cost is stated, not hidden.** A rate limiter is required by the brief, and it is worth 28 %
+on a read path that already misses its target by a factor of five. Two honest caveats:
+
+- This is the WORST case for the limiter's contention, because the harness drives all 300 VUs with
+  ONE identity, so every request serialises on one counter row. With 300 distinct users - what a
+  real 300-user session looks like - there are 300 rows and no such contention, and the extra cost
+  is the round trip alone. **That is reasoning, not a measurement**, and it is labelled as such.
+- The read target is missed either way. The limiter does not change that conclusion; it changes the
+  size of the gap.
+
+Artifact: `tests/load/artifacts/read-300-pool50-20261218-113545.json`.

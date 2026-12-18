@@ -6,6 +6,9 @@ dist/
 !.env.example
 coverage/
 db/.data/
+
+# A generated log: it changes on every bootstrap and is not a source file.
+db/bootstrap.log
 typecheck.log
 
 # Terraform provider cache and plan outputs
@@ -32,4 +35,6 @@ infra/terraform/envs/*.tfvars
 # Playwright run artefacts
 apps/web/test-results/
 apps/web/playwright-report/
+# Written by the Playwright global setup on every run: the per-journey tenants.
+apps/web/e2e/.test-context.json
 apps/web/setup-run.txt

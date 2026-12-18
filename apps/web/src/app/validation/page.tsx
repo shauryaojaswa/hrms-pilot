@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { Field } from '@/components/ui/Field';
 
 type Finding = {
   employeeId: string | null;
@@ -56,8 +57,16 @@ export default function ValidationPage() {
       <h1 className="text-xl font-semibold">Pre-flight validation</h1>
       {error && <ErrorBanner message={error} />}
       <Card>
-        <div className="flex gap-2 mb-2">
-          <input className="border rounded p-2" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="YYYY-MM" />
+        <div className="flex gap-2 mb-2 items-end">
+          {/* A labelled input: an unlabelled field is unusable with a screen
+              reader, and it is also what makes the journey below brittle. */}
+          <Field
+            label="Period"
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+            placeholder="YYYY-MM"
+            className="w-full"
+          />
           <Button onClick={run} disabled={loading}>Check this month</Button>
           <Button onClick={loadHistory}>History</Button>
         </div>

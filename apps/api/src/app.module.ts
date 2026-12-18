@@ -16,12 +16,14 @@ import { DatabaseModule } from './db/database.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
+import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { ImportersModule } from './importers/importers.module.js';
 import { LeaveModule } from './leave/leave.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { PrivacyModule } from './privacy/privacy.module.js';
 import { ReconciliationModule } from './reconciliation/reconciliation.module.js';
+import { RateLimitModule } from './ratelimit/rate-limit.module.js';
 import { ReleaseModule } from './release/release.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
@@ -35,6 +37,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     AuthModule,
     DatabaseModule,
     HealthModule,
+    IdempotencyModule,
     ImportersModule,
     LeaveModule,
     RulePacksModule,
@@ -54,6 +57,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     NotificationsModule,
     ReleaseModule,
     AuditModule,
+    RateLimitModule,
   ],
   providers: [
     // One filter for every module: a validation mistake is 400, unencoded law

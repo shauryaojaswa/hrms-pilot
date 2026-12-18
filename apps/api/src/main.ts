@@ -4,6 +4,8 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { loadConfig } from './config.js';
 import { log, requestLoggingMiddleware } from './common/logging.js';
+import { rateLimitMiddleware } from './ratelimit/rate-limit.middleware.js';
+import { RateLimitService } from './ratelimit/rate-limit.service.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
@@ -16,6 +18,11 @@ async function bootstrap(): Promise<void> {
   });
   // Request logging: one JSON line per completed request, with request id echoed.
   app.use(requestLoggingMiddleware());
+  // Rate limiting runs before any body parser: a flood of huge CSV bodies must
+  // be rejected as 429s, not parsed into memory first. This pass covers the
+  // sign-in paths, which have no verified identity to key on; every other
+  // route is limited in the tenant guard, after the identity is verified.
+  app.use(rateLimitMiddleware(app.get(RateLimitService)));
   // A payroll response must never be cached by the browser: a cached answer
   // (a "304 Not Modified" with no body) leaves the page empty, and the
   // journeys - and the people - see nothing.

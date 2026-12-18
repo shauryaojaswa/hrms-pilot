@@ -61,6 +61,7 @@ export async function createEmployee(
   page: Page,
   prefix: string,
   fullName: string,
+  dateOfJoining = '2026-04-01',
 ): Promise<{ code: string; id: string }> {
   const code = `${prefix}-${Date.now()}`;
   await page.goto('/employees/new');
@@ -68,7 +69,7 @@ export async function createEmployee(
   await page.getByLabel('Employee code').fill(code);
   await page.getByLabel('Full name').fill(fullName);
   await page.getByLabel('Date of birth').fill('1990-01-01');
-  await page.getByLabel('Date of joining').fill('2026-04-01');
+  await page.getByLabel('Date of joining').fill(dateOfJoining);
   await page.getByLabel('Work location').selectOption({ index: 1 });
   // A new employee starts as DRAFT - deliberately: nobody is paid until
   // somebody says they are on the payroll. These journeys need somebody on
@@ -77,6 +78,34 @@ export async function createEmployee(
   await page.getByRole('button', { name: 'Create employee' }).first().click();
   await expect(page).toHaveURL(/\/employees\/[0-9a-f]{8}-[0-9a-f]{4}-/);
   return { code, id: employeeIdFromUrl(page) };
+}
+
+/**
+ * The period the shell is showing.
+ *
+ * Every screen follows the period in the top bar, so a journey that hard-codes
+ * a month breaks the moment the calendar moves. This reads the period the
+ * product itself is showing, and derives the rest of the run's fields from
+ * it.
+ */
+export async function currentPeriod(page: Page): Promise<{
+  period: string;
+  start: string;
+  end: string;
+  financialYear: string;
+}> {
+  const period = await page.getByLabel('Period selector').inputValue();
+  const [year, month] = period.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mm = String(month).padStart(2, '0');
+  // April to March: the financial year a calendar month belongs to.
+  const startYear = month >= 4 ? year : year - 1;
+  return {
+    period,
+    start: `${year}-${mm}-01`,
+    end: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+    financialYear: `${startYear}-${String((startYear + 1) % 100).padStart(2, '0')}`,
+  };
 }
 
 /**

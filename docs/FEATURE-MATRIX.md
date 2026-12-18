@@ -73,7 +73,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Server-side authorization on every route | yes | n/a | yes | yes | - | yes | - | **DONE** | the roles are checked on the server and the SCOPE is in the SQL: a user may be bound to one employee (self-service: their own payslips, attendance and leave) or to one legal entity (their own runs) - the headers that carry a scope are a development convenience and are ignored in production, and a refusal is audited | - |
 | Sensitive-data masking / encryption | yes | n/a | yes | yes | - | yes | - | **DONE** | the bank and account numbers are masked in every response; the PAN, UAN, Aadhaar reference and ESI IP number are ENCRYPTED at rest with AES-256-GCM (a versioned, authenticated envelope) under a key from the environment - without it the process refuses to start - and the exports still carry the real values | - |
 | DPDP workflows (notice/consent/retention/erasure) | yes | n/a | yes | yes | - | yes | - | **DONE** | the privacy notice is versioned and a consent records the version; a withdrawal is recorded, never deleted; an access request answers what is held; an erasure request erases the biometric punches and KEEPS the payroll records, with the 8-year books-and-records floor and the law written into the answer | - |
-| Idempotency keys on mutations | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | Payroll runs are idempotent by request hash and payments by obligation ledger; other mutations still need keys |
+| Idempotency keys on mutations | yes | n/a | yes | yes | - | yes | - | **DONE** | every retryable mutation accepts an `Idempotency-Key` header: the same key with the same body replays the ORIGINAL response instead of acting twice (one employee, one salary version, one loan), the same key with a DIFFERENT body is a 409 that names the mistake, a request still in flight is a 409, and a claim left behind by a process that died is taken over after two minutes so the retry a client makes after a crash is not the one request that can never be retried. A replay is audited. The key is a tenant row, so one tenant's key cannot read another's response | - |
 | Worker: leased, resumable jobs | **DONE** (logic) | end-to-end job test | Queue real runs (Phase 2) |
 | Deployment env contract (Terraform and code) | yes | n/a | yes | yes | - | yes | - | **DONE** | DATABASE_URL (owner) and APP_DATABASE_URL (app role via PgBouncer) now match on both sides; CI checks it |
 | Web hosting path in Terraform | yes | n/a | yes | yes | - | yes | - | **DONE** | The web app is containerised and deployed as an ECS service behind the ALB; CI builds and pushes all three images |
@@ -81,7 +81,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Remote Terraform state / OIDC deploy | **DONE** (the procedure) | `infra/scripts/bootstrap-backend.{sh,ps1}`, `terraform init -backend-config=backend.hcl` | the AWS apply still needs credentials and a domain |
 | Observability (structured logs, alerts) | yes | n/a | yes | - | yes | yes | - | **PARTIAL** | One JSON object per line with a request id that is echoed and propagated to the worker; CloudWatch alarms exist, but no dashboard and no trace of a request across services yet |
 | Backup / PITR restore drill | yes | n/a | yes | yes | - | yes | - | **DONE** (the procedure) | the drill is rehearsed locally: dump, restore into a scratch database, run the isolation proof against the RESTORED copy (117 checks, 0 failures), compare the row counts, drop the scratch; the AWS drill against a PITR snapshot still needs credentials | the AWS drill |
-| Rate limits / quotas | **MISSING** | — | Phase 5 |
+| Rate limits / quotas | yes | n/a | yes | - | yes | yes | - | **DONE** | limits are counted per route class and per VERIFIED identity (tenant + user) for the ordinary routes, and per IP for the sign-in paths, which have no identity yet; a tenant's own limits can be overridden in its feature flags and take effect on the very next request. Deny by default: a route with no configured limit still has one, a limiter that cannot reach its store refuses the request rather than letting it through unlimited, and the readiness probe is never rate limited (a probe that can be throttled marks a healthy pod unready exactly when traffic is high). The counters live in Postgres, so two API tasks share them | - |
 
 ## 3a. Pilot vertical slice (Phase 2)
 
@@ -107,10 +107,10 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,281 passed**, 46 files |
+| Unit + integration | `npm test` | **3,298 passed**, 49 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **119 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **120 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -8,7 +9,10 @@ import { EmployeesService } from './employees.service.js';
 @Controller('v1/employees')
 @UseGuards(TenantGuard)
 export class EmployeesController {
-  constructor(@Inject(EmployeesService) private readonly svc: EmployeesService) {}
+  constructor(
+    @Inject(EmployeesService) private readonly svc: EmployeesService,
+    @Inject(IdempotencyService) private readonly idem: IdempotencyService,
+  ) {}
 
   @Get()
   async list(@Tenant() ctx: TenantContext, @Query() q: any) {
@@ -17,9 +21,14 @@ export class EmployeesController {
   }
 
   @Post()
-  async create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
+  async create(@Tenant() ctx: TenantContext, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.create(ctx.tenantId, body));
+    if (!key) return toJsonSafe(await this.svc.create(ctx.tenantId, body));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/employees', body), async () => ({
+      status: 201,
+      body: await this.svc.create(ctx.tenantId, body),
+    }), { route: 'POST /v1/employees', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Get(':id')
@@ -29,9 +38,14 @@ export class EmployeesController {
   }
 
   @Patch(':id')
-  async patch(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async patch(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.patch(ctx.tenantId, id, body));
+    if (!key) return toJsonSafe(await this.svc.patch(ctx.tenantId, id, body));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('PATCH', `/v1/employees/${id}`, body), async () => ({
+      status: 201,
+      body: await this.svc.patch(ctx.tenantId, id, body),
+    }), { route: 'PATCH /v1/employees/:id', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Get(':id/salary-versions')
@@ -42,15 +56,25 @@ export class EmployeesController {
   }
 
   @Post(':id/salary-versions')
-  async createSv(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async createSv(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.createSalaryVersion(ctx.tenantId, id, body, ctx.userId));
+    if (!key) return toJsonSafe(await this.svc.createSalaryVersion(ctx.tenantId, id, body, ctx.userId));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/salary-versions`, body), async () => ({
+      status: 201,
+      body: await this.svc.createSalaryVersion(ctx.tenantId, id, body, ctx.userId),
+    }), { route: 'POST /v1/employees/:id/salary-versions', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post(':id/bank-accounts')
-  async addBank(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async addBank(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.addBankAccount(ctx.tenantId, id, body, ctx.userId));
+    if (!key) return toJsonSafe(await this.svc.addBankAccount(ctx.tenantId, id, body, ctx.userId));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/bank-accounts`, body), async () => ({
+      status: 201,
+      body: await this.svc.addBankAccount(ctx.tenantId, id, body, ctx.userId),
+    }), { route: 'POST /v1/employees/:id/bank-accounts', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post(':id/bank-accounts/:accountId/approve')
@@ -70,9 +94,14 @@ export class EmployeesController {
   }
 
   @Post(':id/loans')
-  async createLoan(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async createLoan(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.createLoan(ctx.tenantId, id, body));
+    if (!key) return toJsonSafe(await this.svc.createLoan(ctx.tenantId, id, body));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/loans`, body), async () => ({
+      status: 201,
+      body: await this.svc.createLoan(ctx.tenantId, id, body),
+    }), { route: 'POST /v1/employees/:id/loans', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post(':id/loans/:loanId/close')
@@ -92,9 +121,14 @@ export class EmployeesController {
   }
 
   @Post(':id/reimbursements')
-  async createReimb(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async createReimb(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.createReimbursement(ctx.tenantId, id, body, ctx.userId));
+    if (!key) return toJsonSafe(await this.svc.createReimbursement(ctx.tenantId, id, body, ctx.userId));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/reimbursements`, body), async () => ({
+      status: 201,
+      body: await this.svc.createReimbursement(ctx.tenantId, id, body, ctx.userId),
+    }), { route: 'POST /v1/employees/:id/reimbursements', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 
   @Get(':id/fbp')
@@ -104,8 +138,13 @@ export class EmployeesController {
   }
 
   @Post(':id/fbp')
-  async createFbp(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+  async createFbp(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    return toJsonSafe(await this.svc.createFbp(ctx.tenantId, id, body, ctx.userId));
+    if (!key) return toJsonSafe(await this.svc.createFbp(ctx.tenantId, id, body, ctx.userId));
+    const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/fbp`, body), async () => ({
+      status: 201,
+      body: await this.svc.createFbp(ctx.tenantId, id, body, ctx.userId),
+    }), { route: 'POST /v1/employees/:id/fbp', actorId: ctx.userId });
+    return toJsonSafe(r.body);
   }
 }

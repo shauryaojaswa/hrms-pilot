@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**119 RLS checks, 0 failures** (62 tenant tables + 2 identity tables with their own rules) -
+**120 RLS checks, 0 failures** (63 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -122,9 +122,9 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,281 passing** (46 files) - `npm test` |
+| Tests | **3,298 passing** (49 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **119 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **120 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **11 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
@@ -194,10 +194,15 @@ On RDS the same steps are a snapshot and a new instance - the sequence is in `in
   maker-checker, TDS declarations, attendance (sheet / manual / CSV import / punches / lock),
   payroll (preview, runs, approve, lock, statements), payslips (HTML/text/JSON), six statutory
   exports, bank files with the disbursement state machine, notifications, audit log with chain
-  verification, rule-pack publish, and bulk import (greytHR/Keka/Excel).
+  verification, rule-pack publish, and bulk import (greytHR/Keka/Excel). Every retryable mutation accepts an
+  `Idempotency-Key` header (the same key with the same body replays the original response instead of
+  acting twice), and every route is rate limited per verified identity - the sign-in paths per IP,
+  the rest after the identity is verified.
 - **Web** (`apps/web`, Next.js 15) — dashboard, employees (list/create/detail/salary/TDS),
   payroll (runs list, run detail with per-line trace drawer, preview), attendance (overview,
-  day grid, import, punches, lock), setup (entities/locations/departments/designations/shifts).
+  day grid, import, punches, lock), setup (entities/locations/departments/designations/shifts),
+  plus the pre-flight validation report, the searchable audit trail, the compliance calendar, the
+  reconciliation workspace and the employee self-service view.
 - **Worker** (`apps/worker`) — leased, resumable payroll jobs; the only cross-tenant door is one
   `SECURITY DEFINER` function (`claim_next_job`) that leases a single job.
 - **Engine** (`packages/payroll-engine`) — pure, deterministic; PF/EPS/EDLI, ESI, PT (all 36
@@ -309,7 +314,8 @@ callback) to match the app client. Details: `infra/README.md`.
 | `docs/research/WORTH-IT-ASSESSMENT.md` | buy-vs-run economics, re-verified against the live vendor pages, and the HYBRID verdict |
 | `docs/architecture/adr/ADR-015-competitive-adoption-and-scope.md` | what we copy, what we defer, and what we refuse to build |
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
-| `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap |
+| `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap, restore-drill |
+| `infra/scripts/bootstrap-backend.{sh,ps1}` | the ONE-TIME creation of the remote state bucket and the lock table, and the backend file |
 | `apps/web/e2e/` | Playwright journeys (auth 3/3; others need the fixes re-verified) |
 | `tests/load/` | the 300-user harness and its artifacts |
 

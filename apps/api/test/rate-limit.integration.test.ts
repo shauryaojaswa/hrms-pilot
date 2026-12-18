@@ -1,0 +1,195 @@
+/**
+ * The rate limiter, against the live Postgres container.
+ *
+ * The limiter has two halves and this proves both:
+ *
+ *   - the SIGN-IN paths are limited by IP, before the body is parsed and
+ *     before any identity exists;
+ *   - every other route is limited after the tenant guard has resolved a
+ *     VERIFIED identity, keyed by tenant + user.
+ *
+ * The second half matters most: a limiter keyed on a header is not a limit in
+ * production, because `x-tenant-id` is a development convenience that jwt
+ * mode ignores. These tests drive the real guard, so what they prove is what
+ * production does.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { NestFactory } from '@nestjs/core';
+import type { INestApplication } from '@nestjs/common';
+import pg from 'pg';
+import { AppModule } from '../src/app.module.js';
+import { rateLimitMiddleware } from '../src/ratelimit/rate-limit.middleware.js';
+import { RateLimitService } from '../src/ratelimit/rate-limit.service.js';
+
+const OWNER_URL =
+  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
+
+const owner = new pg.Client({ connectionString: OWNER_URL });
+
+const USER_1 = '11111111-1111-4111-8111-111111111111';
+const USER_2 = '22222222-2222-4222-8222-222222222222';
+
+let app: INestApplication;
+let baseUrl: string;
+let tenantA: string;
+let tenantB: string;
+
+async function call(
+  path: string,
+  options: { method?: string; tenantId?: string; userId?: string; roles?: string[] } = {},
+): Promise<{ status: number; headers: Headers; json: any }> {
+  const headers: Record<string, string> = {};
+  if (options.tenantId) headers['x-tenant-id'] = options.tenantId;
+  if (options.userId) headers['x-user-id'] = options.userId;
+  if (options.roles) headers['x-roles'] = options.roles.join(',');
+  const response = await fetch(`${baseUrl}${path}`, { method: options.method ?? 'GET', headers });
+  const text = await response.text();
+  return {
+    status: response.status,
+    headers: response.headers,
+    json: text.length > 0 ? JSON.parse(text) : null,
+  };
+}
+
+beforeAll(async () => {
+  await owner.connect();
+  tenantA = (await owner.query(`SELECT provision_tenant('rl_tenant_a') AS id`)).rows[0].id;
+  tenantB = (await owner.query(`SELECT provision_tenant('rl_tenant_b') AS id`)).rows[0].id;
+
+  app = await NestFactory.create(AppModule, { logger: ['error'] });
+  // The pre-identity half, wired exactly as main.ts wires it.
+  app.use(rateLimitMiddleware(app.get(RateLimitService)));
+  await app.listen(0);
+  const address = app.getHttpServer().address();
+  baseUrl = `http://127.0.0.1:${address.port}`;
+}, 60_000);
+
+beforeEach(async () => {
+  await owner.query('DELETE FROM rate_limit_buckets');
+  await owner.query(`UPDATE tenants SET feature_flags = '{}'::jsonb WHERE id IN ($1,$2)`, [tenantA, tenantB]);
+});
+
+afterAll(async () => {
+  await owner.query('DELETE FROM rate_limit_buckets');
+  await owner.query(`SELECT purge_tenant($1)`, [tenantA]).catch(() => {});
+  await owner.query(`SELECT purge_tenant($1)`, [tenantB]).catch(() => {});
+  await app?.close();
+  await owner.end();
+}, 60_000);
+
+describe('rate limiting', () => {
+  it('returns 429 with Retry-After when a route exceeds its limit', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":3}}'::jsonb WHERE id = $1`, [tenantA]);
+    for (let i = 0; i < 3; i++) {
+      const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+      expect(r.status).not.toBe(429);
+    }
+    const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(r.status).toBe(429);
+    expect(r.headers.get('retry-after')).toBeTruthy();
+    expect(r.json?.error).toBe('rate_limit_exceeded');
+    expect(r.json?.bucket).toBe('read');
+  });
+
+  it('a request just under the limit succeeds', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":3}}'::jsonb WHERE id = $1`, [tenantA]);
+    for (let i = 0; i < 3; i++) {
+      const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+      expect(r.status).not.toBe(429);
+    }
+  });
+
+  it('limit is per tenant: tenant B is unaffected by tenant A flood', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":2}}'::jsonb WHERE id = $1`, [tenantA]);
+    for (let i = 0; i < 5; i++) {
+      await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    }
+    const rB = await call('/v1/employees', { tenantId: tenantB, userId: USER_2, roles: ['hr.view'] });
+    expect(rB.status).not.toBe(429);
+  });
+
+  it('limit is per user within a tenant', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":2}}'::jsonb WHERE id = $1`, [tenantA]);
+    for (let i = 0; i < 3; i++) {
+      await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    }
+    const r2 = await call('/v1/employees', { tenantId: tenantA, userId: USER_2, roles: ['hr.view'] });
+    expect(r2.status).not.toBe(429);
+  });
+
+  it("a tenant's override applies on the very next request (no stale limit)", async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
+    await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(r.status).toBe(429);
+    expect(r.json?.limit).toBe(1);
+
+    // Raising the override must take effect immediately - a cached limit is a
+    // limit that does not apply for as long as the cache lives.
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":50}}'::jsonb WHERE id = $1`, [tenantA]);
+    const after = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(after.status).not.toBe(429);
+  });
+
+  it('anonymous/auth flood is limited by IP', async () => {
+    // The auth limit is 60 a minute: an office of 200 people behind one NAT
+    // must be able to sign in, so the limit has to survive that, while still
+    // stopping a credential-stuffing flood.
+    for (let i = 0; i < 60; i++) {
+      const r = await call('/v1/auth/config');
+      expect(r.status).not.toBe(429);
+    }
+    const r = await call('/v1/auth/config');
+    expect(r.status).toBe(429);
+    expect(r.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('the comparison workspace is not throttled as a bulk import', async () => {
+    // `/v1/reconciliation/imports` is a payroll manager comparing two runs,
+    // not a data import: it must not share the 10-a-minute import budget.
+    for (let i = 0; i < 15; i++) {
+      const r = await call('/v1/reconciliation/imports', {
+        method: 'POST',
+        tenantId: tenantA,
+        userId: USER_1,
+        roles: ['payroll.run'],
+      });
+      expect(r.status).not.toBe(429);
+    }
+  });
+
+  it('the health probe is never rate limited', async () => {
+    // A readiness probe that can be rate limited marks a healthy pod unready
+    // exactly when traffic is high.
+    for (let i = 0; i < 60; i++) {
+      const r = await call('/health');
+      expect(r.status).toBe(200);
+    }
+  });
+
+  it('the limit resets after the window', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
+    await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    const blocked = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(blocked.status).toBe(429);
+    // Simulate window expiry by clearing the stored counter.
+    await owner.query('DELETE FROM rate_limit_buckets');
+    const ok = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(ok.status).not.toBe(429);
+  });
+
+  it('a write is limited separately from a read', async () => {
+    await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
+    await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    const blockedRead = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(blockedRead.status).toBe(429);
+    // The write bucket has its own budget: a read must not spend it.
+    const write = await call('/v1/employees', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['hr.write'],
+    });
+    expect(write.status).not.toBe(429);
+  });
+});

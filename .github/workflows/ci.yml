@@ -95,8 +95,12 @@ jobs:
       - name: Verify RLS
         run: npm run db:verify
 
-      - name: API integration tests (app role login)
-        run: npx vitest run apps/api/test/api.integration.test.ts apps/api/test/session.integration.test.ts
+      # The whole API suite, not a sample. The integration tests are what
+      # catch the things that matter here - tenant isolation, the money, the
+      # idempotency of a retried mutation - and a sample of them is not a
+      # gate.
+      - name: API tests (app role login)
+        run: npx vitest run apps/api/test
 
   containers:
     name: Container build (${{ matrix.app }})

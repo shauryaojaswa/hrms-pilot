@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -8,7 +9,10 @@ import { LeaveService } from './leave.service.js';
 @Controller('v1/leave')
 @UseGuards(TenantGuard)
 export class LeaveController {
-  constructor(@Inject(LeaveService) private readonly leave: LeaveService) {}
+  constructor(
+    @Inject(LeaveService) private readonly leave: LeaveService,
+    @Inject(IdempotencyService) private readonly idem: IdempotencyService,
+  ) {}
 
   @Get('types')
   async listTypes(@Tenant() context: TenantContext): Promise<unknown> {
@@ -17,9 +21,11 @@ export class LeaveController {
   }
 
   @Post('types')
-  async createType(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+  async createType(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.leave.createType(context, body));
+    if (!key) return toJsonSafe(await this.leave.createType(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/types', body), async () => ({ status: 201, body: await this.leave.createType(context, body) }), { route: 'POST /v1/leave/types', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Get('balance')
@@ -39,9 +45,11 @@ export class LeaveController {
   }
 
   @Post('requests')
-  async createRequest(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+  async createRequest(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.leave.createRequest(context, body));
+    if (!key) return toJsonSafe(await this.leave.createRequest(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/requests', body), async () => ({ status: 201, body: await this.leave.createRequest(context, body) }), { route: 'POST /v1/leave/requests', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post('requests/:id/approve')
@@ -57,20 +65,26 @@ export class LeaveController {
   }
 
   @Post('accrual')
-  async accrual(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+  async accrual(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.leave.accrue(context, body));
+    if (!key) return toJsonSafe(await this.leave.accrue(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/accrual', body), async () => ({ status: 201, body: await this.leave.accrue(context, body) }), { route: 'POST /v1/leave/accrual', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post('carry-forward')
-  async carryForward(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+  async carryForward(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.leave.carryForward(context, body));
+    if (!key) return toJsonSafe(await this.leave.carryForward(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/carry-forward', body), async () => ({ status: 201, body: await this.leave.carryForward(context, body) }), { route: 'POST /v1/leave/carry-forward', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 
   @Post('encashments')
-  async encash(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+  async encash(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.leave.encash(context, body));
+    if (!key) return toJsonSafe(await this.leave.encash(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/encashments', body), async () => ({ status: 201, body: await this.leave.encash(context, body) }), { route: 'POST /v1/leave/encashments', actorId: context.userId });
+    return toJsonSafe(r.body);
   }
 }

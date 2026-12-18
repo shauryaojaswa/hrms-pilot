@@ -10,12 +10,13 @@
  * The guard is deny-by-default: a request without a tenant context never
  * reaches a handler, and handlers never receive a tenant id from the body.
  */
-import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, HttpException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService, UnauthorizedError } from '../auth/auth.service.js';
 import { SessionService } from '../session/session.service.js';
 import { DatabaseService } from '../db/database.service.js';
+import { RateLimitService } from '../ratelimit/rate-limit.service.js';
 import { resolveScope } from './scope.js';
 import { loadConfig } from '../config.js';
 import { ROLE_HEADER, TENANT_HEADER, USER_HEADER, type TenantContext } from './tenant-context.js';
@@ -42,6 +43,7 @@ export class TenantGuard implements CanActivate {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SessionService) private readonly session: SessionService,
     @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(RateLimitService) private readonly limiter: RateLimitService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -50,6 +52,28 @@ export class TenantGuard implements CanActivate {
     if (!resolved) {
       throw new UnauthorizedException(
         'No tenant context. Provide a verified identity with a tenant claim.',
+      );
+    }
+    // The limit is checked HERE, after the identity is verified: this is the
+    // only point where the system may trust who the caller is. The pre-identity
+    // middleware has already covered the sign-in paths, which have no identity
+    // to key on.
+    const decision = await this.limiter.checkVerified(
+      resolved,
+      request.originalUrl ?? request.path,
+      request.method,
+    );
+    if (decision && !decision.allowed) {
+      request.res?.setHeader?.('Retry-After', String(decision.retryAfterSeconds));
+      throw new HttpException(
+        {
+          error: 'rate_limit_exceeded',
+          bucket: decision.bucket,
+          limit: decision.limit,
+          count: decision.count,
+          retryAfter: decision.retryAfterSeconds,
+        },
+        429,
       );
     }
     request.hrms = resolved;

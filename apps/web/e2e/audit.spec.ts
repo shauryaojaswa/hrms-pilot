@@ -1,0 +1,48 @@
+import { test, expect } from '@playwright/test';
+import { loadContext, login, createEmployee, addSalaryVersion } from './helper';
+
+/**
+ * The audit trail must be searchable by a human, and the chain must verify.
+ *
+ * A payroll officer's first question about a change is "who changed this, and
+ * when". Today the answer is a SQL query. The journey proves the page finds
+ * the record - by the employee it concerns, not by a bare uuid - and that the
+ * hash chain is intact.
+ */
+test('the audit trail finds a change and the chain verifies', async ({ page }) => {
+  const ctx = loadContext('audit');
+  await login(page, ctx);
+
+  // A salary version is what writes the audit entry (salary.updated, with
+  // the employee as the entity), so that is what the journey makes.
+  const { code, id } = await createEmployee(page, 'AUD', 'Audit Journey Employee');
+  await addSalaryVersion(page);
+
+  await page.goto('/audit');
+  await expect(page.getByRole('heading', { name: 'Audit trail' })).toBeVisible();
+
+  // Filter to the employee that was just changed. `exact` matters: "Entity"
+  // is a prefix of "Entity id", and a locator that matches both is a locator
+  // that fails for reasons that have nothing to do with the product.
+  await page.getByLabel('Entity', { exact: true }).fill('employee');
+  await page.getByLabel('Entity id', { exact: true }).fill(id);
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+
+  await expect(page.getByText('salary.updated').first()).toBeVisible({ timeout: 20_000 });
+  // The entry is about the employee the journey made, and it names the actor.
+  await expect(page.getByText(`employee:${id.slice(0, 8)}`, { exact: false }).first()).toBeVisible();
+
+  // A filter that matches nothing must say so rather than show everything.
+  await page.getByLabel('Entity id', { exact: true }).fill('00000000-0000-0000-0000-000000000000');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.getByText('No audit entries').first()).toBeVisible({ timeout: 20_000 });
+
+  // The chain is intact.
+  await page.getByRole('button', { name: 'Verify chain' }).click();
+  await expect(page.getByText(/Chain valid/i).first()).toBeVisible({ timeout: 20_000 });
+
+  // And the employee the journey made is still there - the journey was about
+  // reading the record, not about breaking the data.
+  await page.goto(`/employees/${id}`);
+  await expect(page.getByText(code).first()).toBeVisible({ timeout: 20_000 });
+});
