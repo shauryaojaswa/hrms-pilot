@@ -37,7 +37,7 @@ export const CONTEXT_FILE = `.test-context.${RUN_ID}.json`;
 export const WORKER_LOG = `.worker.${RUN_ID}.log`;
 export const WORKER_PID = `.worker.${RUN_ID}.pid`;
 
-async function waitForApi(timeoutMs = 60_000): Promise<void> {
+async function waitForApi(timeoutMs = 120_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {

@@ -15,6 +15,17 @@ export interface AppConfig {
    */
   authMode: 'dev' | 'jwt';
   poolMax: number;
+  /**
+   * The most employees one in-process statutory export may carry.
+   *
+   * The export loads a run's statements, its money lines WITH their traces,
+   * and the frozen input snapshot into memory and builds the file there. The
+   * cost per employee is therefore a constant, and the file itself is a
+   * second copy. Above this the export is refused with a clear message
+   * instead of taking the API task down - and the way out is the worker,
+   * which streams the file to disk (ADR-011).
+   */
+  maxExportEmployees: number;
 }
 
 function isProduction(env: NodeJS.ProcessEnv): boolean {
@@ -87,5 +98,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     appDatabaseUrl: app ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms',
     authMode,
     poolMax: Number(poolRaw ?? 50),
+    maxExportEmployees: Number(env.HRMS_MAX_EXPORT_EMPLOYEES ?? 2000),
   };
 }

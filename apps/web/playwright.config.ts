@@ -8,7 +8,11 @@ export default defineConfig({
   // 8 GB machine, and the journeys then fail on timing - which reads as a
   // product bug and is not one. A reliable suite is the evidence; a flaky one
   // is not.
-  workers: 2,
+  //
+  // E2E_WORKERS makes it tunable: the isolation proof runs TWO suites at the
+  // same time, and on this box that is two browsers per suite too many - so
+  // the proof runs one worker each.
+  workers: Number(process.env.E2E_WORKERS ?? 2),
   retries: 0,
   timeout: 120_000,
   reporter: [['list']],
@@ -37,7 +41,11 @@ export default defineConfig({
       // recompiles chunks in place, and a page that loads mid-recompile gets a
       // stale chunk (404) and never hydrates — which looks exactly like a
       // product bug ("the button does nothing").
-      command: 'npm run build -w @hrms/web && npm run start -w @hrms/web',
+      //
+      // The build is single-flight (e2e/ensure-web.mjs): two suites at the
+      // same time must not both write the same .next directory, and a suite
+      // must never test a bundle older than the sources.
+      command: 'node apps/web/e2e/ensure-web.mjs && npm run start -w @hrms/web',
       url: 'http://localhost:3001',
       reuseExistingServer: true,
       timeout: 300_000,

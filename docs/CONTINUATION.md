@@ -252,6 +252,7 @@ The plan is `docs/PHASE-5-PLAN.md`. What is built:
 | **C. The security review** | the written review, two real findings fixed (spreadsheet formula injection at the write boundary; PII copied into the audit log), and dependency/container scanning in CI | `docs/security/SECURITY-REVIEW.md` |
 | **D. The deploy path** | the runbook from credentials to a running stack, the remote state bootstrap, the environment-gated OIDC deploy role | `infra/DEPLOY.md`; the plan applies cleanly once credentials exist |
 | **E. Query plans and growth** | the plans of every hot path, measured twice (custom and generic), and the projection that says when a table needs partitioning | `docs/performance/QUERY-PLANS.md`, ADR-017 |
+| **F. Bounded exports** | the statutory export is built in the API task, so it is **bounded at 2,000 employees** and refuses above it with a message that names the headcount, the limit and the way out | `apps/api/src/exports/exports.service.ts`, `apps/api/test/export-bounded.integration.test.ts` (3/3) |
 
 **The noisy-neighbour drill now PASSES**: the payroll run yields between employees, so one
 tenant's flood no longer slows another's reads (quiet tenant p95 4,406 ms → **1,105 ms**,
