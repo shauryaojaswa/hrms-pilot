@@ -4,6 +4,7 @@ import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 
 import { ValidationError, isUuid, isDateString } from '../common/validation.js';
+import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { isPaiseString } from './employees.validation.js';
 
 import {
@@ -340,6 +341,14 @@ export class EmployeesService {
     }
     if (body.statutoryFlags !== undefined) filterStatutoryFlags(body.statutoryFlags);
     if (body.bankAccounts !== undefined && !Array.isArray(body.bankAccounts)) throw new ValidationError('bankAccounts must be an array');
+    // A name that a spreadsheet would read as a FORMULA must never enter the
+    // system: it ends up in the statutory CSV, and the payroll manager who
+    // opens that file in Excel would run it.
+    assertSpreadsheetSafeText(body.fullName, 'fullName');
+    assertSpreadsheetSafeText(body.employeeCode, 'employeeCode');
+    for (const account of Array.isArray(body.bankAccounts) ? body.bankAccounts : []) {
+      assertSpreadsheetSafeText((account as Record<string, unknown>)?.accountHolder, 'accountHolder');
+    }
   }
 
   private async mapEmployee(c: pg.PoolClient, tenantId: string, r: any) {

@@ -9,6 +9,7 @@
  * already there and writes nothing twice.
  */
 import { BadRequestException, Injectable, Inject } from '@nestjs/common';
+import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import type pg from 'pg';
 import { importExcel, importGreytHR, importKeka, type ImportResult } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
@@ -174,6 +175,22 @@ export class ImportersService {
           );
           locationId = found.rows[0]?.id ?? (await fallbackLocation());
           locationForState.set(state, locationId);
+        }
+
+        // The importer writes employees ITSELF, so it needs the same rule the
+        // API has: a name a spreadsheet would read as a formula must not reach
+        // the master, because it ends up in the statutory CSV. It is a ROW
+        // error, not a refusal of the whole file.
+        const importedName = String(employee.name ?? employee['fullName'] ?? code);
+        try {
+          assertSpreadsheetSafeText(code, 'employee code');
+          assertSpreadsheetSafeText(importedName, 'name');
+        } catch (error) {
+          errors.push({
+            row: 0,
+            message: `employee ${code} was skipped: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          continue;
         }
 
         const inserted = await client.query<{ id: string }>(

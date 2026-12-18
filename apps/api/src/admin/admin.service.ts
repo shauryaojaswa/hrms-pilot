@@ -15,6 +15,25 @@ export interface AdminUserView {
   createdAt: string;
 }
 
+/**
+ * The ACCESS facts of a binding - what an auditor needs - and NOT the person's
+ * email, phone or name.
+ *
+ * The audit log is append-only and readable by anyone with the broad
+ * `payroll.view` role. A copy of a person's email and phone left in it cannot be
+ * withdrawn when they leave, or when they ask for erasure under DPDP - and the
+ * access facts are what the audit is FOR.
+ */
+function accessSnapshot(row: any) {
+  if (!row) return null;
+  return {
+    status: row.status ?? null,
+    roles: row.roles ?? [],
+    employeeId: row.employee_id ?? null,
+    entityId: row.entity_id ?? null,
+  };
+}
+
 @Injectable()
 export class AdminService {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
@@ -92,8 +111,8 @@ export class AdminService {
         action: 'admin.user.bind',
         entity: 'user',
         entityId: userId,
-        before: before.rows[0] ?? null,
-        after: after.rows[0] ?? null,
+        before: accessSnapshot(before.rows[0]),
+        after: accessSnapshot(after.rows[0]),
       });
       return {
         userId,
@@ -132,8 +151,8 @@ export class AdminService {
         action: 'admin.user.update',
         entity: 'user',
         entityId: userId,
-        before: b,
-        after: after.rows[0] ?? null,
+        before: accessSnapshot(b),
+        after: accessSnapshot(after.rows[0]),
       });
 
       // revoke sessions if deactivated
@@ -172,7 +191,7 @@ export class AdminService {
         action: 'admin.user.delete',
         entity: 'user',
         entityId: userId,
-        before: before.rows[0] ?? null,
+        before: accessSnapshot(before.rows[0]),
         after: null,
       });
       await this.db.withPlatform(async (pc) => {

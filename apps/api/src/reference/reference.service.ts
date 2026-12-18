@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { DatabaseService } from '../db/database.service.js';
 import { ValidationError, isUuid } from '../common/validation.js';
 import { isStateCode, isShiftTime } from './reference.validation.js';
@@ -35,6 +36,7 @@ export class ReferenceService {
   }
   async createWorkLocation(tenantId: string, body: any) {
     this.validateWorkLocation(body);
+    assertSpreadsheetSafeText(body.name, 'name');
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
         `INSERT INTO work_locations (tenant_id, entity_id, name, state_code, local_body, statutory) VALUES ($1,$2,$3,$4,$5,$6::jsonb) RETURNING id, entity_id, name, state_code, local_body, statutory`,
@@ -54,6 +56,7 @@ export class ReferenceService {
   }
   async createDepartment(tenantId: string, body: any) {
     if (!body || typeof body.name !== 'string' || body.name.trim().length === 0) throw new ValidationError('name is required');
+    assertSpreadsheetSafeText(body.name, 'name');
     // null, undefined and '' all mean "top level": a department with no
     // parent is the normal case, and the UI sends null for it. Refusing null
     // made it impossible to create a top-level department through the UI.
@@ -84,6 +87,7 @@ export class ReferenceService {
   }
   async createDesignation(tenantId: string, body: any) {
     if (!body || typeof body.name !== 'string' || body.name.trim().length === 0) throw new ValidationError('name is required');
+    assertSpreadsheetSafeText(body.name, 'name');
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
         `INSERT INTO designations (tenant_id, name, is_supervisory, is_managerial) VALUES ($1,$2,$3,$4) RETURNING id, name, is_supervisory, is_managerial`,
@@ -108,6 +112,8 @@ export class ReferenceService {
   }
   async createShift(tenantId: string, body: any) {
     this.validateShift(body);
+    assertSpreadsheetSafeText(body.code, 'code');
+    assertSpreadsheetSafeText(body.name, 'name');
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
         `INSERT INTO shifts (tenant_id, location_id, name, start_time, end_time, crosses_midnight, break_minutes, grace_minutes, half_day_minutes, full_day_minutes, ot_after_minutes, ot_enabled, weekly_offs)
@@ -128,6 +134,7 @@ export class ReferenceService {
 
   private validateLegalEntity(body: any) {
     if (!body || typeof body.name !== 'string' || body.name.trim().length === 0) throw new ValidationError('name is required');
+    assertSpreadsheetSafeText(body.name, 'name');
   }
   private validateWorkLocation(body: any) {
     if (!body) throw new ValidationError('body required');

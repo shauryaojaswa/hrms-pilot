@@ -247,17 +247,17 @@ export class ReconciliationService {
         id: d.id,
         employeeCode: d.employee_code,
         componentCode: d.component_code,
-        ourPaisa: d.our_paisa,
-        theirPaisa: d.their_paisa,
-        differencePaisa: d.difference_paisa,
+        ourPaise: d.our_paisa,
+        theirPaise: d.their_paisa,
+        differencePaise: d.difference_paisa,
         classification: d.classification,
         resolutionNote: d.resolution_note,
         classifiedBy: d.classified_by,
         classifiedAt: d.classified_at,
       }));
-      const totalOur = differences.reduce((t, d) => t + BigInt(d.ourPaisa), 0n);
-      const totalTheir = differences.reduce((t, d) => t + BigInt(d.theirPaisa), 0n);
-      const totalDiff = differences.reduce((t, d) => t + BigInt(d.differencePaisa), 0n);
+      const totalOur = differences.reduce((t, d) => t + BigInt(d.ourPaise), 0n);
+      const totalTheir = differences.reduce((t, d) => t + BigInt(d.theirPaise), 0n);
+      const totalDiff = differences.reduce((t, d) => t + BigInt(d.differencePaise), 0n);
 
       const report = {
         import: {

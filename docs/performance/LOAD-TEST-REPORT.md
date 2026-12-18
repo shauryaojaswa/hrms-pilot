@@ -423,3 +423,33 @@ on a read path that already misses its target by a factor of five. Two honest ca
   size of the gap.
 
 Artifact: `tests/load/artifacts/read-300-pool50-20261218-113545.json`.
+
+## Phase 5 drills (2026-12-18)
+
+Commit: `c2ce66b` (working tree adds the drill scripts under `tests/load/`).
+Environment: same as above — Postgres 17 in Docker on :55432, API one process,
+`PG_POOL_MAX=20` for the chaos drills, 8-core / 8 GB shared machine.
+
+### Duplicate device push
+Harness: `node tests/load/duplicate-device-push.mjs`.
+Result: PASS — first push inserted 1 punch, second push deduped 1, 1 punch in DB.
+
+### Database timeout
+Harness: `node tests/load/db-timeout.mjs`.
+Result: PASS — baseline 200, max 4009 ms vs 4000 ms client timeout (no hang),
+all 5 requests failed cleanly, recovered to 200 after the lock was released.
+
+### Deploy during a payroll run
+Harness: `node tests/load/deploy-during-payroll.mjs`.
+Result: PASS — killed after 25 employees, run finished COMPUTED,
+40 statements / 40 distinct employees / obligations, 0 duplicate lines.
+
+### Noisy neighbour
+Harness: `node tests/load/noisy-neighbour.mjs` (30 quiet VUs browsing, 120 noisy VUs
+flooding payroll previews, 30 s, single API process).
+Result: FAIL on this machine — quiet tenant read p95 4406 ms (target < 2000 ms),
+0 timeouts; noisy tenant preview p95 1952 ms. The quiet tenant is materially
+slowed by the flooding tenant on this shared 8 GB box. This is a real
+measurement, not a test artefact; closing it needs the recommendations in
+section "Bottlenecks" (event-loop isolation / separate worker process) which
+are outside this drill's scope.

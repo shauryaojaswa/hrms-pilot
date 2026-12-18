@@ -225,6 +225,33 @@ to the whole month.
 > this codebase. It is also exactly the discipline that stops a 5-person team from becoming a
 > 5-person team maintaining 25 services.
 
+### Where v1 stands — 18 Dec 2026 (check the map against the build)
+
+The list above is the **target**. This is the **state**, so you can see which promises the code
+actually keeps. Read the third column as "what would prove it".
+
+| v1 area | State now | What proves it |
+|---|---|---|
+| Employee master, effective-dated salary, org | **built** | `apps/api/src/employees` — versions are effective-dated, not overwritten |
+| Attendance: punch ingestion, roster, holiday, regularization | **built** | the device gateway, the shift roster (the weekly off comes from the roster, not an assumption), the maker-checked regularization |
+| Leave: types, accrual, ledger, approval | **built** | `apps/api/src/leave` — the ledger is append-only and the balance is its sum |
+| Payroll: computation, LOP, arrears, F&F, loans, reimbursements | **built** | `packages/payroll-engine` is pure and deterministic; money is `bigint` paise end to end |
+| Statutory: PF, ESI, PT, LWF, gratuity, bonus, TDS | **built, UNVERIFIED against the portals** | the rule packs carry citations; **six states are deliberately unencoded** because no verified rate set exists — inventing one is the failure mode to watch |
+| Money movement: bank file, disbursement, payslips | **built, UNVERIFIED against the banks** | the file is behind a tenant feature flag, off by default, until a bank validates it |
+| Workflow: action inbox, approval chains, maker-checker | **built** | the manager's one inbox; approvals are scoped in the service, never in the page |
+| Reporting: report builder, exports | **partly** — standard exports and the audit trail are built; the safe report builder is not | `docs/FEATURE-MATRIX.md` is the honest ledger |
+| Platform: audit trail, RBAC+scope, tenant admin, feature flags | **built** | the scope is in the SQL; the audit log is hash-chained; money-changing writes are audited in the same transaction |
+| Observability | **partly** | structured logs with a request id; the CloudWatch dashboard exists; a request trace across services does not |
+| **Parallel run (the gate)** | **the tool exists, the data does not** | `tools/reconcile-incumbent.mjs` profiles the incumbent's own file, refuses an ambiguous unit, maps their column names onto ours, classifies every difference and signs the report. **What it cannot do is invent the client's file.** |
+
+**The two things to notice.**
+
+1. **"Built" and "unverified" are different words, and the second one is the honest one.** Everything
+   statutory and every bank file is *computed* and *unverified against the portal that will
+   receive it*. The feature flag exists precisely so that an unverified file cannot be used.
+2. **The gate is not code.** The parallel run needs the client's own payroll file. No amount of
+   engineering substitutes for it — and the tool that consumes it is ready and waiting.
+
 ---
 
 ## 8. "Better than incumbents" — the contract

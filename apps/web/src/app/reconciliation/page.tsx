@@ -13,9 +13,9 @@ type Diff = {
   id: string;
   employeeCode: string;
   componentCode: string;
-  ourPaisa: string;
-  theirPaisa: string;
-  differencePaisa: string;
+  ourPaise: string;
+  theirPaise: string;
+  differencePaise: string;
   classification: string | null;
   resolutionNote: string | null;
 };
@@ -98,9 +98,9 @@ export default function ReconciliationPage() {
               <tr key={d.id}>
                 <td>{d.employeeCode}</td>
                 <td>{d.componentCode}</td>
-                <td>{rupees(d.ourPaisa)}</td>
-                <td>{rupees(d.theirPaisa)}</td>
-                <td>{rupees(d.differencePaisa)}</td>
+                <td>{rupees(d.ourPaise)}</td>
+                <td>{rupees(d.theirPaise)}</td>
+                <td>{rupees(d.differencePaise)}</td>
                 <td>{d.classification ?? '-'}</td>
                 <td>
                   {classifying === d.id ? (

@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
@@ -23,6 +24,8 @@ export class LeaveService {
 
   async createType(context: TenantContext, body: any): Promise<unknown> {
     if (!body?.code || !body?.name) throw new BadRequestException('code and name required');
+    assertSpreadsheetSafeText(body.code, 'code');
+    assertSpreadsheetSafeText(body.name, 'name');
     return this.db.withTenant(context.tenantId, async (client) => {
       const r = await client.query(
         `INSERT INTO leave_types (tenant_id, code, name, is_paid, leave_kind, annual_quota, accrual_frequency, carry_forward, max_carry_forward_days, encashable, max_consecutive_days, min_service_days, allow_before_join)

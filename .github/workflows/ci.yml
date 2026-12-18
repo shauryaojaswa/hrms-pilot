@@ -152,6 +152,63 @@ jobs:
             curl -fsS http://localhost:3001/login
           fi
 
+      # The smoke test is the point of the job, but the image is also the thing
+      # that ships. A known-vulnerable base image is a finding, not a footnote.
+      - name: Scan the API image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: hrms-api:ci
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Scan the web image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: hrms-web:ci
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+  dependencies:
+    name: Dependency scan
+    runs-on: ubuntu-latest
+    steps:
+  dependencies:
+    name: Dependency scan
+    runs-on: ubuntu-latest
+    steps:
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # A dependency with a published advisory is a finding with a version, not
+      # a feeling. The severity is the gate: a high advisory in a payroll
+      # system is not something to note and move past.
+      - name: Audit the dependencies
+        run: npm audit --audit-level=high
+
+      - name: Scan the lockfile
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: 'lockfile'
+          scan-ref: 'package-lock.json'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
+
+
   e2e:
     name: Browser journeys (Playwright)
     runs-on: ubuntu-latest

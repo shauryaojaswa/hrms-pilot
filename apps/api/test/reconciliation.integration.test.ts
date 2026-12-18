@@ -147,7 +147,7 @@ describe('reconciliation', () => {
     expect(cmp.json.differences).toBe(1);
     const report = await call(`/v1/reconciliation/imports/${importId}/report`, { tenantId: tenantA, userId: USER_1, roles: ['payroll.view'] });
     const d = report.json.differences[0];
-    expect(BigInt(d.differencePaisa)).toBe(-100n); 
+    expect(BigInt(d.differencePaise)).toBe(-100n); 
   });
 
   it('employee missing from incumbent produces a difference', async () => {
