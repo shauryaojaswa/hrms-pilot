@@ -28,7 +28,7 @@ export class LeaveController {
     @Query('employeeId') employeeId: string,
     @Query('leaveTypeId') leaveTypeId?: string,
   ): Promise<unknown> {
-    requireRoles(context, 'hr.view');
+    if (context.employeeId !== employeeId) requireRoles(context, 'hr.view');
     return toJsonSafe(await this.leave.balance(context, employeeId, leaveTypeId));
   }
 

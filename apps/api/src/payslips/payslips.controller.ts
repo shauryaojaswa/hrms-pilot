@@ -31,7 +31,7 @@ export class PayslipsController {
     @Query('format') format: 'html' | 'text' | 'json' | undefined,
     @Res() response: Response,
   ): Promise<void> {
-    requireRoles(context, 'payroll.view');
+    if (context.employeeId !== employeeId) requireRoles(context, 'payroll.view');
     const { model } = await this.payslips.build(context, employeeId, runId ?? '');
 
     const wanted = format ?? 'html';

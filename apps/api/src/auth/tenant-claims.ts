@@ -23,7 +23,7 @@ export function contextFromClaims(claims: CognitoClaims): TenantContext | null {
   if (typeof sub !== 'string' || sub.length === 0) return null;
 
   const roles = parseRoles(claims['custom:roles']);
-  return { tenantId, userId: sub, roles };
+  return { tenantId, userId: sub, roles, employeeId: null, entityIds: null };
 }
 
 function parseRoles(raw: unknown): string[] {

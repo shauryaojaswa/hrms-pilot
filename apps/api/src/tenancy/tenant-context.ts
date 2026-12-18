@@ -9,6 +9,10 @@ export interface TenantContext {
   tenantId: string;
   userId: string;
   roles: string[];
+  /** Bound employee id for self-service (null/undefined = not self-bound). */
+  employeeId?: string | null;
+  /** Bound legal-entity ids for payroll scope (null/undefined = unrestricted/admin). */
+  entityIds?: string[] | null;
 }
 
 declare module 'express' {

@@ -15,6 +15,8 @@ import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService, UnauthorizedError } from '../auth/auth.service.js';
 import { SessionService } from '../session/session.service.js';
+import { DatabaseService } from '../db/database.service.js';
+import { resolveScope } from './scope.js';
 import { loadConfig } from '../config.js';
 import { ROLE_HEADER, TENANT_HEADER, USER_HEADER, type TenantContext } from './tenant-context.js';
 
@@ -39,6 +41,7 @@ export class TenantGuard implements CanActivate {
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SessionService) private readonly session: SessionService,
+    @Inject(DatabaseService) private readonly db: DatabaseService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -66,9 +69,13 @@ export class TenantGuard implements CanActivate {
       try {
         const fromSession = await this.session.resolveFromCookie(request.header('cookie'));
         if (fromSession) {
-          return fromSession;
+          const scope = await resolveScope(this.db, fromSession.tenantId, fromSession.userId);
+          return { ...fromSession, employeeId: scope.employeeId, entityIds: scope.entityIds };
         }
-        return await this.auth.verify(request.header('authorization'));
+        const verified = await this.auth.verify(request.header('authorization'));
+        if (!verified) return null;
+        const scope = await resolveScope(this.db, verified.tenantId, verified.userId);
+        return { ...verified, employeeId: scope.employeeId, entityIds: scope.entityIds };
       } catch (error) {
         if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
         throw new UnauthorizedException('token verification failed');
@@ -83,9 +90,20 @@ export class TenantGuard implements CanActivate {
       .filter((role) => role.length > 0);
 
     if (tenantId === undefined || !UUID.test(tenantId)) return null;
-    // The user id is a uuid (Cognito `sub`); it is stored in created_by / actor_id.
     if (userId === undefined || !UUID.test(userId)) return null;
-    return { tenantId, userId, roles };
+    const headerEmployeeId = request.header('x-employee-id') ?? undefined;
+    const headerEntityRaw = request.header('x-entity-ids') ?? request.header('x-entity-id') ?? '';
+    const headerEntityIds = headerEntityRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    const scope = await resolveScope(
+      this.db,
+      tenantId,
+      userId,
+      headerEmployeeId,
+      headerEntityIds,
+    );
+    // Header fallback can also carry scope directly.
+    if (headerEmployeeId && !scope.employeeId) scope.employeeId = headerEmployeeId;
+    return { tenantId, userId, roles, employeeId: scope.employeeId, entityIds: scope.entityIds };
   }
 }
 

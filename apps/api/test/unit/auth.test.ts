@@ -21,7 +21,14 @@ describe('contextFromClaims', () => {
       'custom:tenant_id': TENANT,
       'custom:roles': ['payroll.run', 'payroll.approve'],
     });
-    expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['payroll.run', 'payroll.approve'] });
+    expect(ctx).toEqual({
+      tenantId: TENANT,
+      userId: USER,
+      roles: ['payroll.run', 'payroll.approve'],
+      // The scope: a user may be bound to an employee or to a legal entity.
+      employeeId: null,
+      entityIds: null,
+    });
   });
 
   it('rejects non-uuid tenant', () => {
@@ -111,7 +118,14 @@ describe('AuthService.verify', () => {
       client_id: 'client123',
     });
     const ctx = await svc.verify(`Bearer ${token}`);
-    expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['payroll.run', 'payroll.approve'] });
+    expect(ctx).toEqual({
+      tenantId: TENANT,
+      userId: USER,
+      roles: ['payroll.run', 'payroll.approve'],
+      // The scope: a user may be bound to an employee or to a legal entity.
+      employeeId: null,
+      entityIds: null,
+    });
   });
 });
 

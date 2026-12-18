@@ -12,7 +12,7 @@
  *
  * Nothing is ever updated in place. A corrected run is a new run.
  */
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   computePayrollRun,
   type EmployeeSnapshot,
@@ -157,6 +157,10 @@ export class PayrollService {
 
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
       const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
+      if (context.entityIds && !context.entityIds.includes(entityId)) {
+        await this.auditRefusal(context, 'run.create', entityId);
+        throw new ForbiddenException('forbidden');
+      }
 
       const runId = await createRunRow({
         client,
@@ -319,6 +323,10 @@ export class PayrollService {
 
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
       const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
+      if (context.entityIds && !context.entityIds.includes(entityId)) {
+        await this.auditRefusal(context, 'run.create', entityId);
+        throw new ForbiddenException('forbidden');
+      }
 
       const runId = await createRunRow({
         client,
@@ -389,12 +397,16 @@ export class PayrollService {
    */
   async lock(context: TenantContext, runId: string): Promise<RunSummary> {
     return this.db.withTenant(context.tenantId, async (client) => {
-      const { rows } = await client.query<{ id: string; status: string }>(
-        `SELECT id, status FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+      const { rows } = await client.query<{ id: string; status: string; entity_id: string }>(
+        `SELECT id, status, entity_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
       const run = rows[0];
       if (!run) throw new NotFoundException('payroll run not found');
+      if (context.entityIds && !context.entityIds.includes(run.entity_id)) {
+        await this.auditRefusal(context, 'run.lock', runId);
+        throw new ForbiddenException('forbidden');
+      }
       if (run.status !== 'APPROVED') {
         throw new BadRequestException(`run is ${run.status}; only an APPROVED run can be locked`);
       }
@@ -480,8 +492,12 @@ export class PayrollService {
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
-      const run = rows[0];
-      if (!run) throw new NotFoundException('payroll run not found');
+      if (rows.length === 0) throw new NotFoundException('payroll run not found');
+      if (context.entityIds && !context.entityIds.includes(rows[0]!.entity_id)) {
+        await this.auditRefusal(context, 'run.approve', runId);
+        throw new ForbiddenException('forbidden');
+      }
+      const run = rows[0]!;
       if (run.status !== 'COMPUTED' && run.status !== 'PENDING_APPROVAL') {
         throw new BadRequestException(`run is ${run.status}, not awaiting approval`);
       }
@@ -642,6 +658,10 @@ export class PayrollService {
         params.push(filters.status);
         conditions.push(`r.status = $${params.length}`);
       }
+      if (context.entityIds) {
+        params.push(context.entityIds);
+        conditions.push(`r.entity_id = ANY($${params.length}::uuid[])`);
+      }
       const { rows } = await client.query<{
         id: string;
         status: string;
@@ -711,13 +731,18 @@ export class PayrollService {
         created_at: Date;
         total_employee_count: number;
         computed_employee_count: number;
+        entity_id: string;
       }>(
         `SELECT id, status, engine_version, snapshot_hash, created_by, created_at,
-                total_employee_count, computed_employee_count
+                total_employee_count, computed_employee_count, entity_id
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
       if (run.rows.length === 0) throw new NotFoundException('payroll run not found');
+      if (context.entityIds && !context.entityIds.includes(run.rows[0]!.entity_id)) {
+        await this.auditRefusal(context, 'run.read', runId);
+        throw new ForbiddenException('forbidden');
+      }
 
       const statements = await client.query<{
         employee_id: string;
@@ -1010,6 +1035,19 @@ export class PayrollService {
       [tenantId, year, month, request.period.periodStart, request.period.periodEnd],
     );
     return rows[0]!.id;
+  }
+
+  private async auditRefusal(context: TenantContext, action: string, entityId: string): Promise<void> {
+    try {
+      await this.db.withTenant(context.tenantId, async (client) => {
+        await client.query(
+          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id) VALUES ($1, $2, $3, 'payroll_run', $4)`,
+          [context.tenantId, context.userId, 'ACCESS_DENIED:' + action, entityId],
+        );
+      });
+    } catch {
+      // best effort
+    }
   }
 
   private async defaultEntity(client: pg.PoolClient, tenantId: string): Promise<string> {

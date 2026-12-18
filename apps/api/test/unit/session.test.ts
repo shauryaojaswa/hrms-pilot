@@ -89,7 +89,13 @@ describe('SessionService', () => {
     const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: ['r'] });
     const cookie = s.signSessionCookie(rec.id, rec.expiresAt);
     const ctx = await s.resolveFromCookie(`hrms_session=${cookie}`);
-    expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['r'] });
+    expect(ctx).toEqual({
+      tenantId: TENANT,
+      userId: USER,
+      roles: ['r'],
+      employeeId: null,
+      entityIds: null,
+    });
   });
 
   it('rejects tampered cookie', async () => {
@@ -159,6 +165,12 @@ describe('SessionService', () => {
 
   it('contextFromClaims mapping', () => {
     const ctx = contextFromClaims({ sub: USER, 'custom:tenant_id': TENANT, 'custom:roles': 'a,b' });
-    expect(ctx).toEqual({ tenantId: TENANT, userId: USER, roles: ['a', 'b'] });
+    expect(ctx).toEqual({
+      tenantId: TENANT,
+      userId: USER,
+      roles: ['a', 'b'],
+      employeeId: null,
+      entityIds: null,
+    });
   });
 });

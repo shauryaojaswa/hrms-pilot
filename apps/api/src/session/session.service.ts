@@ -90,7 +90,7 @@ export class SessionService {
     const row = await this.store.read(verified.sessionId);
     if (!row) return null;
     if (verified.expiresAt !== row.expiresAt) return null;
-    return { tenantId: row.tenantId, userId: row.userId, roles: row.roles };
+    return { tenantId: row.tenantId, userId: row.userId, roles: row.roles, employeeId: null, entityIds: null };
   }
 
   signSessionCookie(sessionId: string, expiresAt: number): string {
