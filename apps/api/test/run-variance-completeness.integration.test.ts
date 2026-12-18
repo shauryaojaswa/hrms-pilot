@@ -14,6 +14,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
@@ -23,7 +24,7 @@ let app: INestApplication;
 let baseUrl: string;
 let tenantId: string;
 
-const USER = '11111111-1111-4111-8111-111111111111';
+let USER: string;
 
 async function call(path: string): Promise<{ status: number; json: any }> {
   const response = await fetch(`${baseUrl}${path}`, {
@@ -106,6 +107,9 @@ async function addLine(
 beforeAll(async () => {
   await owner.connect();
   tenantId = (await owner.query(`SELECT provision_tenant('it_var_cases') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER = testUserId(tenantId, 1);
   app = await NestFactory.create(AppModule, { logger: ['error'] });
   await app.listen(0);
   baseUrl = `http://127.0.0.1:${app.getHttpServer().address().port}`;

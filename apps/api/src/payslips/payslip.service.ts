@@ -166,4 +166,46 @@ export class PayslipService {
       return { model: buildPayslipModel(input), input };
     });
   }
+
+  async list(context: TenantContext, employeeId: string): Promise<Array<{
+    runId: string;
+    year: number;
+    month: number;
+    label: string;
+    grossPaisa: string;
+    deductionsPaisa: string;
+    netPaisa: string;
+  }>> {
+    return this.db.withTenant(context.tenantId, async (client: pg.PoolClient) => {
+      const rows = await client.query<{
+        run_id: string;
+        year: number;
+        month: number;
+        gross_paisa: string;
+        deductions_paisa: string;
+        net_paisa: string;
+      }>(
+        `SELECT s.run_id, p.year, p.month, s.gross_paisa, s.deductions_paisa, s.net_paisa
+           FROM payroll_statements s
+           JOIN payroll_runs r ON r.tenant_id = s.tenant_id AND r.id = s.run_id
+           JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+          WHERE s.tenant_id = $1 AND s.employee_id = $2
+          ORDER BY p.year DESC, p.month DESC, r.created_at DESC`,
+        [context.tenantId, employeeId],
+      );
+      const MONTHS = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+      ];
+      return rows.rows.map((row) => ({
+        runId: row.run_id,
+        year: row.year,
+        month: row.month,
+        label: `${MONTHS[row.month - 1]} ${row.year}`,
+        grossPaisa: String(row.gross_paisa),
+        deductionsPaisa: String(row.deductions_paisa),
+        netPaisa: String(row.net_paisa),
+      }));
+    });
+  }
 }

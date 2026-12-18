@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const owner = new pg.Client({ connectionString: OWNER_URL });
@@ -16,9 +17,9 @@ let employeeB: string;
 let entityA: string;
 let entityB: string;
 
-const USER_SELF = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const USER_MGR = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const USER_ADMIN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+let USER_SELF: string;
+let USER_MGR: string;
+let USER_ADMIN: string;
 
 async function call(path: string, options: any = {}) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -35,6 +36,11 @@ async function call(path: string, options: any = {}) {
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('it_access_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER_SELF = testUserId(tenantA, 1);
+  USER_MGR = testUserId(tenantA, 2);
+  USER_ADMIN = testUserId(tenantA, 3);
   tenantB = (await owner.query(`SELECT provision_tenant('it_access_b') AS id`)).rows[0].id;
 
   // entities

@@ -20,6 +20,7 @@ import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
 import { PostgresSessionStore } from '../src/session/session.store.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
@@ -34,12 +35,15 @@ let store: PostgresSessionStore;
 let tenantA: string;
 let tenantB: string;
 
-const USER = '11111111-1111-4111-8111-111111111111';
+let USER: string;
 
 beforeAll(async () => {
   await owner.connect();
   await app.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('it_session_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER = testUserId(tenantA, 1);
   tenantB = (await owner.query(`SELECT provision_tenant('it_session_b') AS id`)).rows[0].id;
 
   nest = await NestFactory.create(AppModule, { logger: false });

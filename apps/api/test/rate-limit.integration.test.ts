@@ -20,14 +20,15 @@ import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
 import { rateLimitMiddleware } from '../src/ratelimit/rate-limit.middleware.js';
 import { RateLimitService } from '../src/ratelimit/rate-limit.service.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
 
-const USER_1 = '11111111-1111-4111-8111-111111111111';
-const USER_2 = '22222222-2222-4222-8222-222222222222';
+let USER_1: string;
+let USER_2: string;
 
 let app: INestApplication;
 let baseUrl: string;
@@ -54,6 +55,10 @@ async function call(
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('rl_tenant_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER_1 = testUserId(tenantA, 1);
+  USER_2 = testUserId(tenantA, 2);
   tenantB = (await owner.query(`SELECT provision_tenant('rl_tenant_b') AS id`)).rows[0].id;
 
   app = await NestFactory.create(AppModule, { logger: ['error'] });
@@ -65,12 +70,24 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(async () => {
-  await owner.query('DELETE FROM rate_limit_buckets');
+  // Only THIS file's buckets. Deleting the whole table would delete the
+  // counters of every other test file that is running at the same moment -
+  // a test must not remove rows another test depends on.
+  await owner.query(
+    `DELETE FROM rate_limit_buckets WHERE tenant_id = ANY($1::uuid[]) OR bucket = 'auth'`,
+    [[tenantA, tenantB]],
+  );
   await owner.query(`UPDATE tenants SET feature_flags = '{}'::jsonb WHERE id IN ($1,$2)`, [tenantA, tenantB]);
 });
 
 afterAll(async () => {
-  await owner.query('DELETE FROM rate_limit_buckets');
+  // Only THIS file's buckets. Deleting the whole table would delete the
+  // counters of every other test file that is running at the same moment -
+  // a test must not remove rows another test depends on.
+  await owner.query(
+    `DELETE FROM rate_limit_buckets WHERE tenant_id = ANY($1::uuid[]) OR bucket = 'auth'`,
+    [[tenantA, tenantB]],
+  );
   await owner.query(`SELECT purge_tenant($1)`, [tenantA]).catch(() => {});
   await owner.query(`SELECT purge_tenant($1)`, [tenantB]).catch(() => {});
   await app?.close();
@@ -173,7 +190,13 @@ describe('rate limiting', () => {
     const blocked = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     expect(blocked.status).toBe(429);
     // Simulate window expiry by clearing the stored counter.
-    await owner.query('DELETE FROM rate_limit_buckets');
+    // Only THIS file's buckets. Deleting the whole table would delete the
+  // counters of every other test file that is running at the same moment -
+  // a test must not remove rows another test depends on.
+  await owner.query(
+    `DELETE FROM rate_limit_buckets WHERE tenant_id = ANY($1::uuid[]) OR bucket = 'auth'`,
+    [[tenantA, tenantB]],
+  );
     const ok = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     expect(ok.status).not.toBe(429);
   });

@@ -1,4 +1,4 @@
-import { Controller, Get, Inject, Param, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Inject, Param, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { renderPayslipHtml, renderPayslipText } from '@hrms/payslip';
 import { toJsonSafe } from '../common/serialize.js';
@@ -22,6 +22,18 @@ export class PayslipsController {
     // Explicit @Inject: esbuild does not emit design:paramtypes metadata.
     @Inject(PayslipService) private readonly payslips: PayslipService,
   ) {}
+
+  @Get()
+  async listPayslips(
+    @Tenant() context: TenantContext,
+    @Query('employeeId') employeeId?: string,
+  ): Promise<unknown> {
+    const target = employeeId ?? context.employeeId ?? undefined;
+    if (!target) throw new BadRequestException('employeeId is required');
+    if (context.employeeId !== target) requireRoles(context, 'payroll.view');
+    const items = await this.payslips.list(context, target);
+    return toJsonSafe({ items });
+  }
 
   @Get(':employeeId')
   async getPayslip(

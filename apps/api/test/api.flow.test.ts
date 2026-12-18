@@ -10,10 +10,11 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
-const USER = '33333333-3333-4333-8333-333333333333';
+let USER: string;
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
 let app: INestApplication;
@@ -43,6 +44,9 @@ async function call(
 beforeAll(async () => {
   await owner.connect();
   tenantId = (await owner.query(`SELECT provision_tenant('it_flow_tenant') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER = testUserId(tenantId, 1);
   app = await NestFactory.create(AppModule, { logger: ['error'] });
   await app.listen(0);
   const address = app.getHttpServer().address();

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Headers, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
@@ -29,6 +29,12 @@ export class EmployeesController {
       body: await this.svc.create(ctx.tenantId, body),
     }), { route: 'POST /v1/employees', actorId: ctx.userId });
     return toJsonSafe(r.body);
+  }
+
+  @Get('me')
+  async me(@Tenant() ctx: TenantContext) {
+    if (!ctx.employeeId) throw new ForbiddenException('not bound to an employee');
+    return toJsonSafe(await this.svc.get(ctx.tenantId, ctx.employeeId));
   }
 
   @Get(':id')

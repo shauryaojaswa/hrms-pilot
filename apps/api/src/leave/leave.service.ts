@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 function daysBetween(a: string, b: string): number {
@@ -42,6 +43,14 @@ export class LeaveService {
           body.allowBeforeJoin === true,
         ],
       );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave_type.created',
+        entity: 'leave_type',
+        entityId: r.rows[0]!.id,
+        after: r.rows[0],
+      });
       return r.rows[0]!;
     });
   }
@@ -105,6 +114,14 @@ export class LeaveService {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'PENDING') RETURNING *`,
         [context.tenantId, body.employeeId, body.leaveTypeId, body.startDate, body.endDate, days, body.reason ?? null, context.userId],
       );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave_request.created',
+        entity: 'leave_request',
+        entityId: r.rows[0]!.id,
+        after: r.rows[0],
+      });
       return r.rows[0]!;
     });
   }
@@ -192,6 +209,14 @@ export class LeaveService {
           granted++;
         }
       }
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.accrued',
+        entity: 'leave_accrual',
+        entityId: null,
+        after: { granted, frequency: freqFilter ?? null, leaveTypeId: leaveTypeId ?? null, employeeId: employeeId ?? null, asOf },
+      });
       return { granted };
     });
   }
@@ -232,6 +257,14 @@ export class LeaveService {
           processed++;
         }
       }
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.carry_forward',
+        entity: 'leave_accrual',
+        entityId: null,
+        after: { processed, fromYear, toYear },
+      });
       return { processed };
     });
   }
@@ -260,6 +293,14 @@ export class LeaveService {
           [context.tenantId, body.employeeId, body.periodId, (dailyRate * BigInt(days)).toString()],
         );
       }
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.encashed',
+        entity: 'leave_request',
+        entityId: null,
+        after: { employeeId: body.employeeId, leaveTypeId: body.leaveTypeId, days, amountPaise: (dailyRate * BigInt(days)).toString() },
+      });
       return { days, amountPaisa: (dailyRate * BigInt(days)).toString() };
     });
   }

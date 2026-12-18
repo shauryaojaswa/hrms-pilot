@@ -117,29 +117,7 @@ engine and the harness are ready to run the moment those two arrive.
 
 ---
 
-## Phase 3 - The web app: the screens a payroll team touches daily (the core screens are built)
-
-**Goal:** everything a 200-person payroll team actually touches daily, fast, on desktop and mobile
-browser - one screen per task, with the state of the data visible before anyone acts on it.
-
-**Deliver**
-
-- Next.js app (`apps/web`): login, dashboard, employee master + onboarding/separation, salary
-  structure builder and CTC revisions (ChangeSet), payroll run wizard (validate → compute →
-  variance report vs last month → approve → lock, maker-checker on approve), payslip viewer +
-  bulk download, bank file download + upload reconciliation, statutory reports (PF ECR, ESI, PT,
-  LWF, TDS), attendance import/review screens, audit trail viewer, tenant admin.
-- Variance/explain UI: click any line on a payslip to see the rule, rule-pack version, formula and
-  inputs that produced it (the engine's trace tree made visible).
-- Statutory-ID vault (UAN/PAN/Aadhaar/ESIC) encrypted at the application layer with envelope keys
-  in KMS; access audited; DPDP consent/notice fields.
-
-**Exit gate:** UAT script signed off by the client's payroll lead; Lighthouse performance ≥ 90 on
-core screens; zero critical/high findings in an internal security review. **The gate is the device model and its access credentials.**
-
----
-
-## Phase 4 - Attendance, leave, and real biometric automation (the bridge and the leave are built; the device itself is not)
+## Phase 3 - Attendance, leave, and real biometric automation (the bridge and the leave are built; the device itself is not)
 
 **Goal:** replace manual attendance data with automated biometric-driven attendance feeding the
 engine.
@@ -158,6 +136,28 @@ engine.
 **Exit gate:** 30 consecutive days where biometric-derived attendance matches the manual register
 after approved regularizations; payroll computed from biometric attendance equals the Phase 1
 golden output on the same data. **The gate is device access** - the model and its credentials - not engineering effort.
+
+---
+
+## Phase 4 - Core HR, ESS, manager workflows, and operational reporting (the screens are built; the manager workflows are not)
+
+**Goal:** everything a 200-person payroll team actually touches daily, fast, on desktop and mobile
+browser - one screen per task, with the state of the data visible before anyone acts on it.
+
+**Deliver**
+
+- Next.js app (`apps/web`): login, dashboard, employee master + onboarding/separation, salary
+  structure builder and CTC revisions (ChangeSet), payroll run wizard (validate → compute →
+  variance report vs last month → approve → lock, maker-checker on approve), payslip viewer +
+  bulk download, bank file download + upload reconciliation, statutory reports (PF ECR, ESI, PT,
+  LWF, TDS), attendance import/review screens, audit trail viewer, tenant admin.
+- Variance/explain UI: click any line on a payslip to see the rule, rule-pack version, formula and
+  inputs that produced it (the engine's trace tree made visible).
+- Statutory-ID vault (UAN/PAN/Aadhaar/ESIC) encrypted at the application layer with envelope keys
+  in KMS; access audited; DPDP consent/notice fields.
+
+**Exit gate:** UAT script signed off by the client's payroll lead; Lighthouse performance ≥ 90 on
+core screens; zero critical/high findings in an internal security review. **The gate is the device model and its access credentials.**
 
 ---
 
@@ -189,9 +189,9 @@ calculation errors; all statutory remittances reconciled; the next tenant can be
 | Phase | Content | Status |
 |---|---|---|
 | **1** | Salary engine + verified rules (all states) | **Core done** — 2,984 engine tests; 6 states deliberately unencoded, loudly |
-| **2** | DB/RLS + API + the AWS shape | **Code done** — 42 migrations, 119 RLS checks, 3,281 tests, 11 browser journeys green; **the apply is waiting on AWS credentials** |
-| **3** | The web app: the screens a payroll team touches daily | **Core done** — 11 browser journeys green: employee master, salary, attendance, payroll run with the variance report, payslips, devices, compliance, reconciliation, the pre-flight report, the audit trail and the employee self-service. Recruitment, performance and assets are deliberately out of scope |
-| **4** | Attendance, leave and real biometric automation | **The bridge exists** (punches → day sheet → payroll; the weekly off comes from the roster; a cross-midnight punch belongs to the day the shift started); the device itself waits on the model and credentials |
+| **2** | DB/RLS + API + the AWS shape | **Code done** — 46 migrations, 120 RLS checks, 3,298 tests, 11 browser journeys green; **the apply is waiting on AWS credentials** |
+| **3** | Attendance, leave and real biometric automation | **The bridge exists** (punches → day sheet → payroll; the weekly off comes from the roster; a cross-midnight punch belongs to the day the shift started; regularization is maker-checked and a locked day cannot be changed). The device itself waits on the model and credentials |
+| **4** | Core HR, ESS, manager workflows and reporting | **The screens are built** - employee master, salary, leave, payroll run with the variance report, payslips, devices, compliance, reconciliation, the pre-flight report, the audit trail and the employee self-service. **The manager workflows are NOT built**: there is no reporting line, so a manager cannot see their team, and the approvals are scattered across screens instead of one inbox. Recruitment, performance and assets are deliberately out of scope |
 | **5** | Parallel run, go-live, tenant #2+ | **The comparison workspace is built and rehearsed twice** (import the incumbent, classify every difference, sign the report); **the client's own file and the portal/bank validation are human inputs** |
 
 **What is left is mostly not engineering:** AWS credentials and a domain, the client's employee master

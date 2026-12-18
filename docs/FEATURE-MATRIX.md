@@ -66,7 +66,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 |---|---|---|---|
 | Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 100 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
-| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` walks the chain and reports the first break; `/v1/audit` is now searchable by entity, entity id, actor, action and date range with cursor pagination, and `/audit` renders it with a Verify chain action | - |
+| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` walks the chain and reports the first break; `/v1/audit` is now searchable by entity, entity id, actor, action and date range with cursor pagination, and `/audit` renders it with a Verify chain action. **The changes that move money are audited too**: a salary version, a bank account (the account number masked), a loan, a reimbursement, a flexible-benefit allowance and every leave change write a row in the SAME transaction as the change - so the evidence cannot drift from the money | - |
 | Maker-checker (bank, payroll, rule-pack) | yes | n/a | yes | - | yes | yes | - | **DONE** | Rule packs, payroll runs, bank accounts and bank files are all two-actor: the approver and the sender must differ from the maker |
 | Production login (Cognito OIDC + PKCE, HttpOnly session) | yes | n/a | yes | yes | - | yes | - | **DONE** | Hosted UI + PKCE S256, the browser holds no token, the session cookie is HttpOnly/Secure/SameSite=Lax; a production process refuses to start without SESSION_SECRET |
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
@@ -107,7 +107,7 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,298 passed**, 49 files |
+| Unit + integration | `npm test` | **3,313 passed**, 51 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **120 checks, 0 failures** |

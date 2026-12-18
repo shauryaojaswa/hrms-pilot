@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 
 import { ValidationError, isUuid, isDateString } from '../common/validation.js';
 import { isPaiseString } from './employees.validation.js';
@@ -272,9 +273,12 @@ export class EmployeesService {
       }
       // previous open version
       const prev = await c.query(
-        'SELECT id, valid_from, valid_to FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2 AND valid_to IS NULL ORDER BY valid_from DESC LIMIT 1',
+        'SELECT id, ctc_paisa, components, valid_from, valid_to FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2 AND valid_to IS NULL ORDER BY valid_from DESC LIMIT 1',
         [tenantId, employeeId],
       );
+      const beforeSnapshot = prev.rows.length > 0
+        ? { ctcPaise: String(prev.rows[0].ctc_paisa), components: prev.rows[0].components, validFrom: prev.rows[0].valid_from, validTo: prev.rows[0].valid_to ?? null }
+        : null;
       if (prev.rows.length > 0) {
         const p = prev.rows[0];
         if (validated.validFrom <= p.valid_from) throw new BadRequestException('validFrom must be after previous version validFrom');
@@ -292,6 +296,15 @@ export class EmployeesService {
         [tenantId, employeeId, structureId, validated.ctcPaise, JSON.stringify(validated.components), validated.validFrom, userId],
       );
       const x = r.rows[0];
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId,
+        action: 'salary.updated',
+        entity: 'employee',
+        entityId: employeeId,
+        before: beforeSnapshot,
+        after: { salaryVersionId: x.id, ctcPaise: String(x.ctc_paisa), components: x.components, validFrom: x.valid_from, validTo: x.valid_to ?? null },
+      });
       return {
         id: x.id,
         structureId: x.structure_id,
@@ -390,6 +403,14 @@ export class EmployeesService {
          RETURNING id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from`,
         [tenantId, employeeId, holder, number, ifsc, body?.bankName ?? null, body?.isPrimary ?? false, userId],
       );
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId,
+        action: 'bank_account.created',
+        entity: 'bank_account',
+        entityId: inserted.rows[0].id,
+        after: { employeeId, accountHolder: holder, accountNumberMasked: '****' + String(number).slice(-4), ifsc, bankName: body?.bankName ?? null, isPrimary: body?.isPrimary ?? false, status: 'PENDING_APPROVAL' },
+      });
       return maskBankRow(inserted.rows[0]);
     });
   }
@@ -438,7 +459,7 @@ export class EmployeesService {
     });
   }
 
-  async createLoan(tenantId: string, employeeId: string, body: any) {
+  async createLoan(tenantId: string, employeeId: string, body: any, userId?: string) {
     if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
     // validation
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('body must be an object');
@@ -478,6 +499,14 @@ export class EmployeesService {
           [tenantId, loanId, row.no, row.dueDate, row.principal.toString(), row.interest.toString(), row.total.toString()],
         );
       }
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId ?? null,
+        action: 'loan.created',
+        entity: 'loan',
+        entityId: loanId,
+        after: { employeeId, principalPaise: String(principal), interestRateBps: rateBps, instalmentCount: count, firstDeductionMonth: firstMonth, schedule: schedule.map((row) => ({ instalmentNo: row.no, dueDate: row.dueDate, principalPaise: row.principal.toString(), interestPaise: row.interest.toString(), totalPaise: row.total.toString() })) },
+      });
       return this.getLoanById(c, tenantId, employeeId, loanId);
     });
   }
@@ -568,6 +597,14 @@ export class EmployeesService {
         [tenantId, employeeId, purpose, body.amountPaise, body.incurredOn, body.proofRef ?? null, userId],
       );
       const x = r.rows[0];
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId,
+        action: 'reimbursement.created',
+        entity: 'reimbursement',
+        entityId: x.id,
+        after: { employeeId, purpose, amountPaise: String(x.amount_paisa), incurredOn: x.incurred_on, proofRef: x.proof_ref ?? null, status: x.status },
+      });
       return {
         id: x.id,
         purpose: x.purpose,
@@ -610,6 +647,14 @@ export class EmployeesService {
         [tenantId, employeeId, body.dailyPaise, body.effectiveFrom, effectiveTo, userId],
       );
       const x = r.rows[0];
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId,
+        action: 'fbp.created',
+        entity: 'fbp',
+        entityId: x.id,
+        after: { employeeId, dailyPaise: String(x.daily_paisa), effectiveFrom: x.effective_from, effectiveTo: x.effective_to ?? null },
+      });
       return {
         id: x.id,
         dailyPaise: String(x.daily_paisa),
@@ -644,6 +689,14 @@ export class EmployeesService {
         // activated - the employee could never be paid.
         [tenantId, accountId, userId],
       );
+      await writeAuditLog(c, {
+        tenantId,
+        actorId: userId,
+        action: 'bank_account.approved',
+        entity: 'bank_account',
+        entityId: accountId,
+        after: { employeeId, status: 'ACTIVE' },
+      });
       return maskBankRow(updated.rows[0]);
     });
   }

@@ -3,13 +3,14 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
 
-const USER_1 = '11111111-1111-4111-8111-111111111111';
+let USER_1: string;
 
 let app: INestApplication;
 let baseUrl: string;
@@ -36,6 +37,9 @@ async function cleanupTenant(tenantId: string): Promise<void> {
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('it_av_tenant_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER_1 = testUserId(tenantA, 1);
   tenantB = (await owner.query(`SELECT provision_tenant('it_av_tenant_b') AS id`)).rows[0].id;
 
   // Seed a spread of audit rows for tenant A.

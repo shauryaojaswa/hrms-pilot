@@ -25,6 +25,7 @@ import {
   loadIdentifierEncryptionKey,
   resetIdentifierEncryptionKeyForTests,
 } from '../src/common/crypto.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const owner = new pg.Client({ connectionString: OWNER_URL });
@@ -35,8 +36,8 @@ let tenantA: string;
 let tenantB: string;
 let employeeA: string;
 
-const USER_1 = '11111111-1111-4111-8111-111111111111';
-const USER_2 = '22222222-2222-4222-8222-222222222222';
+let USER_1: string;
+let USER_2: string;
 
 const PAN = 'ABCDE1234F';
 const UAN = '100200300400';
@@ -69,6 +70,10 @@ async function cleanupTenant(tenantId: string): Promise<void> {
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('it_enc_tenant_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER_1 = testUserId(tenantA, 1);
+  USER_2 = testUserId(tenantA, 2);
   tenantB = (await owner.query(`SELECT provision_tenant('it_enc_tenant_b') AS id`)).rows[0].id;
 
   const entityA = (await owner.query(

@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { testUserId } from './test-ids.js';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const owner = new pg.Client({ connectionString: OWNER_URL });
@@ -17,9 +18,9 @@ let entityB: string;
 let run1: string;
 let run2: string;
 
-const USER_1 = '11111111-1111-4111-8111-111111111111';
-const USER_MGR = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const USER_ADMIN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+let USER_1: string;
+let USER_MGR: string;
+let USER_ADMIN: string;
 
 const COMPONENTS = {
   components: [
@@ -45,6 +46,11 @@ async function cleanupTenant(t: string) { await owner.query('SELECT purge_tenant
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('it_var_a') AS id`)).rows[0].id;
+  // This file's own users, derived from the tenant: no two test files claim
+  // the same id, so they cannot quietly interfere with each other.
+  USER_1 = testUserId(tenantA, 1);
+  USER_MGR = testUserId(tenantA, 2);
+  USER_ADMIN = testUserId(tenantA, 3);
   tenantB = (await owner.query(`SELECT provision_tenant('it_var_b') AS id`)).rows[0].id;
 
   entityA = (await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'Entity A') RETURNING id`, [tenantA])).rows[0].id;
