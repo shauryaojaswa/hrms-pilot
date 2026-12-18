@@ -11,6 +11,8 @@
 |---|---|---|---|
 | Web app (Next.js) | CloudFront + ECS | HR admin + ESS UI; TanStack Query; never touches DB | — |
 | API (NestJS modular monolith) | ECS Fargate, 1–4 tasks | HTTP, auth, tenancy, validation, domain modules, outbox write | all OLTP tables via `DatabaseService.withTenant` |
+| Rate limiter (API module) | in the API process | per-route-class quotas, keyed by the VERIFIED identity (the sign-in paths by IP); deny by default | `rate_limit_buckets` (platform state, owner role) |
+| Idempotency store (API module) | in the API process | the key of a retried mutation, so a retry acts once | `idempotency_keys` |
 | Worker | ECS Fargate, 1+ tasks (Spot) | Attendance day compute, payroll runs, PDF render, notifications, schedulers, rollups | jobs/outbox consumers |
 | Payroll engine (`@hrms/payroll-engine`) | pure library, no I/O | `computePayrollRun` deterministic | — |
 | Attendance-sheet library (`@hrms/attendance-sheet`) | pure library | sheet rendering/export | — |
@@ -246,6 +248,9 @@ Worker heartbeat extends lease every 60s. On worker death, lease expires; sweepe
 - Owner role (`hrms_owner`/postgres) never touches tenant data in normal operation; only migrations, provisioning, global pack seeding.
 - RLS `FORCE ROW LEVEL SECURITY` on all tenant tables; app role `NOBYPASSRLS`; unset context → zero rows.
 - Every index leads with `tenant_id`.
+- **The SCOPE is in the SQL, not in the browser.** A user may be bound to one employee (self-service: their own payslips, attendance and leave) or to one legal entity (their own runs); the binding comes from the `memberships` row, and the headers that carry a scope are a development convenience that production ignores. A refusal is audited (ADR-015, ADR-016).
+- **Every request is rate limited, and the limit is keyed by the verified identity.** The sign-in paths are limited by IP before the body is parsed; every other route is limited in the guard, after the identity is resolved. Deny by default: a route with no configured limit still has one, and a limiter that cannot reach its store refuses the request (ADR-016).
+- **A retried mutation acts once.** The `Idempotency-Key` header plus a hash of the method, path and body: the same key replays the original response, a different body under the same key is a 409, and a claim left behind by a process that died is taken over after two minutes (ADR-016).
 
 ---
 
