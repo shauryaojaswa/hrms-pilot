@@ -1,5 +1,26 @@
 /** Formatting helpers. Money is paise in, rupees out — never a float in between. */
 
+/**
+ * Paise to a bigint, for arithmetic and sorting.
+ *
+ * `BigInt` THROWS on anything that is not an integer string, and a money
+ * display that throws is a blank page. The values come from the API as
+ * bigint paise, but a display helper that can crash on a malformed value is
+ * a defect waiting for the day one arrives.
+ *
+ * The sign matters - a delta can be negative - and nothing else does: a
+ * thousands separator, a stray space or a stray decimal point must not make
+ * the parse fail. Anything that is not a number becomes zero.
+ */
+export function paiseToBigInt(paise: string | number | null | undefined): bigint {
+  if (paise === null || paise === undefined || paise === '') return 0n;
+  const raw = String(paise).trim();
+  const negative = raw.startsWith('-');
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 0) return 0n;
+  return negative ? -BigInt(digits) : BigInt(digits);
+}
+
 /** "2400000" → "24,000.00" (Indian grouping: lakh/crore). */
 export function paiseToRupees(paise: string | number | null | undefined): string {
   if (paise === null || paise === undefined || paise === '') return '0.00';

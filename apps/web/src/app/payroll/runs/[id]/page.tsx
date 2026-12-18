@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { rupees } from '@/lib/format';
+import { rupees, paiseToBigInt } from '@/lib/format';
 import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, ConfirmDialog } from '../../_components/ui';
 import { TotalsCards } from '../../_components/TotalsCards';
 import { VarianceStrip } from '../../_components/VarianceStrip';
@@ -208,8 +208,8 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
   const sorted = [...results].sort((a, b) => {
     let va: any, vb: any;
     if (sortKey === 'code') { va = a.employeeCode; vb = b.employeeCode; }
-    else if (sortKey === 'gross') { va = BigInt(a.grossPaise || '0'); vb = BigInt(b.grossPaise || '0'); }
-    else { va = BigInt(a.netPaise || '0'); vb = BigInt(b.netPaise || '0'); }
+    else if (sortKey === 'gross') { va = paiseToBigInt(a.grossPaise); vb = paiseToBigInt(b.grossPaise); }
+    else { va = paiseToBigInt(a.netPaise); vb = paiseToBigInt(b.netPaise); }
     if (va < vb) return sortDir === 'asc' ? -1 : 1;
     if (va > vb) return sortDir === 'asc' ? 1 : -1;
     return 0;

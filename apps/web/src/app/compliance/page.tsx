@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { rupees } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
@@ -22,15 +23,6 @@ type Item = {
   differencePaise: string | null;
   lastFiling: { amountFiledPaise: string; reference: string | null; filingDate: string } | null;
 };
-
-function rupees(paise: string): string {
-  const v = BigInt(paise);
-  const neg = v < 0n;
-  const a = neg ? -v : v;
-  const ru = a / 100n;
-  const pa = a % 100n;
-  return `${neg ? '-' : ''}${ru}.${pa.toString().padStart(2, '0')}`;
-}
 
 export default function CompliancePage() {
   const period = usePeriod();

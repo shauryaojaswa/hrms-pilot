@@ -1,11 +1,9 @@
 'use client';
 
-import { rupees } from '@/lib/format';
+import { rupees, paiseToBigInt } from '@/lib/format';
 
-function toBigIntPaise(v: string | number | null | undefined): bigint {
-  if (v === null || v === undefined || v === '') return 0n;
-  return BigInt(String(v).replace(/\D/g, '') ? String(v) : '0');
-}
+// The paise parser is shared: a display helper that can throw on a malformed
+// value is a blank page.
 
 export function VarianceStrip({ current, previous }: {
   current: { gross: string; deductions: string; net: string; employer: string };
@@ -21,7 +19,7 @@ export function VarianceStrip({ current, previous }: {
   return (
     <div className="card p-3 grid grid-cols-2 md:grid-cols-4 gap-2">
       {rows.map((r) => {
-        const diff = toBigIntPaise(r.cur) - toBigIntPaise(r.prev);
+        const diff = paiseToBigInt(r.cur) - paiseToBigInt(r.prev);
         const up = diff > 0n;
         const down = diff < 0n;
         return (
