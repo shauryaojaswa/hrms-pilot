@@ -248,6 +248,33 @@ journeys fail on timing (a payroll POST that had not returned inside five second
 The proof therefore runs one worker per suite (`E2E_WORKERS=1`), which is a property of the
 machine, not of the product.
 
+## 4c. The deployed shape, run locally (ADR-018)
+
+Everything above was built but never *run* as it will be deployed: the local environment was the
+source on the host, the dev auth mode, and a direct database connection. So the deployed shape now
+runs here too - the same images, the same topology, the app role through PgBouncer, the production
+environment contract of fourteen variables, and the production sign-in path (the hosted UI, PKCE,
+the session cookie).
+
+**Running it found three defects that nothing else could see:**
+
+| | |
+|---|---|
+| **The image could not start at all** | the bundle left the workspace packages external, and their package.json points at TypeScript sources - so Node refused to load them. The CI's smoke test would have caught it, and the CI has never run |
+| **A fresh database could not migrate** | `0001_platform.sql` created the `idempotency_keys` table and `0045_idempotency_keys.sql` created it again. Every database migrated before 0045 existed was fine, so nothing complained - but a **new deployment** would have failed at 0045 and never run the rate limits, the manager scope or the onboarding templates |
+| **The deployed pooler listened on the wrong port** | the image reads `LISTEN_PORT` (5432 by default) while the Terraform's URL and port mapping say 6432 - the deployed API could never have reached its own database |
+
+Each is fixed, and each has a guard: the image's build asserts that no `@hrms/` import survives,
+`db/scripts/fresh-migrate-check.mjs` migrates an **empty** database from zero (and it is in the
+CI), and the CI's image smoke test now starts the image with the **production** contract and
+asserts that the dev headers are refused.
+
+**The production sign-in path is now proved, not assumed.** `tools/production-signin-check.mjs`
+drives it in a browser: the hosted-UI button (not the dev form), the authorisation code, the PKCE
+exchange, the HttpOnly session cookie on the shared parent domain, **no token in web storage**, and
+the property that matters - *a request carrying the dev headers is refused (401)*, because in jwt
+mode the headers are not an identity. 9/9 checks.
+
 The journeys were also **not typechecked**: `apps/web/tsconfig.json` includes only `src/**`, so a
 typo in `e2e/helper.ts` passed `npm run typecheck:web` and the whole suite then failed with "No tests
 found" - which reads as a configuration problem, not a typo. `npm run typecheck:e2e` now covers
@@ -269,6 +296,7 @@ The plan is `docs/PHASE-5-PLAN.md`. What is built:
 | **D. The deploy path** | the runbook from credentials to a running stack, the remote state bootstrap, the environment-gated OIDC deploy role | `infra/DEPLOY.md`; the plan applies cleanly once credentials exist |
 | **E. Query plans and growth** | the plans of every hot path, measured twice (custom and generic), and the projection that says when a table needs partitioning | `docs/performance/QUERY-PLANS.md`, ADR-017 |
 | **F. Bounded exports** | the statutory export is built in the API task, so it is **bounded at 2,000 employees** and refuses above it with a message that names the headcount, the limit and the way out | `apps/api/src/exports/exports.service.ts`, `apps/api/test/export-bounded.integration.test.ts` (3/3) |
+| **G. The deployed shape, run locally** | the same images, the same topology, the same connection path (the app role through PgBouncer), the production environment contract, and the **production sign-in path** - the hosted UI, PKCE, the session cookie | `infra/docker-compose.local.yml`, ADR-018; `tools/oidc-stand-in-check.mjs` (10/10), `tools/production-signin-check.mjs` (9/9) |
 
 **The noisy-neighbour drill now PASSES**: the payroll run yields between employees, so one
 tenant's flood no longer slows another's reads (quiet tenant p95 4,406 ms → **1,105 ms**,
