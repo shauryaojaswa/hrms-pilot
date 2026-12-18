@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
@@ -126,6 +126,28 @@ export class LeaveService {
     });
   }
 
+  private isUnrestricted(ctx: TenantContext): boolean {
+    return !ctx.employeeId && !(ctx.entityIds && ctx.entityIds.length);
+  }
+
+  private async canApprove(ctx: TenantContext, employeeId: string, client?: any): Promise<boolean> {
+    if (this.isUnrestricted(ctx)) return true;
+    if (ctx.reportIds && ctx.reportIds.includes(employeeId)) return true;
+    if (ctx.entityIds && ctx.entityIds.length) {
+      const q = async (c: any) => {
+        const r = await (c as any).query(
+          `SELECT w.entity_id FROM employees e JOIN work_locations w ON w.tenant_id=e.tenant_id AND w.id=e.location_id WHERE e.tenant_id=$1 AND e.id=$2`,
+          [ctx.tenantId, employeeId],
+        );
+        const eid = r.rows[0]?.entity_id;
+        return !!eid && ctx.entityIds!.includes(eid);
+      };
+      if (client) return q(client);
+      return this.db.withTenant(ctx.tenantId, q);
+    }
+    return false;
+  }
+
   async approveRequest(context: TenantContext, id: string, _body: any): Promise<unknown> {
     if (!isUuid(id)) throw new BadRequestException('id must be uuid');
     return this.db.withTenant(context.tenantId, async (client) => {
@@ -133,7 +155,8 @@ export class LeaveService {
       const req = r.rows[0]!;
       if (!req) throw new NotFoundException('request not found');
       if (req.status !== 'PENDING') throw new BadRequestException('request not pending');
-      if (req.requested_by && req.requested_by === context.userId) throw new BadRequestException('maker-checker: approver must differ from requester');
+      if (!(await this.canApprove(context, req.employee_id, client))) throw new ForbiddenException('not allowed to act on this employee');
+       if (req.requested_by && req.requested_by === context.userId) throw new BadRequestException('maker-checker: approver must differ from requester');
       // balance recheck
       const bal = await client.query<{ bal: string }>(
         `SELECT COALESCE(SUM(qty),0) AS bal FROM leave_ledger WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3`,
@@ -167,6 +190,11 @@ export class LeaveService {
   async rejectRequest(context: TenantContext, id: string, _body: any): Promise<unknown> {
     if (!isUuid(id)) throw new BadRequestException('id must be uuid');
     return this.db.withTenant(context.tenantId, async (client) => {
+      const existing = await client.query(`SELECT employee_id, status FROM leave_requests WHERE tenant_id=$1 AND id=$2`, [context.tenantId, id]);
+      const row = existing.rows[0];
+      if (!row) throw new NotFoundException('request not found');
+      if (row.status !== 'PENDING') throw new BadRequestException('request not pending');
+      if (!(await this.canApprove(context, row.employee_id, client))) throw new ForbiddenException('not allowed to act on this employee');
       const r = await client.query(`UPDATE leave_requests SET status='REJECTED', approved_by=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='PENDING' RETURNING *`,
         [context.tenantId, id, context.userId]);
       if (!r.rows[0]!) throw new BadRequestException('request not pending or not found');

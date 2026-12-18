@@ -19,6 +19,7 @@ import { HealthModule } from './health/health.module.js';
 import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { ImportersModule } from './importers/importers.module.js';
 import { LeaveModule } from './leave/leave.module.js';
+import { ManagerModule } from './manager/manager.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { PrivacyModule } from './privacy/privacy.module.js';
@@ -40,6 +41,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     IdempotencyModule,
     ImportersModule,
     LeaveModule,
+    ManagerModule,
     RulePacksModule,
     PayrollModule,
     PayslipsModule,

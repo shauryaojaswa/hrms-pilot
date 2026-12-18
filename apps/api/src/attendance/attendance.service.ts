@@ -1,4 +1,4 @@
-﻿import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+﻿import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { DayStatus } from '@hrms/payroll-engine';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -414,6 +414,28 @@ export class AttendanceService {
     });
   }
 
+  private isUnrestricted(ctx: TenantContext): boolean {
+    return !ctx.employeeId && !(ctx.entityIds && ctx.entityIds.length);
+  }
+
+  private async canApprove(ctx: TenantContext, employeeId: string, client?: any): Promise<boolean> {
+    if (this.isUnrestricted(ctx)) return true;
+    if (ctx.reportIds && ctx.reportIds.includes(employeeId)) return true;
+    if (ctx.entityIds && ctx.entityIds.length) {
+      const q = async (c: any) => {
+        const r = await c.query(
+          `SELECT w.entity_id FROM employees e JOIN work_locations w ON w.tenant_id=e.tenant_id AND w.id=e.location_id WHERE e.tenant_id=$1 AND e.id=$2`,
+          [ctx.tenantId, employeeId],
+        );
+        const eid = r.rows[0]?.entity_id;
+        return !!eid && ctx.entityIds!.includes(eid);
+      };
+      if (client) return q(client);
+      return this.db.withTenant(ctx.tenantId, q);
+    }
+    return false;
+  }
+
   async approveRegularization(context: TenantContext, id: string, decisionNote?: string) {
     if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
     const note = typeof decisionNote === 'string' ? decisionNote.trim() : '';
@@ -433,7 +455,10 @@ export class AttendanceService {
       if (req.status !== 'PENDING') {
         throw new BadRequestException(`regularization is ${req.status}; only a PENDING request can be approved`);
       }
-      if (req.requested_by === context.userId) {
+      if (!(await this.canApprove(context, req.employee_id, client))) {
+         throw new ForbiddenException('not allowed to act on this employee');
+       }
+       if (req.requested_by === context.userId) {
         throw new BadRequestException('Maker-checker: the approver must be a different user from the requester.');
       }
 
@@ -575,7 +600,10 @@ export class AttendanceService {
       if (req.status !== 'PENDING') {
         throw new BadRequestException(`regularization is ${req.status}; only a PENDING request can be rejected`);
       }
-      if (req.requested_by === context.userId) {
+      if (!(await this.canApprove(context, req.employee_id, client))) {
+         throw new ForbiddenException('not allowed to act on this employee');
+       }
+       if (req.requested_by === context.userId) {
         throw new BadRequestException('Maker-checker: the approver must be a different user from the requester.');
       }
 

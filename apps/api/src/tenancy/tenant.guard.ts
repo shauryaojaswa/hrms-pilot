@@ -107,7 +107,7 @@ export class TenantGuard implements CanActivate {
       const scope = await resolveScope(this.db, identity.tenantId, identity.userId, {
         allowHeaderFallback: false,
       });
-      return { ...identity, employeeId: scope.employeeId, entityIds: scope.entityIds };
+      return { ...identity, employeeId: scope.employeeId, entityIds: scope.entityIds, reportIds: scope.reportIds };
     }
 
     const tenantId = header(TENANT_HEADER);
@@ -129,7 +129,7 @@ export class TenantGuard implements CanActivate {
       // missing binding. They never may in production.
       allowHeaderFallback: true,
     });
-    return { tenantId, userId, roles, employeeId: scope.employeeId, entityIds: scope.entityIds };
+    return { tenantId, userId, roles, employeeId: scope.employeeId, entityIds: scope.entityIds, reportIds: scope.reportIds };
   }
 }
 

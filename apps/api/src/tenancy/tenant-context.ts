@@ -13,6 +13,8 @@ export interface TenantContext {
   employeeId?: string | null;
   /** Bound legal-entity ids for payroll scope (null/undefined = unrestricted/admin). */
   entityIds?: string[] | null;
+  /** Direct reports of the bound employee (manager scope). */
+  reportIds?: string[] | null;
 }
 
 declare module 'express' {

@@ -3,6 +3,8 @@ import type { DatabaseService } from '../db/database.service.js';
 export interface Scope {
   employeeId: string | null;
   entityIds: string[] | null;
+  /** Direct reports of the bound employee (employees.manager_id = employeeId). */
+  reportIds: string[] | null;
 }
 
 /**
@@ -51,6 +53,7 @@ export async function resolveScope(
     employeeId: options.headerEmployeeId ?? null,
     entityIds:
       options.headerEntityIds && options.headerEntityIds.length > 0 ? options.headerEntityIds : null,
+    reportIds: null,
   });
 
   const key = `${tenantId}|${userId}`;
@@ -64,27 +67,38 @@ export async function resolveScope(
     return cached.scope;
   }
 
-  let scope: Scope = { employeeId: null, entityIds: null };
+  let scope: Scope = { employeeId: null, entityIds: null, reportIds: null };
   try {
-    const result = await db.withTenant(tenantId, async (client) => {
-      return client.query<{ employee_id: string | null; entity_id: string | null; scopes: any }>(
+    const resolved = await db.withTenant(tenantId, async (client) => {
+      const result = await client.query<{ employee_id: string | null; entity_id: string | null; scopes: any }>(
         `SELECT employee_id, entity_id, scopes FROM memberships WHERE tenant_id = $1 AND user_id = $2`,
         [tenantId, userId],
       );
-    });
-    const row = result.rows[0];
-    if (row) {
-      let employeeId = row.employee_id;
-      let entityIds = row.entity_id ? [row.entity_id] : null;
-      const s = row.scopes;
-      if (s && typeof s === 'object') {
-        if (Array.isArray(s.entityIds)) entityIds = s.entityIds;
-        if (s.entityId) entityIds = [s.entityId];
-        if (s.entities && Array.isArray(s.entities)) entityIds = s.entities;
-        if (s.employeeId) employeeId = s.employeeId;
+      const row = result.rows[0];
+      let employeeId: string | null = null;
+      let entityIds: string[] | null = null;
+      if (row) {
+        employeeId = row.employee_id;
+        entityIds = row.entity_id ? [row.entity_id] : null;
+        const s = row.scopes;
+        if (s && typeof s === 'object') {
+          if (Array.isArray(s.entityIds)) entityIds = s.entityIds;
+          if (s.entityId) entityIds = [s.entityId];
+          if (s.entities && Array.isArray(s.entities)) entityIds = s.entities;
+          if (s.employeeId) employeeId = s.employeeId;
+        }
       }
-      scope = { employeeId, entityIds };
-    }
+      let reportIds: string[] | null = null;
+      if (employeeId) {
+        const r = await client.query<{ id: string }>(
+          `SELECT id FROM employees WHERE tenant_id = $1 AND manager_id = $2`,
+          [tenantId, employeeId],
+        );
+        reportIds = r.rows.map((x) => x.id);
+      }
+      return { employeeId, entityIds, reportIds };
+    });
+    scope = { employeeId: resolved.employeeId, entityIds: resolved.entityIds, reportIds: resolved.reportIds };
     cache.set(key, { scope, expiresAt: Date.now() + CACHE_TTL_MS });
   } catch (error) {
     // FAIL CLOSED. The old code swallowed this and fell back to the headers -

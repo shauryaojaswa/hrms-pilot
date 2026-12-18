@@ -1,0 +1,58 @@
+import { test, expect } from '@playwright/test';
+import { loadContext, login } from './helper';
+import pg from 'pg';
+
+const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
+
+test.describe('manager', () => {
+  const ctx = loadContext('manager');
+
+  test.beforeAll(async () => {
+    const owner = new pg.Client({ connectionString: OWNER_URL });
+    await owner.connect();
+    try {
+      // bind the journey user to a manager employee
+      const mgrEmp = (await owner.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags)
+         VALUES ($1,'MGR-1','Manager One','1985-01-01','MALE','2019-01-01',$2,'{}'::jsonb) RETURNING id`,
+        [ctx.tenantId, ctx.locationId],
+      )).rows[0].id;
+      await owner.query(`INSERT INTO users (id, tenant_id, email, full_name, status) VALUES ($1,$2,$3,'mgr','ACTIVE') ON CONFLICT (id) DO NOTHING`, [ctx.userId, ctx.tenantId, ctx.userId + '@test.com']);
+      await owner.query(
+        `INSERT INTO memberships (tenant_id, user_id, employee_id, roles, scopes)
+         VALUES ($1,$2,$3,$4,'{}'::jsonb)
+         ON CONFLICT (tenant_id,user_id) DO UPDATE SET employee_id=EXCLUDED.employee_id, roles=EXCLUDED.roles`,
+        [ctx.tenantId, ctx.userId, mgrEmp, ctx.roles.split(',')],
+      );
+
+      const reportEmp = (await owner.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, manager_id, statutory_flags)
+         VALUES ($1,'REP-1','Report One','1990-01-01','MALE','2020-01-01',$2,$3,'{}'::jsonb) RETURNING id`,
+        [ctx.tenantId, ctx.locationId, mgrEmp],
+      )).rows[0].id;
+
+      const lt = (await owner.query(
+        `INSERT INTO leave_types (tenant_id, code, name) VALUES ($1,'CL','Casual') RETURNING id`,
+        [ctx.tenantId],
+      )).rows[0].id;
+
+      await owner.query(
+        `INSERT INTO leave_requests (tenant_id, employee_id, leave_type_id, start_date, end_date, days, status)
+         VALUES ($1,$2,$3,'2026-04-01','2026-04-02',2,'PENDING')`,
+        [ctx.tenantId, reportEmp, lt],
+      );
+    } finally {
+      await owner.end();
+    }
+  });
+
+  test('manager sees team and inbox, approves, and inbox empties', async ({ page }) => {
+    await login(page, ctx);
+    await page.goto('/manager');
+    await expect(page.getByText('Manager One').or(page.getByText('Report One'))).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('Report One')).toBeVisible();
+    await expect(page.getByText('Casual').or(page.getByText('leave'))).toBeVisible();
+    await page.getByRole('button', { name: 'Approve' }).first().click();
+    await expect(page.getByText('Nothing pending')).toBeVisible({ timeout: 20_000 });
+  });
+});
