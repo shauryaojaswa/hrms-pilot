@@ -23,6 +23,7 @@ export const NAV: NavItem[] = [
   { href: '/payroll', label: 'Payroll', roles: ['payroll.view', 'payroll.run'] },
   { href: '/attendance', label: 'Attendance', roles: ['hr.view', 'hr.write'] },
   { href: '/leave', label: 'Leave', roles: ['hr.view', 'hr.write'] },
+  { href: '/manager', label: 'My team', roles: ['hr.view', 'hr.write'] },
   { href: '/validation', label: 'Pre-flight check', roles: ['payroll.view', 'payroll.run'] },
   { href: '/reconciliation', label: 'Reconciliation', roles: ['payroll.view'] },
   { href: '/compliance', label: 'Compliance', roles: ['payroll.view', 'payroll.export'] },

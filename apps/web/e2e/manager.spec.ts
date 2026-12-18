@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login } from './helper';
+import { loadContext, login, API_BASE } from './helper';
 import pg from 'pg';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
@@ -36,6 +36,15 @@ test.describe('manager', () => {
         [ctx.tenantId],
       )).rows[0].id;
 
+      // The report must HAVE the balance they are asking for: the approval
+      // re-checks it and refuses an insufficient balance, which is the right
+      // behaviour and not what this journey is about.
+      await owner.query(
+        `INSERT INTO leave_ledger (tenant_id, employee_id, leave_type_id, day_date, qty, reference_type)
+         VALUES ($1,$2,$3,'2026-01-01',12,'ACCRUAL')`,
+        [ctx.tenantId, reportEmp, lt],
+      );
+
       await owner.query(
         `INSERT INTO leave_requests (tenant_id, employee_id, leave_type_id, start_date, end_date, days, status)
          VALUES ($1,$2,$3,'2026-04-01','2026-04-02',2,'PENDING')`,
@@ -48,10 +57,34 @@ test.describe('manager', () => {
 
   test('manager sees team and inbox, approves, and inbox empties', async ({ page }) => {
     await login(page, ctx);
+
+    // The binding is inserted in beforeAll and the resolved scope is cached
+    // for five seconds, so a request made immediately after the insert can
+    // still see the scope as it was before it. Waiting for the REAL condition
+    // - the team endpoint saying this caller is a manager - is the honest
+    // way to make the journey deterministic.
+    const deadline = Date.now() + 15_000;
+    let isManager = false;
+    while (Date.now() < deadline && !isManager) {
+      const res = await page.request.get(`${API_BASE}/v1/manager/team`, {
+        headers: { 'x-tenant-id': ctx.tenantId, 'x-user-id': ctx.userId, 'x-roles': ctx.roles },
+      });
+      if (res.ok()) isManager = (await res.json())?.isManager === true;
+      if (!isManager) await new Promise((r) => setTimeout(r, 500));
+    }
+    expect(isManager, 'the manager binding must take effect').toBe(true);
+
     await page.goto('/manager');
     await expect(page.getByText('Manager One').or(page.getByText('Report One'))).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('Report One')).toBeVisible();
-    await expect(page.getByText('Casual').or(page.getByText('leave'))).toBeVisible();
+    // Scoped to the row that has the action: an unscoped getByText('leave')
+    // matches the "Leave" link in the navigation, and "the first table" is the
+    // TEAM, not the inbox. A locator that matches the wrong thing fails for a
+    // reason that has nothing to do with the product.
+    const inboxRow = page
+      .locator('tr', { has: page.getByRole('button', { name: 'Approve' }) })
+      .first();
+    await expect(inboxRow.getByText('leave').first()).toBeVisible();
     await page.getByRole('button', { name: 'Approve' }).first().click();
     await expect(page.getByText('Nothing pending')).toBeVisible({ timeout: 20_000 });
   });
