@@ -26,7 +26,8 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Rule-packs, effective-dated, tenant overrides | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ + cache-invalidation test | — | **DONE** | — |
 | Salary versions (ChangeSet, effective-dated) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** | Mid-period split (see §6) |
 | Payroll run: compute + persist + statements | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ incl. live HTTP flow | — | **DONE** | Worker-queued runs (Phase 2) |
-| Payroll preview | n/a | ✔ | ✔ | — | ✔ | ✔ | — | **DONE** (bounded ≤100) | — |
+| Payroll preview | n/a | yes | yes | - | yes | yes | - | **DONE** (bounded <=100) | the preview is bounded | - |
+| Pre-flight validation report | yes | n/a | yes | - | yes | yes | - | **DONE** | before the month is run, the tool says what is wrong with the data: per employee, with the severity the RUN itself would use (what refuses a run is a BLOCKER, what the run warns about is a WARNING), what to do about it, and the report is kept so "this was wrong yesterday and is still wrong today" is answerable | - |
 | Maker-checker approval | yes | n/a | yes | yes | - | yes | - | **DONE** | blockers, a negative net and an invalid state refuse the approval; the warnings must be acknowledged explicitly and the acknowledgement is audited | - |
 | Payroll lock | yes | n/a | yes | - | yes | yes | - | **DONE** | Lock re-checks blockers and net pay; only an APPROVED run locks |
 | Blockers as financial gates | - | yes | yes | yes | yes | yes | - | **DONE** | Approval and lock refuse blockers, negative net and invalid state; warnings need an audited acknowledgement |
@@ -109,7 +110,7 @@ the payroll/attendance gates are green (Phase 6).
 | Unit + integration | `npm test` | **3,194 passed**, 28 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **117 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **118 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |
