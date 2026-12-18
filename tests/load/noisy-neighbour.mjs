@@ -33,6 +33,23 @@ async function provisionTenant(label) {
   const tenantName = `${label}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const { rows } = await owner.query(`SELECT provision_tenant($1) AS id`, [tenantName]);
   const tenantId = rows[0].id;
+  // The NOISY tenant is allowed to flood.
+  //
+  // The limiter counts the payroll preview at 30 a minute for one identity,
+  // so a flood from one user is REFUSED almost immediately - and then the
+  // drill would be measuring the limiter, not the scheduler: 26,922 of
+  // 26,982 requests came back 429, and the flood never reached the engine.
+  // A tenant's own limit can be overridden in its feature flags, so the drill
+  // does exactly that, and the flood really is served. The quiet tenant keeps
+  // the default limits, because the quiet tenant is the one being measured.
+  if (label === 'noisy') {
+    await owner.query(
+      `UPDATE tenants
+          SET feature_flags = jsonb_set(feature_flags, '{rate_limits}', '{"payroll_preview":600000,"read":600000,"write":600000}'::jsonb)
+        WHERE id = $1`,
+      [tenantId],
+    );
+  }
   const entity = (await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1, $2) RETURNING id`, [tenantId, `${label} Ltd`])).rows[0].id;
   const location = (await owner.query(`INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1, $2, $3, 'MH') RETURNING id`, [tenantId, entity, `${label} MH`])).rows[0].id;
   const csvLines = ['employee_code,name,date_of_joining,date_of_birth,gender,state_code,ctc,date,status,worked_minutes,ot_minutes'];

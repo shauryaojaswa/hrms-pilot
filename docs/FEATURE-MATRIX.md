@@ -131,7 +131,7 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,351 passed**, 56 files |
+| Unit + integration | `npm test` | **3,355 passed**, 57 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Type check (e2e) | `npm run typecheck:e2e` | clean |

@@ -37,7 +37,7 @@ Sequential only — running two load scenarios at once invalidates them.
 - `duplicate-device-push.mjs`: PASS — 1 punch in DB (expected 1).
 - `db-timeout.mjs`: PASS — max 4009 ms vs 4000 ms client timeout, all failed cleanly, recovered to 200.
 - `deploy-during-payroll.mjs`: PASS — run finished COMPUTED, 40 statements / 40 employees / obligations, killed after 25.
-- `noisy-neighbour.mjs`: PASS — quiet tenant read p95 1105 ms (target < 2000 ms), 0 timeouts; noisy tenant preview p95 670 ms over 19,002 requests. It FAILED on this machine before the payroll run learned to yield between employees (quiet p95 4406 ms); the fix is in the product, not the drill.
+- `noisy-neighbour.mjs`: PASS — quiet tenant read p95 1105 ms (target < 2000 ms), 0 timeouts, 0 refusals; noisy tenant **7,737 served** previews, 0 refusals. The drill now also counts REFUSALS, and that changed what it measures: before, 26,922 of the noisy tenant's 26,982 requests were 429s, so the flood was being cut off by the rate limiter and the drill was measuring the limiter rather than the scheduler. The noisy tenant is now given its own high limit (a tenant's override, ADR-016) so the flood really is served - and the quiet tenant's p95 is 1,105 ms with it.
 - `query-plans.mjs`: PASS — 9 hot-path plans hold; the audit search discards 0 rows (it discarded 96 before this cycle's fix). Plans and numbers: `QUERY-PLANS.md`.
 - `growth-projection.mjs`: PASS — no ADR-017 trigger crossed at 200 employees x 10 tenants x 3 years; the largest table reaches 7.2M rows against a 20M trigger.
 

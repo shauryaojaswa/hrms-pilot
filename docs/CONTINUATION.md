@@ -122,7 +122,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,351 passing** (56 files) - `npm test` |
+| Tests | **3,355 passing** (57 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages), `npm run typecheck:web`, `npm run typecheck:e2e` |
 | Tenant isolation | **121 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |

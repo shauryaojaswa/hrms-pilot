@@ -448,7 +448,7 @@ Result: PASS — killed after 25 employees, run finished COMPUTED,
 Harness: `node tests/load/noisy-neighbour.mjs` (30 quiet VUs browsing, 120 noisy VUs
 flooding payroll previews, 60 s, single API process).
 Result: **PASS** - quiet tenant read p95 **1105 ms** (target < 2000 ms), 0 timeouts,
-0 errors; noisy tenant preview p95 670 ms over 19,002 requests, 0 timeouts.
+0 refusals; noisy tenant **7,737 served** previews, 0 refusals, p95 1,236 ms.
 
 The first measurement of this drill FAILED on this machine: quiet tenant read p95
 4406 ms (target < 2000 ms), 0 timeouts, with the same shape of traffic. The
@@ -458,9 +458,15 @@ YIELDS between employees (`computePayrollRunAsync`, proved by
 totals, warnings, blockers and run hash). One tenant's flood no longer holds
 the event loop long enough to slow another tenant's reads.
 
-Before: quiet p95 4,406 ms, 0 timeouts. After: quiet p95 1,105 ms, 0 timeouts.
-The noisy tenant served 19,002 previews in the same window - it is not slower
-for having been made fair to.
+**A correction this cycle made to the drill itself, and it matters.** The drill counted
+5xx and timeouts but not 4xx, so a flood of 429s looked like a clean pass - and it was
+one: with the limiter counting payroll previews at 30 a minute for one identity,
+**26,922 of the noisy tenant's 26,982 requests were refusals**, and the flood never
+reached the engine. The drill was measuring the rate limiter and calling it fairness.
+Now the noisy tenant is given its own high limit (a tenant's own override, ADR-016) so
+the flood is really served, the drill counts refusals as well as errors, and it FAILS
+if the flood was not served. With the flood really served (7,737 previews), the quiet
+tenant's p95 is 1,105 ms - the same number as before, but it now means something.
 
 Caveat that stays: the drill runs on a shared 8 GB box with the API, Postgres
 and the load generator on the same machine, so the absolute numbers are
