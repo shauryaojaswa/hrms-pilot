@@ -42,3 +42,7 @@ apps/web/e2e/.test-context*.json
 apps/web/setup-run.txt
 apps/web/e2e/.worker*.log
 apps/web/e2e/.worker*.pid
+
+# The learner's own course material: it lives on this machine, not in the
+# repository. Updated in place as the build moves; never committed.
+learn/
