@@ -242,15 +242,21 @@ actually keeps. Read the third column as "what would prove it".
 | Reporting: report builder, exports | **partly** — standard exports and the audit trail are built; the safe report builder is not | `docs/FEATURE-MATRIX.md` is the honest ledger |
 | Platform: audit trail, RBAC+scope, tenant admin, feature flags | **built** | the scope is in the SQL; the audit log is hash-chained; money-changing writes are audited in the same transaction |
 | Observability | **partly** | structured logs with a request id; the CloudWatch dashboard exists; a request trace across services does not |
+| **Tenant #2+ (repeatable onboarding)** | **the kit is built; the client's data is not** | `apps/api/src/onboarding` applies a template - entities, locations, leave types, statutory registrations - to a new tenant and reports **reconciliation counts and row-level errors**. The test of it is written down in `docs/PHASE-5-PLAN.md`: a new tenant is provisioned from a template, 200 employees are imported with row-level errors, the counts say how many rows were created, skipped and refused, every user's role is bound **through the product**, the bank payment flag starts **off**, and the second tenant's data never appears in the first tenant's queries. |
+| **Scale: what happens when the data grows** | **measured, not guessed** | `tests/load/query-plans.mjs` plans every hot path as the app role with RLS on, in a custom plan *and* a generic plan; `tests/load/growth-projection.mjs` measures the write rates and projects them. At 200 employees x 10 tenants x 3 years the largest table reaches 7.2M rows against a 20M trigger, so **no partitioning, no rollup table, no replica** - and the trigger for each is written down in ADR-017 rather than left to a mood. |
 | **Parallel run (the gate)** | **the tool exists, the data does not** | `tools/reconcile-incumbent.mjs` profiles the incumbent's own file, refuses an ambiguous unit, maps their column names onto ours, classifies every difference and signs the report. **What it cannot do is invent the client's file.** |
 
-**The two things to notice.**
+**The three things to notice.**
 
 1. **"Built" and "unverified" are different words, and the second one is the honest one.** Everything
    statutory and every bank file is *computed* and *unverified against the portal that will
    receive it*. The feature flag exists precisely so that an unverified file cannot be used.
 2. **The gate is not code.** The parallel run needs the client's own payroll file. No amount of
    engineering substitutes for it — and the tool that consumes it is ready and waiting.
+3. **A trigger is a number with a reason, not a feeling.** "Partition when the table gets big" is
+   not a decision; "partition `attendance_days` at 20M rows, because a month per partition keeps
+   a partition's index small enough to stay in cache on a `db.t4g.micro`" is. The drill exits
+   non-zero when a trigger is crossed, so the decision gets revisited by a number.
 
 ---
 
@@ -390,6 +396,9 @@ their screens. Reading a customer's export file is legitimate; copying their int
 
 | Topic | Best-in-world resource |
 |-------|------------------------|
+| **This project's own scaling decisions** | `hrms/docs/architecture/adr/ADR-017-growth-partitioning-and-replicas.md` — what triggers a partition, a rollup or a replica, and why each number is that number (L10) |
+| **This project's own plan measurements** | `hrms/docs/performance/QUERY-PLANS.md` — how the hot paths are planned, what the old query shape cost, and how a generic plan differs from a custom one (L10) |
+| **This project's own Phase 5 plan** | `hrms/docs/PHASE-5-PLAN.md` — what is buildable now, what is blocked on people, and what "no engineering changes" has to mean for a second tenant (L11) |
 | Data systems, consistency, transactions | **DDIA** (Kleppmann) — <https://dataintensive.net/> |
 | Postgres indexing & query performance | **Use The Index, Luke** — <https://use-the-index-luke.com/> (free, world-class) |
 | Postgres row security | **PostgreSQL docs: Row Security Policies** — <https://www.postgresql.org/docs/current/ddl-rowsecurity.html> |

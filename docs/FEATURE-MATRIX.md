@@ -1,6 +1,6 @@
 # Feature matrix — evidence, not claims
 
-Baseline commit: **570d9e0** (main). Environment: Windows 11 Home, Docker Desktop WSL2, Postgres
+Baseline commit: **fbda316** (main). Environment: Windows 11 Home, Docker Desktop WSL2, Postgres
 17.12 container, Node 26, 8 GB RAM. Every status below was checked against that commit by the
 commands in §Verification. A schema, a controller stub, a page or a summary is **not** `DONE`.
 
@@ -66,7 +66,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 |---|---|---|---|
 | Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 100 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
-| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` walks the chain and reports the first break; `/v1/audit` is now searchable by entity, entity id, actor, action and date range with cursor pagination, and `/audit` renders it with a Verify chain action. **The changes that move money are audited too**: a salary version, a bank account (the account number masked), a loan, a reimbursement, a flexible-benefit allowance and every leave change write a row in the SAME transaction as the change - so the evidence cannot drift from the money | - |
+| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` walks the chain and reports the first break; `/v1/audit` is now searchable by entity, entity id, actor, action and date range with cursor pagination, and `/audit` renders it with a Verify chain action. **The changes that move money are audited too**: a salary version, a bank account (the account number masked), a loan, a reimbursement, a flexible-benefit allowance and every leave change write a row in the SAME transaction as the change - so the evidence cannot drift from the money. The search is **index-driven and measured**: the filter is a plain equality when it is present (the nullable-parameter shape discarded 96 rows per search), the list reads fifty rows from `(tenant_id, id DESC)` instead of sorting the tenant's whole trail, and `tests/load/query-plans.mjs` fails if any of that stops being true | - |
 | Maker-checker (bank, payroll, rule-pack) | yes | n/a | yes | - | yes | yes | - | **DONE** | Rule packs, payroll runs, bank accounts and bank files are all two-actor: the approver and the sender must differ from the maker |
 | Production login (Cognito OIDC + PKCE, HttpOnly session) | yes | n/a | yes | yes | - | yes | - | **DONE** | Hosted UI + PKCE S256, the browser holds no token, the session cookie is HttpOnly/Secure/SameSite=Lax; a production process refuses to start without SESSION_SECRET |
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
@@ -82,6 +82,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Observability (structured logs, alerts) | yes | n/a | yes | - | yes | yes | - | **PARTIAL** | One JSON object per line with a request id that is echoed and propagated to the worker; CloudWatch alarms exist, but no dashboard and no trace of a request across services yet |
 | Backup / PITR restore drill | yes | n/a | yes | yes | - | yes | - | **DONE** (the procedure) | the drill is rehearsed locally: dump, restore into a scratch database, run the isolation proof against the RESTORED copy (117 checks, 0 failures), compare the row counts, drop the scratch; the AWS drill against a PITR snapshot still needs credentials | the AWS drill |
 | Rate limits / quotas | yes | n/a | yes | - | yes | yes | - | **DONE** | limits are counted per route class and per VERIFIED identity (tenant + user) for the ordinary routes, and per IP for the sign-in paths, which have no identity yet; a tenant's own limits can be overridden in its feature flags and take effect on the very next request. Deny by default: a route with no configured limit still has one, a limiter that cannot reach its store refuses the request rather than letting it through unlimited, and the readiness probe is never rate limited (a probe that can be throttled marks a healthy pod unready exactly when traffic is high). The counters live in Postgres, so two API tasks share them | - |
+| Measured query plans + growth triggers | yes | n/a | yes | - | - | yes (drills) | - | **DONE** (the measurement) | every hot path is planned by `tests/load/query-plans.mjs` as the app role with RLS on, in a custom plan AND in a generic plan, and the drill fails when a path stops being an index scan or the audit search starts discarding rows. `tests/load/growth-projection.mjs` measures the write rates and projects them: at 200 employees x 10 tenants x 3 years the largest table reaches 7.2M rows against a 20M trigger, so **no partitioning, no rollup table and no replica** - and the trigger for each of them is written down in ADR-017 rather than left to a mood | the AWS deploy, then the drill against the deployed database |
 
 ## 3a. Pilot vertical slice (Phase 2)
 
@@ -128,16 +129,19 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,348 passed**, 56 files |
+| Unit + integration | `npm test` | **3,351 passed**, 56 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
+| Type check (e2e) | `npm run typecheck:e2e` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **121 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |
 | Terraform | `terraform fmt -check` / `validate` | clean / valid |
-| Browser journeys | `npx playwright test` (apps/web) | **11 passed, 0 failed** - every journey runs against a production build, with the payroll worker running, and the suite runs in CI too |
+| Browser journeys | `npx playwright test` (apps/web) | **21 passed, 0 failed** - every journey runs against a production build, with the payroll worker running, and the suite runs in CI too |
 | Load (300 VU read) | `tests/load/load.mjs` | 169 rps, p95 1.2 s (target 300 ms) — see report |
+| Query plans | `node tests/load/query-plans.mjs` | **9 hot-path plans hold** (custom and generic) |
+| Growth | `node tests/load/growth-projection.mjs` | no ADR-017 trigger crossed |
 
 ## 6. Known defects carried into Phase 0
 

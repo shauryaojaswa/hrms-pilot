@@ -122,20 +122,18 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,348 passing** (56 files) - `npm test` |
-| Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
+| Tests | **3,351 passing** (56 files) - `npm test` |
+| Type check | clean — `npm run typecheck` (API, worker, packages), `npm run typecheck:web`, `npm run typecheck:e2e` |
 | Tenant isolation | **121 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
-| Browser journeys | **11 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
+| Browser journeys | **21 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
+| Query plans | **9 hot-path plans hold** (custom and generic) — `node tests/load/query-plans.mjs` |
+| Growth | no ADR-017 trigger crossed — `node tests/load/growth-projection.mjs` |
 
-Last commit: `721ef21` (README + demo seed). Working tree has the performance fixes of §5
-uncommitted — commit them before anything else:
-
-```powershell
-git add -A
-git commit -m "Performance: batched employee list, single round-trip tenant context, bounded preview"
-```
+Last commit: `fbda316` (the audit trail answers from its indexes, the E2E harness stops
+sharing files between runs, and the hot paths are measured). Tree clean apart from the
+document updates in the next section.
 
 ## 2. How to run it
 
@@ -243,6 +241,32 @@ Two journeys now guard that class of defect for good: `e2e/pages.spec.ts` visits
 fails if any of them renders the framework's error screen, and the audit, pre-flight, compliance and
 reconciliation journeys each assert what their screen is FOR.
 
+## 4b. Phase 5 (the repeatable tenant, the drills, the deploy path)
+
+The plan is `docs/PHASE-5-PLAN.md`. What is built:
+
+| Workstream | What it produces | How it is proved |
+|---|---|---|
+| **A. The onboarding kit** | a tenant template (entities, locations, salary structures, leave types, shifts, statutory registrations, users/roles, feature flags) and an importer that applies it to a new tenant and reports **reconciliation counts and row-level errors** | 7/7 API tests; the browser journey applies a template and reads the counts and the refused row |
+| **B. The drills** | duplicate device push, DB timeout, deployment during a payroll run, noisy neighbour, the query plans, the growth projection | each prints numbers and exits non-zero on a violation; `docs/performance/DRILLS.md` |
+| **C. The security review** | the written review, two real findings fixed (spreadsheet formula injection at the write boundary; PII copied into the audit log), and dependency/container scanning in CI | `docs/security/SECURITY-REVIEW.md` |
+| **D. The deploy path** | the runbook from credentials to a running stack, the remote state bootstrap, the environment-gated OIDC deploy role | `infra/DEPLOY.md`; the plan applies cleanly once credentials exist |
+| **E. Query plans and growth** | the plans of every hot path, measured twice (custom and generic), and the projection that says when a table needs partitioning | `docs/performance/QUERY-PLANS.md`, ADR-017 |
+
+**The noisy-neighbour drill now PASSES**: the payroll run yields between employees, so one
+tenant's flood no longer slows another's reads (quiet tenant p95 4,406 ms → **1,105 ms**,
+0 timeouts, and the noisy tenant served 19,002 previews in the same window). The arithmetic is
+provably unchanged: `packages/payroll-engine/test/yielding-run.test.ts` (5/5) asserts identical
+results, totals, warnings, blockers and run hash.
+
+**What Phase 5 still needs, and who has to do it:**
+
+| Item | Blocked on |
+|---|---|
+| UAT, statutory dry runs, bank validation, two paid parallel cycles | the client's data, the bank, the SME, the portals |
+| The production half of restore/RPO/RTO, dashboards and alerts | AWS credentials and a domain |
+| The external half of the security review (scanning the deployed environment) | AWS credentials |
+
 ## 5. Performance ? measured, fixed, re-measured
 
 Full write-up with the method: `docs/performance/LOAD-TEST-REPORT.md`. Harness:
@@ -337,7 +361,7 @@ callback) to match the app client. Details: `infra/README.md`.
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
 | `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap, restore-drill |
 | `infra/scripts/bootstrap-backend.{sh,ps1}` | the ONE-TIME creation of the remote state bucket and the lock table, and the backend file |
-| `apps/web/e2e/` | the 20 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, and one that opens EVERY screen and fails if any of them crashes |
+| `apps/web/e2e/` | the 21 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, the tenant admin, the onboarding kit, and one that opens EVERY screen and fails if any of them crashes |
 | `tests/load/` | the 300-user harness and its artifacts |
 
 ## 9. Known caveats (so nobody is surprised)
