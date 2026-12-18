@@ -1,9 +1,17 @@
-# Optional remote state + locking (S3 + DynamoDB).
+# The remote state backend configuration.
+#
+# Do NOT commit the real file: `backend.hcl` names a bucket that exists only
+# in this AWS account and is in .gitignore. This example is the template.
+#
+# The values are written for you by:
+#   infra/scripts/bootstrap-backend.sh   (Linux, macOS, CI)
+#   infra/scripts/bootstrap-backend.ps1   (Windows)
+#
 # Usage:
 #   terraform init -backend-config=backend.hcl
-# Do NOT commit real backend.hcl (it contains bucket names).
-bucket         = "REPLACE_ME-tfstate"
-key            = "hrms/terraform.tfstate"
-region         = "ap-south-1"
-dynamodb_table = "REPLACE_ME-tfstate-locks"
-encrypt        = true
+#
+# bucket         = "REPLACE_ME-tfstate"
+# key            = "hrms/prod/terraform.tfstate"
+# region         = "ap-south-1"
+# dynamodb_table = "REPLACE_ME-tfstate-locks"
+# encrypt        = true

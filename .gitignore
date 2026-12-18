@@ -15,6 +15,15 @@ typecheck.log
 *.tfplan
 crash.log
 
+# The real backend file names a bucket that exists only in this AWS account.
+infra/terraform/backend.hcl
+*.auto.tfvars
+
+# The per-environment variable files hold the domain, the certificate ARN and
+# the image tag: environment-specific values that live in the CI secret
+# TFVARS_<ENV>_B64, not in the repository.
+infra/terraform/envs/*.tfvars
+
 # Next.js build output
 .next/
 # Next.js build output

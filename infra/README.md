@@ -46,7 +46,7 @@ On Windows PowerShell (same commands in bash):
 ```powershell
 cd infra/terraform
 Copy-Item envs/dev.tfvars.example envs/dev.tfvars   # edit the values
-terraform init
+terraform init -backend-config=backend.hcl
 terraform fmt -recursive
 terraform validate
 terraform plan  -var-file=envs/dev.tfvars -out=dev.tfplan
@@ -58,6 +58,70 @@ on Multi-AZ, PITR (30 days), deletion protection, TOTP MFA and 90-day log retent
 
 Useful outputs: `terraform output` gives the ALB DNS name, RDS endpoint, ECR URL, Cognito pool
 and client ids, bucket name and both secret ARNs.
+
+## The remote state (do this once, before the first apply)
+
+The state of this stack is the record of what exists: the RDS instance, the KMS keys, the Secrets
+Manager secrets, the Cognito pool. It is the one file you must not lose, and it must not be
+edited by two applies at once.
+
+`infra/terraform/backend.tf` declares `backend "s3" {}` on purpose: without it, `terraform init`
+in this directory quietly succeeds with a **local** state file, and a local state file for a
+stack holding a database and payroll secrets is one lost laptop away from losing the record.
+
+The backend cannot be created by Terraform - it is where Terraform keeps its own state - so it is
+created once, out of band:
+
+```powershell
+# Windows
+.\infra\scripts\bootstrap-backend.ps1 -Environment prod
+```
+
+```bash
+# Linux, macOS, CI
+AWS_REGION=ap-south-1 PROJECT=hrms ENVIRONMENT=prod ./infra/scripts/bootstrap-backend.sh
+```
+
+That creates a versioned, encrypted, public-access-blocked S3 bucket and a DynamoDB lock table,
+and writes `infra/terraform/backend.hcl` (which is **not** committed: it names a bucket that
+exists only in this AWS account). Then every apply uses:
+
+```powershell
+cd infra/terraform
+terraform init -backend-config=backend.hcl
+```
+
+The script is idempotent - running it twice changes nothing.
+
+## The deploy role: infrastructure is not changed by a push
+
+Two roles, on purpose:
+
+| Role | Can do | Assumed by |
+|---|---|---|
+| `github-deploy` | push an image to ECR | any push to `main` |
+| `github-deploy-infra` | create/change the VPC, the database, the keys, the secrets | only a job in the `production` GitHub **Environment** |
+
+If one role did both, "can push to main" would silently become "can replace the production
+database". The infra role's trust policy is scoped to the environment claim, so it can only be
+assumed from a job running in an environment that has a **required reviewer** - that reviewer is
+the approval gate. Its policy allows the services this stack manages and denies the paths to
+privilege escalation (no users, no access keys, no IAM outside this project's tags, no tampering
+with the state bucket).
+
+`.github/workflows/deploy-infra.yml` runs `terraform plan` on every push that touches `infra/**`
+and writes the plan as an artifact; the apply only happens from a manual dispatch into the gated
+environment, and it re-plans before applying rather than reusing a stale plan.
+
+Repository configuration it expects:
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `AWS_DEPLOY_INFRA_ROLE_ARN` | variable | the ARN of `github-deploy-infra` |
+| `TFSTATE_BUCKET` | variable | the state bucket name |
+| `TFSTATE_KEY` | variable | the state key, e.g. `hrms/prod/terraform.tfstate` |
+| `TFSTATE_LOCK_TABLE` | variable | the lock table name |
+| `TFVARS_PROD_B64` | secret | the `envs/prod.tfvars` file, base64 |
 
 ## Bootstrap order for a brand-new environment
 

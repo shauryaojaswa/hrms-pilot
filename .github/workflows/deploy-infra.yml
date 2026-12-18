@@ -1,0 +1,174 @@
+name: Deploy infrastructure
+
+# The infrastructure of a payroll system is not changed by a push. It is
+# changed by a plan a human read, and applied by a human who approved it.
+#
+#   plan   - runs on every push to main, and writes the plan as an artifact.
+#            Nothing is changed.
+#   apply  - runs only from the `production` GitHub Environment, which must
+#            have a required reviewer. That reviewer IS the approval gate.
+#
+# The role it assumes is NOT the image-push role: this job can replace the
+# database, the keys and the secrets, so it is a separate, environment-gated
+# grant (see infra/terraform/oidc.tf).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - '.github/workflows/deploy-infra.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to plan (apply only happens in the gated one)'
+        required: true
+        default: 'prod'
+      apply:
+        description: 'Apply the plan (requires the environment reviewer)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  # Two applies against one state file corrupt it.
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.9.0
+  AWS_REGION: ap-south-1
+  TF_ENVIRONMENT: ${{ github.event.inputs.environment || 'prod' }}
+
+jobs:
+  plan:
+    name: Plan (no changes)
+    runs-on: ubuntu-latest
+    outputs:
+      exitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      # The backend file is NOT committed: it names a bucket that exists only
+      # in this AWS account. It is written here from repository variables.
+      - name: Write the backend configuration
+        run: |
+          cat > infra/terraform/backend.hcl <<EOF
+          bucket         = "${{ vars.TFSTATE_BUCKET }}"
+          key            = "${{ vars.TFSTATE_KEY }}"
+          region         = "${{ env.AWS_REGION }}"
+          dynamodb_table = "${{ vars.TFSTATE_LOCK_TABLE }}"
+          encrypt        = true
+          EOF
+
+      - name: Write the environment variables
+        # The tfvars hold the domain, the certificate ARN and the image tag:
+        # environment-specific values that are not in the repository.
+        env:
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+        run: |
+          echo "$TFVARS_B64" | base64 -d > infra/terraform/envs/${{ env.TF_ENVIRONMENT }}.tfvars
+
+      - name: Configure AWS credentials (OIDC, infra role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: infra/terraform
+        run: terraform init -backend-config=backend.hcl -input=false
+
+      - name: Terraform plan
+        id: plan
+        working-directory: infra/terraform
+        continue-on-error: true
+        run: |
+          terraform plan \
+            -input=false \
+            -no-color \
+            -lock-timeout=5m \
+            -var-file=envs/${{ env.TF_ENVIRONMENT }}.tfvars \
+            -out=tfplan
+          echo "exitcode=${{ steps.plan.outcome }}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ env.TF_ENVIRONMENT }}
+          path: infra/terraform/tfplan
+          retention-days: 7
+
+      # A plan that fails is not a plan. Failing here means the job never
+      # reaches the apply step, and the reason is on the run.
+      - name: The plan must succeed
+        if: steps.plan.outcome != 'success'
+        run: |
+          echo "the terraform plan FAILED - see the log above" >&2
+          exit 1
+
+  apply:
+    name: Apply (gated by the environment reviewer)
+    runs-on: ubuntu-latest
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' && inputs.apply
+    # The environment carries the required reviewer. Without it, this job can
+    # be triggered by anyone who can push to main.
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Write the backend configuration
+        run: |
+          cat > infra/terraform/backend.hcl <<EOF
+          bucket         = "${{ vars.TFSTATE_BUCKET }}"
+          key            = "${{ vars.TFSTATE_KEY }}"
+          region         = "${{ env.AWS_REGION }}"
+          dynamodb_table = "${{ vars.TFSTATE_LOCK_TABLE }}"
+          encrypt        = true
+          EOF
+
+      - name: Write the environment variables
+        env:
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+        run: |
+          echo "$TFVARS_B64" | base64 -d > infra/terraform/envs/${{ env.TF_ENVIRONMENT }}.tfvars
+
+      - name: Configure AWS credentials (OIDC, infra role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform init
+        working-directory: infra/terraform
+        run: terraform init -backend-config=backend.hcl -input=false
+
+      # The plan is recomputed here rather than reused from the artifact: the
+      # state may have moved since the plan was written, and applying a stale
+      # plan is how infrastructure ends up in a state nobody planned.
+      - name: Terraform apply
+        working-directory: infra/terraform
+        run: |
+          terraform apply \
+            -input=false \
+            -auto-approve \
+            -lock-timeout=5m \
+            -var-file=envs/${{ env.TF_ENVIRONMENT }}.tfvars
