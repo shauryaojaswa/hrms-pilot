@@ -220,7 +220,15 @@ amount in words) → approve (creator refused 400; second user approves) → ECR
 layout). Defects found by this walkthrough and by the agents, all fixed: missing CORS, missing
 runs-list endpoint, unbounded preview (OOM under 300 users), N+1 in the employee list, payslip
 500 (missing `@Inject`), run-detail crash on first paint, duplicated persistence in the API
-(stale, no stored result), ECR delimiter/layout, period selector not wired to screens.
+(stale, no stored result), ECR delimiter/layout, period selector not wired to screens, and - the
+one that needed a new kind of test - **three screens crashed in the browser** (the audit trail, the
+compliance calendar, the reconciliation workspace) because a shared form component rendered its own
+`<input>` and spread any child element onto it, which React rejects. No test caught it, because no
+journey opened those screens.
+
+Two journeys now guard that class of defect for good: `e2e/pages.spec.ts` visits every route and
+fails if any of them renders the framework's error screen, and the audit, pre-flight, compliance and
+reconciliation journeys each assert what their screen is FOR.
 
 ## 5. Performance ? measured, fixed, re-measured
 
