@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { configurePgDateParsers } from '@hrms/payroll-runner';
 import { loadConfig } from '../config.js';
+import { log } from '../common/logging.js';
 
 // Postgres DATE columns are calendar dates, not instants: keep the
 // 'YYYY-MM-DD' string (see packages/payroll-runner/src/dates.ts).
@@ -56,6 +57,19 @@ export class DatabaseService implements OnModuleDestroy {
       connectionTimeoutMillis: 2000,
       statement_timeout: 2000,
     });
+    // A pool with no 'error' listener is a process that dies on an idle
+    // connection error: node emits the error on the pool, nobody handles it,
+    // and the process exits. An idle client error is routine (the server
+    // closes an idle connection); it must be logged, not fatal.
+    for (const [name, pool] of [
+      ['app', this.appPool],
+      ['owner', this.ownerPool],
+      ['probe', this.probePool],
+    ] as const) {
+      pool.on('error', (error: Error) => {
+        log('error', 'database pool error', { pool: name, message: error.message });
+      });
+    }
   }
 
   /**
