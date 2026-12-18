@@ -126,7 +126,7 @@ the payroll/attendance gates are green (Phase 6).
 4. ~~Snapshot hard-codes empty one-time/loans/TDS~~ ? **closed** (agent lane).
 5. ~~TDS annual-exemption sign error~~ ? **closed**: verified real, fixed, regression test added.
 6. ~~Attendance lock not enforced in SQL~~ ? **closed**: a locked day can only be unlocked, never changed.
-7. **Mid-period salary revision** is not split across a period (Phase 2).
+7. ~~Mid-period salary revision~~ - **closed**: the period is paid in slices, each prorated, and the trace shows which slice produced which amount; a backdated revision produces arrears that are paid exactly once.
 8. ~~Rule-pack approver is a caller-supplied UUID~~ ? **closed**: propose ? a different authenticated user approves; structural validation before storage.
 9. ~~Playwright journeys fail; some specs swallow assertion failures~~ - **closed**: the specs assert real outcomes, with no swallowed assertions and no arbitrary sleeps; the suite result is in the continuation log.
 10. ~~Deployment env contract mismatch~~ ? **closed** (agent lane); dev auth now fails closed outside development.
@@ -134,7 +134,7 @@ the payroll/attendance gates are green (Phase 6).
 12. ~~The browser held a bearer token in localStorage~~ - **closed**: the browser holds no token at all; the session lives in an HttpOnly cookie and the API is the only authority.
 13. **The web app and the API need a shared cookie domain** (`COOKIE_DOMAIN`): without it the web app never sees the session cookie and the sign-in loop never ends. Terraform sets it to the parent of the two hosts.
 14. **Roles are frozen for the life of a session** (8 hours): a role change or an offboarding takes effect when the session is destroyed, not immediately.
-15. **A run refuses to start when one employee is not ready** (no salary version, no attendance sheet, or a sheet that does not cover the days in service): the API answers with a 400 that names the employee and what is missing. That is deliberate for now - nothing is assumed - but Phase 2 changes it to the target design: compute the run, record the unready employees as BLOCKERS, and let the operator resolve them before approval.
+15. **A run refuses to start when one employee is not ready** (no salary version, no attendance sheet, or a sheet that does not cover the days in service): the API answers with a 400 that names the employee and what is missing - and the pre-flight report now tells the manager every one of them at once, with what to do, before the month is run. The run itself still refuses: nothing is assumed.
 16. **The worker never started on a path with a space in it** (`file:///${argv[1]}` does not match `import.meta.url` when the path is percent-encoded): the queue was never drained and every run sat at COMPUTING. The check now uses `pathToFileURL`.
 17. **An imported amount was read as paise when the file stated rupees**: 50,000 rupees of declared rent became 500 rupees, and the HRA exemption collapsed a hundredfold. A column whose header says paise holds paise; every other money column is converted exactly, and an unreadable amount is refused.
 18. **A worker that died stranded the month**: the job stayed LEASED, the claim only ever took a PENDING job, so the payroll of 200 employees stopped silently with no error anywhere. The claim now takes a job whose lease has expired, and the drill in `tests/load/worker-drill.mjs` kills the worker mid-month to prove it: the month finishes with exactly one statement, one obligation and one set of lines per employee.
