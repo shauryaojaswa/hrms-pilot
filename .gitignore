@@ -39,3 +39,4 @@ apps/web/playwright-report/
 apps/web/e2e/.test-context.json
 apps/web/setup-run.txt
 apps/web/e2e/.worker.log
+apps/web/e2e/.worker.pid
