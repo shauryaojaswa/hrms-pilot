@@ -48,9 +48,10 @@ test('every screen opens without a client-side exception', async ({ page }) => {
   const broken: string[] = [];
   for (const route of ROUTES) {
     await page.goto(route);
-    // Give the client bundle a moment to render and, if it is going to
-    // throw, to throw.
-    await page.waitForTimeout(400);
+    // Wait for the network to settle rather than sleeping: the page has
+    // loaded whatever data it needs, and if the render is going to throw it
+    // has thrown.
+    await page.waitForLoadState('networkidle');
     const crashed = await page
       .getByRole('heading', { name: /Application error|client-side exception/i })
       .count();

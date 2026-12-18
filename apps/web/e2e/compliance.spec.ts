@@ -6,6 +6,7 @@ import {
   addSalaryVersion,
   seedAttendance,
   currentPeriod,
+  waitForRun,
 } from './helper';
 
 /**
@@ -40,6 +41,10 @@ test('the calendar lists what is due and records what was filed', async ({ page 
   await page.getByLabel('Financial year').fill(period.financialYear);
   await page.getByRole('button', { name: 'Create' }).click();
   await expect(page).toHaveURL(/\/payroll\/runs\/.+/);
+  const runId = page.url().split('/payroll/runs/')[1]!;
+  // The calendar is derived from the run, so it is empty until the worker has
+  // computed it.
+  await waitForRun(page, ctx, runId);
 
   await page.goto('/compliance');
   await expect(page.getByRole('heading', { name: 'Compliance calendar' })).toBeVisible();

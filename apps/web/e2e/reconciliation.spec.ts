@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance } from './helper';
+import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, waitForRun } from './helper';
 import { API_BASE } from './helper';
 
 /**
@@ -30,16 +30,10 @@ test('import the incumbent file, see the difference, classify it', async ({ page
   await expect(page).toHaveURL(/\/payroll\/runs\/.+/);
   const runId = page.url().split('/payroll/runs/')[1]!;
 
-  // What we computed, so the file can be built from it.
-  const detail = await (
-    await page.request.get(`${API_BASE}/v1/payroll/runs/${runId}`, {
-      headers: {
-        'x-tenant-id': ctx.tenantId,
-        'x-user-id': ctx.userId,
-        'x-roles': ctx.roles,
-      },
-    })
-  ).json();
+  // What we computed, so the file can be built from it. The run is computed
+  // on the worker, so this waits for the real condition instead of assuming
+  // the URL change meant the run existed.
+  const detail = await waitForRun(page, ctx, runId);
   const statement = (detail.statements ?? detail.results ?? []).find(
     (s: any) => s.employeeCode === code || s.employeeId === id,
   );

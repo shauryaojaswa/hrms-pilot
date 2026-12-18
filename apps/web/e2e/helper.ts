@@ -56,6 +56,28 @@ export function employeeIdFromUrl(page: Page): string {
   return match[1]!;
 }
 
+/**
+ * Fills a field and checks the value took.
+ *
+ * A page that re-mounts under load (the browser is busy, the route
+ * re-renders) silently discards what was typed - and the journey then fails
+ * for a reason that has nothing to do with the product. So: fill, check, and
+ * fill again if the value did not stick. If it never sticks, the journey
+ * fails loudly.
+ */
+export async function fillAndCheck(
+  page: Page,
+  locator: ReturnType<Page['getByLabel']>,
+  value: string,
+  what: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await locator.fill(value);
+    if ((await locator.inputValue()) === value) return;
+  }
+  throw new Error(`the "${what}" field did not keep the value "${value}"`);
+}
+
 /** Creates an employee through the UI and returns its code and id. */
 export async function createEmployee(
   page: Page,
@@ -66,17 +88,20 @@ export async function createEmployee(
   const code = `${prefix}-${Date.now()}`;
   await page.goto('/employees/new');
   await page.locator('select#locationId').waitFor({ timeout: 15_000 });
-  await page.getByLabel('Employee code').fill(code);
-  await page.getByLabel('Full name').fill(fullName);
-  await page.getByLabel('Date of birth').fill('1990-01-01');
-  await page.getByLabel('Date of joining').fill(dateOfJoining);
+  // Every typed field goes through fillAndCheck: four journeys run at the
+  // same time on this machine, and a page that re-mounts under that load
+  // discards what was typed - which looks exactly like a product bug.
+  await fillAndCheck(page, page.getByLabel('Employee code'), code, 'Employee code');
+  await fillAndCheck(page, page.getByLabel('Full name'), fullName, 'Full name');
+  await fillAndCheck(page, page.getByLabel('Date of birth'), '1990-01-01', 'Date of birth');
+  await fillAndCheck(page, page.getByLabel('Date of joining'), dateOfJoining, 'Date of joining');
   await page.getByLabel('Work location').selectOption({ index: 1 });
   // A new employee starts as DRAFT - deliberately: nobody is paid until
   // somebody says they are on the payroll. These journeys need somebody on
   // the payroll.
   await page.getByLabel('Status').selectOption('ACTIVE');
   await page.getByRole('button', { name: 'Create employee' }).first().click();
-  await expect(page).toHaveURL(/\/employees\/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  await expect(page).toHaveURL(/\/employees\/[0-9a-f]{8}-[0-9a-f]{4}-/, { timeout: 30_000 });
   return { code, id: employeeIdFromUrl(page) };
 }
 
@@ -194,6 +219,52 @@ export async function seedAttendance(
   if (!res.ok()) {
     throw new Error(`attendance seed failed: ${res.status()} ${await res.text()}`);
   }
+}
+
+/**
+ * Waits until a payroll run has actually been computed.
+ *
+ * The run is computed on the worker, so "the URL changed to the run" is not
+ * "the run exists". A journey that reads the run's statements immediately
+ * reads an empty run - and with several journeys sharing one worker, that is
+ * the normal case, not the exception.
+ *
+ * This polls the real condition (the run's status), so it is a wait, not a
+ * sleep: it returns the moment the run is computed and fails loudly if the
+ * run failed or never finishes.
+ */
+export async function waitForRun(
+  page: Page,
+  ctx: TestContext,
+  runId: string,
+  timeoutMs = 90_000,
+): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  let lastStatus = 'unknown';
+  while (Date.now() < deadline) {
+    const res = await page.request.get(`${API_BASE}/v1/payroll/runs/${runId}`, {
+      headers: {
+        'x-tenant-id': ctx.tenantId,
+        'x-user-id': ctx.userId,
+        'x-roles': ctx.roles,
+      },
+    });
+    if (res.ok()) {
+      const json: any = await res.json();
+      const run = json?.run ?? json;
+      lastStatus = String(run?.status ?? 'unknown');
+      if (run?.status === 'FAILED') {
+        throw new Error(`the payroll run FAILED: ${run?.failureReason ?? 'no reason given'}`);
+      }
+      if (['COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED'].includes(run?.status)) {
+        return json;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(
+    `the payroll run did not finish computing within ${timeoutMs} ms (last status: ${lastStatus})`,
+  );
 }
 
 /** Signs in as a different user, for the maker-checker journeys. */
