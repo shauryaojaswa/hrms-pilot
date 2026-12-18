@@ -11,9 +11,18 @@
  * `RateLimitService.checkVerified` - because a limit keyed on a header is not
  * a limit in production.
  *
- * The IP is the socket's address. `X-Forwarded-For` is deliberately NOT
- * trusted: behind the ALB every request would then arrive with the same
- * header and every user would share one bucket.
+ * The IP is the CLIENT's address. The API is only reachable through the
+ * load balancer (its security group accepts the ALB and nothing else), and
+ * the app trusts exactly one proxy hop (`common/proxy.ts`), so `req.ip` is
+ * the address the ALB saw rather than the ALB's own address.
+ *
+ * It used to be the socket's address, with `X-Forwarded-For` deliberately
+ * ignored - and that was backwards. Ignoring the forwarded address made
+ * every client's sign-in share ONE bucket, keyed on the load balancer: a
+ * single client's credential-stuffing flood would have throttled every
+ * client's sign-in, and "60 a minute" would have been the whole product's
+ * budget. One trusted hop gets the real client address and still ignores
+ * anything a client put in the header itself.
  */
 import type { RequestHandler } from 'express';
 import { RateLimitService } from './rate-limit.service.js';

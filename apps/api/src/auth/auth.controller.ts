@@ -6,6 +6,7 @@ import {
   Req,
   Res,
   Inject,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
@@ -53,6 +54,16 @@ export class AuthController {
   }> {
     const cfg = this.cognitoConfig();
     const domain = process.env.COGNITO_DOMAIN ?? '';
+    // A deployment without Cognito configured is NOT a server fault, and the
+    // answer must say so: a 500 says "our bug", and an operator reading that
+    // at 2 a.m. would look in the wrong place. A production process refuses
+    // to start without these settings, so this only happens in a
+    // development or test environment.
+    if (domain.length === 0 || cfg.clientId.length === 0) {
+      throw new ServiceUnavailableException(
+        'the sign-in flow is not configured: COGNITO_DOMAIN and COGNITO_CLIENT_ID must be set',
+      );
+    }
     const redirectUri =
       process.env.COGNITO_REDIRECT_URI ??
       `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;

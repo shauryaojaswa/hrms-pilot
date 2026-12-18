@@ -86,7 +86,37 @@ or a cache - either costs a second round trip on every request or makes the limi
 stale for as long as the cache lives. A cached limit is a limit that does not
 apply.
 
-### 5. Deny by default, in both directions
+### 5. The sign-in bucket is keyed by the CLIENT's address, and that needed one trusted proxy hop
+
+The sign-in paths are the ones worth attacking, and they have no verified
+identity yet, so their bucket is keyed by IP. The first implementation took
+the **socket's** address and deliberately ignored `X-Forwarded-For`, with the
+comment that trusting it would mean "every user shares one bucket".
+
+That comment was backwards, and the behaviour was worse than the comment
+claimed:
+
+- the API's security group accepts connections **from the ALB and nothing
+  else** (`infra/terraform/vpc.tf`), so every request arrives through the
+  load balancer;
+- therefore the socket's address is the **ALB's** address, and every client
+  in the world shared **one** bucket;
+- so one client's credential-stuffing flood would have throttled **every**
+  client's sign-in, and "60 a minute" would have been the whole product's
+  budget rather than one person's.
+
+The fix is to trust **exactly one** proxy hop (`apps/api/src/common/proxy.ts`,
+called from `main.ts` and from the test that proves it). The ALB appends the
+address it saw to `X-Forwarded-For`, so the rightmost entry is the real client
+and anything a client put in the header itself is ignored - a client cannot
+spoof its way into someone else's bucket. One hop, not `true`: `true` would
+trust the whole chain, which is what would actually let a client spoof it.
+
+The test proves the property, not just the mechanism: one client's flood of 70
+requests is limited, and **another** client's next request is not. That test
+failed before the change, for the reason it exists.
+
+### 6. Deny by default, in both directions
 
 - A route with no configured limit still has one.
 - A limiter that **cannot** reach its store refuses the request (a 503), rather

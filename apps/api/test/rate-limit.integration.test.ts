@@ -20,12 +20,29 @@ import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
 import { rateLimitMiddleware } from '../src/ratelimit/rate-limit.middleware.js';
 import { RateLimitService } from '../src/ratelimit/rate-limit.service.js';
+import { trustOneProxyHop } from '../src/common/proxy.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
+
+/**
+ * This file's own client address.
+ *
+ * The sign-in bucket is keyed by IP, and it is GLOBAL - there is no tenant
+ * behind it, because the point is to slow a flood before any identity
+ * exists. Every test file that hits a sign-in path therefore shares one
+ * bucket, and one file's flood changes another's result. The address below
+ * is from TEST-NET-3 (RFC 5737, reserved for documentation) and is unique
+ * per run, so this file's bucket is its own.
+ *
+ * It only works because the app trusts one proxy hop, exactly as the
+ * deployed API does: the ALB appends the address it saw, and the rightmost
+ * entry is the client.
+ */
+const CLIENT_IP = `203.0.113.${1 + (Math.floor(Math.random() * 250) % 250)}`;
 
 let USER_1: string;
 let USER_2: string;
@@ -37,12 +54,13 @@ let tenantB: string;
 
 async function call(
   path: string,
-  options: { method?: string; tenantId?: string; userId?: string; roles?: string[] } = {},
+  options: { method?: string; tenantId?: string; userId?: string; roles?: string[]; asClientIp?: boolean } = {},
 ): Promise<{ status: number; headers: Headers; json: any }> {
   const headers: Record<string, string> = {};
   if (options.tenantId) headers['x-tenant-id'] = options.tenantId;
   if (options.userId) headers['x-user-id'] = options.userId;
   if (options.roles) headers['x-roles'] = options.roles.join(',');
+  if (options.asClientIp) headers['x-forwarded-for'] = CLIENT_IP;
   const response = await fetch(`${baseUrl}${path}`, { method: options.method ?? 'GET', headers });
   const text = await response.text();
   return {
@@ -64,6 +82,10 @@ beforeAll(async () => {
   app = await NestFactory.create(AppModule, { logger: ['error'] });
   // The pre-identity half, wired exactly as main.ts wires it.
   app.use(rateLimitMiddleware(app.get(RateLimitService)));
+  // And the proxy hop, wired exactly as main.ts wires it: the sign-in bucket
+  // is keyed by the CLIENT's address, and behind the load balancer that is
+  // only true if one hop is trusted.
+  trustOneProxyHop(app);
   await app.listen(0);
   const address = app.getHttpServer().address();
   baseUrl = `http://127.0.0.1:${address.port}`;
@@ -72,10 +94,14 @@ beforeAll(async () => {
 beforeEach(async () => {
   // Only THIS file's buckets. Deleting the whole table would delete the
   // counters of every other test file that is running at the same moment -
-  // a test must not remove rows another test depends on.
+  // a test must not remove rows another test depends on. The sign-in bucket
+  // is global, so it is deleted BY KEY: the bucket this file's own client
+  // address has, and nobody else's.
   await owner.query(
-    `DELETE FROM rate_limit_buckets WHERE tenant_id = ANY($1::uuid[]) OR bucket = 'auth'`,
-    [[tenantA, tenantB]],
+    `DELETE FROM rate_limit_buckets
+      WHERE tenant_id = ANY($1::uuid[])
+         OR (bucket = 'auth' AND key = $2)`,
+    [[tenantA, tenantB], `ip:${CLIENT_IP}`],
   );
   await owner.query(`UPDATE tenants SET feature_flags = '{}'::jsonb WHERE id IN ($1,$2)`, [tenantA, tenantB]);
 });
@@ -85,8 +111,10 @@ afterAll(async () => {
   // counters of every other test file that is running at the same moment -
   // a test must not remove rows another test depends on.
   await owner.query(
-    `DELETE FROM rate_limit_buckets WHERE tenant_id = ANY($1::uuid[]) OR bucket = 'auth'`,
-    [[tenantA, tenantB]],
+    `DELETE FROM rate_limit_buckets
+      WHERE tenant_id = ANY($1::uuid[])
+         OR (bucket = 'auth' AND key = $2)`,
+    [[tenantA, tenantB], `ip:${CLIENT_IP}`],
   );
   await owner.query(`SELECT purge_tenant($1)`, [tenantA]).catch(() => {});
   await owner.query(`SELECT purge_tenant($1)`, [tenantB]).catch(() => {});
@@ -153,12 +181,30 @@ describe('rate limiting', () => {
     // must be able to sign in, so the limit has to survive that, while still
     // stopping a credential-stuffing flood.
     for (let i = 0; i < 60; i++) {
-      const r = await call('/v1/auth/config');
+      const r = await call('/v1/auth/config', { asClientIp: true });
       expect(r.status).not.toBe(429);
     }
-    const r = await call('/v1/auth/config');
+    const r = await call('/v1/auth/config', { asClientIp: true });
     expect(r.status).toBe(429);
     expect(r.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('one client\'s flood does not throttle another client', async () => {
+    // The bucket is per client address, not per load balancer: one client's
+    // credential-stuffing flood must not stop another client signing in.
+    // Before the proxy hop was trusted, every client shared the ALB's
+    // address - and therefore one bucket - so this flood would have throttled
+    // the whole product.
+    const floodIp = `198.51.100.${1 + (Math.floor(Math.random() * 250) % 250)}`;
+    const flood = async () => {
+      const headers = { 'x-forwarded-for': floodIp };
+      const res = await fetch(`${baseUrl}/v1/auth/config`, { headers });
+      await res.text();
+    };
+    for (let i = 0; i < 70; i++) await flood();
+
+    const other = await call('/v1/auth/config', { asClientIp: true });
+    expect(other.status).not.toBe(429);
   });
 
   it('the comparison workspace is not throttled as a bulk import', async () => {

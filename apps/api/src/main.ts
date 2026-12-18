@@ -4,6 +4,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 import { loadConfig } from './config.js';
 import { log, requestLoggingMiddleware } from './common/logging.js';
+import { trustOneProxyHop } from './common/proxy.js';
 import { rateLimitMiddleware } from './ratelimit/rate-limit.middleware.js';
 import { RateLimitService } from './ratelimit/rate-limit.service.js';
 
@@ -16,6 +17,8 @@ async function bootstrap(): Promise<void> {
     logger: ['error', 'warn', 'log'],
     bodyParser: false,
   });
+  // The client address, not the load balancer's: see common/proxy.ts.
+  trustOneProxyHop(app);
   // Request logging: one JSON line per completed request, with request id echoed.
   app.use(requestLoggingMiddleware());
   // Rate limiting runs before any body parser: a flood of huge CSV bodies must
