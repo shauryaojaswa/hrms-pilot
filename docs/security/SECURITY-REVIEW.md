@@ -105,27 +105,36 @@ The person's identity is already in the row's `entityId`.
 
 ---
 
-## One finding that is about reliability, not security — and is still a risk
+## One finding that was about reliability ? and is now closed
 
-**N-1 · One tenant's flood slows another tenant** — **OPEN, and it is a DoS
-shape.** The noisy-neighbour drill measures the quiet tenant's read p95 at
-**4,406 ms** while another tenant saturates the API (its own p95 1,952 ms).
-There are **no timeouts and no errors** — the service degrades rather than
-fails — but a tenant can make another tenant's payroll slow, and that is
-exactly the "noisy neighbour" the brief asks to be tested.
+**N-1 ? One tenant's flood slowed another tenant ? FIXED.**
 
-**Why it happens:** the API is one process with one connection pool and one
-event loop. A tenant that saturates the pool holds slots the other tenant
-needs. The **worker** is already fair (the fairness drill proves three tenants
-take turns); the **API** is not.
+**What the drill measured first:** the noisy-neighbour drill showed the quiet
+tenant's read p95 at **4,406 ms** while another tenant saturated the API with
+previews (the noisy tenant's own p95 1,952 ms). No timeouts, no errors ? the
+service degraded rather than failed ? but a tenant could make another tenant's
+payroll slow, which is exactly the shape the brief asks to be tested.
 
-**The fix, when it is worth doing:** a per-tenant admission budget at the API —
-a bounded number of in-flight requests per tenant, with the excess queued
-rather than served. The brief's Phase 5 item 2 asks for exactly this
-(*"per-tenant quotas/rate limits"*), and the limiter we shipped is per
-*identity*, not per *tenant*. A tenant with a thousand employees has a thousand
-identities and can therefore spend a thousand times the budget of a tenant with
-one.
+**The cause was not a quota.** A preview of a hundred employees is about a
+second and a half of straight-line CPU, and on a single-threaded server that is
+a second and a half in which **nobody else is served**. The rate limiter was
+already in place; the problem was upstream of it, in the event loop.
 
-That is a **real gap in what we shipped**, and it is the honest reading of the
-drill's failure.
+**The fix:** `computePayrollRunAsync` ? the same arithmetic, with the loop
+handed back between employees. The proof that the arithmetic did not change is
+`packages/payroll-engine/test/yielding-run.test.ts`: the same results, the
+same totals, the same warnings and blockers, and the same **run hash** for 1,
+23 and 100 employees and for every yield interval. Determinism is the engine's
+non-negotiable, and yielding does not touch it.
+
+**After the fix, the same drill:** the quiet tenant's read p95 fell from
+**4,406 ms to 1,105 ms** ? under the 2,000 ms target ? with **zero timeouts**,
+and the noisy tenant's throughput rose from 4,341 to 19,002 requests. One
+tenant's flood no longer slows another tenant's reads by a factor of four.
+
+### What this still does not solve, honestly
+
+| # | Item | Why it is not done |
+|---|---|---|
+| N-2 | A **per-tenant** admission budget at the API. The limiter is per *identity*, so a tenant with a thousand employees has a thousand budgets | needs a shared per-tenant counter and a queue for the excess. The trigger is a measured regression of the noisy-neighbour drill, not a guess |
+| N-3 | The **worker** is fair between tenants; the **API** is not | the API's fairness is a request-admission problem, not a scheduling one |

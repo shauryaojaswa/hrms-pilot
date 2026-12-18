@@ -13,6 +13,7 @@ export { canonicalize, hashObject, sha256 } from './hash.js';
 export {
   computeEmployeePayroll,
   computePayrollRun,
+  computePayrollRunAsync,
   ENGINE_VERSION,
   PayrollError,
   type ComputeInput,

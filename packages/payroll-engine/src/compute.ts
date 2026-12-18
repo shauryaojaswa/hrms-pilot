@@ -1304,6 +1304,13 @@ export interface RunResult {
 }
 
 /** Compute a whole run. Any BLOCKER means the run cannot be approved. */
+/**
+ * Compute a whole run.
+ *
+ * PURE and DETERMINISTIC: the same inputs and the same rule packs give the
+ * same numbers and the same hash, with no clock and no I/O. This is the
+ * synchronous form, and it is what the worker and every test use.
+ */
 export function computePayrollRun(
   inputs: readonly ComputeInput[],
   rulePacks: readonly RulePack[],
@@ -1326,6 +1333,64 @@ export function computePayrollRun(
   }
 
   const results = inputs.map(computeEmployeePayroll);
+  return assembleRun(inputs, results, rulePacks);
+}
+
+/**
+ * Compute a whole run, YIELDING to the event loop between employees.
+ *
+ * WHY: a preview of a hundred employees is about a second and a half of
+ * straight-line CPU. On a single-threaded server that is a second and a half in
+ * which NOBODY else is served - the noisy-neighbour drill measured a quiet
+ * tenant's read p95 at 4.4 s while another tenant previewed. The fix is not
+ * to compute less; it is to let the loop breathe between employees.
+ *
+ * The OUTPUT IS IDENTICAL - the same results, the same totals, the same
+ * hash - because the aggregation is the same code. This is a scheduling
+ * concern, not an arithmetic one: still no clock, still no I/O, still the same
+ * input gives the same output.
+ */
+export async function computePayrollRunAsync(
+  inputs: readonly ComputeInput[],
+  rulePacks: readonly RulePack[],
+  options: { yieldEvery?: number } = {},
+): Promise<RunResult> {
+  if (inputs.length === 0) {
+    return {
+      results: [],
+      totalGrossPaise: ZERO,
+      totalDeductionsPaise: ZERO,
+      totalNetPaise: ZERO,
+      totalEmployerPaise: ZERO,
+      pfAdminRawPaise: ZERO,
+      pfAdminTopUpPaise: ZERO,
+      lwfEmployerMinTopUpPaise: ZERO,
+      lwfEstablishmentMinimums: [],
+      blockers: [],
+      warnings: [],
+      runHash: hashObject([]),
+    };
+  }
+
+  const every = Math.max(1, options.yieldEvery ?? 5);
+  const results: PayrollResult[] = [];
+  for (const input of inputs) {
+    results.push(computeEmployeePayroll(input));
+    if (results.length % every === 0) {
+      // Hand the loop back: the next request (another tenant's read) runs
+      // while this preview waits.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  return assembleRun(inputs, results, rulePacks);
+}
+
+/** The aggregation both forms share: totals, warnings, and the run hash. */
+function assembleRun(
+  inputs: readonly ComputeInput[],
+  results: PayrollResult[],
+  rulePacks: readonly RulePack[],
+): RunResult {
   const blockers: RunResult['blockers'] = [];
   const warnings: RunResult['warnings'] = [];
   for (const result of results) {

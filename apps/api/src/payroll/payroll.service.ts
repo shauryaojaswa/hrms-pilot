@@ -15,6 +15,7 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   computePayrollRun,
+  computePayrollRunAsync,
   type EmployeeSnapshot,
   type PayrollPolicy,
   type RulePack,
@@ -94,7 +95,12 @@ export class PayrollService {
     this.validateRequest(context, request, 'preview');
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
-    return computePayrollRun(inputs, packs);
+    // The YIELDING form: a preview of a hundred employees is about a second and
+    // a half of straight-line CPU, and on a single-threaded server that is a
+    // second and a half in which nobody else is served - the noisy-neighbour
+    // drill measured a quiet tenant's read p95 at 4.4 s while another tenant
+    // previewed. The output is identical; the loop just breathes.
+    return computePayrollRunAsync(inputs, packs, { yieldEvery: 5 });
   }
 
   /** Compute and persist an immutable run. */
