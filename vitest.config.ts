@@ -18,5 +18,14 @@ export default defineConfig({
     passWithNoTests: false,
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    env: {
+      // Every test file creates its own Nest application, and every
+      // application opens its own connection pool. With the production default
+      // of 50, a suite of fifty files can ask Postgres for 2,500 connections
+      // against a server whose max_connections is 100 - and the tests then
+      // fail with "too many clients already", which reads like a product
+      // failure and is not one. A test needs a handful of connections.
+      PG_POOL_MAX: '4',
+    },
   },
 });

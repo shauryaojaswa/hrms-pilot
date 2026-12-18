@@ -354,11 +354,17 @@ export class PayrollService {
 
       await recordStep({ client, tenantId: context.tenantId, runId, step: 'compute', status: 'PENDING' });
 
+      // The queue is configurable so that a TEST can own one. The worker test
+      // used to share the production queue with every other test file, so its
+      // claim could take another file's job - and its second claim then found
+      // nothing, which looked like a worker bug and was a shared queue.
+      const queue = process.env.PAYROLL_QUEUE ?? 'payroll.run';
       await client.query(
         `INSERT INTO jobs (tenant_id, queue, payload)
-         VALUES ($1, 'payroll.run', $2::jsonb)`,
+         VALUES ($1, $2, $3::jsonb)`,
         [
           context.tenantId,
+          queue,
           JSON.stringify({
             runId,
             employeeIds,

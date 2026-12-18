@@ -1,0 +1,214 @@
+import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { DatabaseService } from '../db/database.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
+import { invalidateScope } from '../tenancy/scope.js';
+import type { TenantContext } from '../tenancy/tenant-context.js';
+
+export interface AdminUserView {
+  userId: string;
+  email: string | null;
+  fullName: string;
+  status: string;
+  roles: string[];
+  employeeId: string | null;
+  entityId: string | null;
+  createdAt: string;
+}
+
+@Injectable()
+export class AdminService {
+  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  private async requireAdmin(context: TenantContext): Promise<void> {
+    // Tenant administrator in the current role model: a user holding hr.write
+    // with NO employee binding and NO entity binding (unrestricted scope).
+    // There is no dedicated "tenant admin" role in the product, so this is the
+    // honest equivalent.
+    if (!context.roles.includes('hr.write')) {
+      throw new ForbiddenException('Missing role(s): hr.write');
+    }
+    if (context.employeeId || (Array.isArray(context.entityIds) && context.entityIds.length > 0)) {
+      throw new ForbiddenException('Tenant administration requires an unrestricted scope');
+    }
+  }
+
+  async listUsers(context: TenantContext): Promise<AdminUserView[]> {
+    await this.requireAdmin(context);
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const { rows } = await client.query<any>(
+        `SELECT u.id AS user_id, u.email, u.full_name, u.status, u.created_at,
+                m.roles, m.employee_id, m.entity_id
+           FROM users u
+           LEFT JOIN memberships m ON m.tenant_id = u.tenant_id AND m.user_id = u.id
+          WHERE u.tenant_id = $1
+          ORDER BY u.created_at`,
+        [context.tenantId],
+      );
+      return rows.map((r) => ({
+        userId: r.user_id,
+        email: r.email,
+        fullName: r.full_name,
+        status: r.status,
+        roles: Array.isArray(r.roles) ? r.roles : [],
+        employeeId: r.employee_id ?? null,
+        entityId: r.entity_id ?? null,
+        createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+      }));
+    });
+  }
+
+  async bindUser(context: TenantContext, body: any): Promise<AdminUserView> {
+    await this.requireAdmin(context);
+    const userId = String(body?.userId ?? '').trim();
+    const email = body?.email ? String(body.email).trim() : null;
+    const fullName = String(body?.fullName ?? '').trim();
+    const roles = Array.isArray(body?.roles) ? body.roles.map((r: any) => String(r)) : [];
+    const employeeId = body?.employeeId ? String(body.employeeId) : null;
+    const entityId = body?.entityId ? String(body.entityId) : null;
+    if (!userId || !fullName || !email) throw new ForbiddenException('userId, fullName and email are required');
+    // validate uuid-ish
+    if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new ForbiddenException('userId must be a uuid');
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      // before snapshot
+      const before = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
+      await client.query(
+        `INSERT INTO users (id, tenant_id, email, full_name, status)
+         VALUES ($1,$2,$3,$4,'ACTIVE')
+         ON CONFLICT (tenant_id, id) DO UPDATE SET email=EXCLUDED.email, full_name=EXCLUDED.full_name`,
+        [userId, context.tenantId, email, fullName],
+      );
+      await client.query(
+        `INSERT INTO memberships (tenant_id, user_id, employee_id, entity_id, roles, scopes)
+         VALUES ($1,$2,$3,$4,$5,'{}'::jsonb)
+         ON CONFLICT (tenant_id, user_id) DO UPDATE
+           SET employee_id=EXCLUDED.employee_id, entity_id=EXCLUDED.entity_id, roles=EXCLUDED.roles`,
+        [context.tenantId, userId, employeeId, entityId, roles],
+      );
+      const after = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'admin.user.bind',
+        entity: 'user',
+        entityId: userId,
+        before: before.rows[0] ?? null,
+        after: after.rows[0] ?? null,
+      });
+      return {
+        userId,
+        email,
+        fullName,
+        status: 'ACTIVE',
+        roles,
+        employeeId,
+        entityId,
+        createdAt: new Date().toISOString(),
+      };
+    });
+  }
+
+  async patchUser(context: TenantContext, userId: string, body: any): Promise<AdminUserView> {
+    await this.requireAdmin(context);
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const before = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
+      if (before.rows.length === 0) throw new NotFoundException('user not found');
+      const b = before.rows[0];
+      const newStatus = body?.status ? String(body.status) : b.status;
+      const newRoles = Array.isArray(body?.roles) ? body.roles.map((r: any) => String(r)) : (Array.isArray(b.roles) ? b.roles : []);
+      const newEmployeeId = body && Object.prototype.hasOwnProperty.call(body, 'employeeId') ? (body.employeeId ? String(body.employeeId) : null) : b.employee_id;
+      const newEntityId = body && Object.prototype.hasOwnProperty.call(body, 'entityId') ? (body.entityId ? String(body.entityId) : null) : b.entity_id;
+
+      await client.query(`UPDATE users SET status=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [context.tenantId, userId, newStatus]);
+      await client.query(
+        `UPDATE memberships SET roles=$3, employee_id=$4, entity_id=$5 WHERE tenant_id=$1 AND user_id=$2`,
+        [context.tenantId, userId, newRoles, newEmployeeId, newEntityId],
+      );
+
+      const after = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'admin.user.update',
+        entity: 'user',
+        entityId: userId,
+        before: b,
+        after: after.rows[0] ?? null,
+      });
+
+      // revoke sessions if deactivated
+      if (newStatus === 'DISABLED') {
+        await this.db.withPlatform(async (pc) => {
+          await pc.query(`UPDATE app_sessions SET revoked_at = now() WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL`, [context.tenantId, userId]);
+        });
+      }
+      invalidateScope(context.tenantId, userId);
+
+      const a = after.rows[0];
+      return {
+        userId,
+        email: a.email,
+        fullName: a.full_name,
+        status: a.status,
+        roles: Array.isArray(a.roles) ? a.roles : [],
+        employeeId: a.employee_id ?? null,
+        entityId: a.entity_id ?? null,
+        createdAt: '',
+      };
+    });
+  }
+
+  async deleteUser(context: TenantContext, userId: string): Promise<{ deleted: true }> {
+    await this.requireAdmin(context);
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const before = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
+      if (before.rows.length === 0) throw new NotFoundException('user not found');
+      // hard delete the binding (membership), keep the user row for audit trail
+      await client.query(`DELETE FROM memberships WHERE tenant_id=$1 AND user_id=$2`, [context.tenantId, userId]);
+      await client.query(`UPDATE users SET status='DISABLED', updated_at=now() WHERE tenant_id=$1 AND id=$2`, [context.tenantId, userId]);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'admin.user.delete',
+        entity: 'user',
+        entityId: userId,
+        before: before.rows[0] ?? null,
+        after: null,
+      });
+      await this.db.withPlatform(async (pc) => {
+        await pc.query(`UPDATE app_sessions SET revoked_at = now() WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL`, [context.tenantId, userId]);
+      });
+      invalidateScope(context.tenantId, userId);
+      return { deleted: true };
+    });
+  }
+
+  async getFeatureFlags(context: TenantContext): Promise<Record<string, unknown>> {
+    await this.requireAdmin(context);
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const { rows } = await client.query<{ feature_flags: Record<string, unknown> }>(`SELECT feature_flags FROM tenants WHERE id=$1`, [context.tenantId]);
+      return rows[0]?.feature_flags ?? {};
+    });
+  }
+
+  async patchFeatureFlags(context: TenantContext, body: any): Promise<Record<string, unknown>> {
+    await this.requireAdmin(context);
+    const incoming = (body && typeof body.flags === 'object' && body.flags !== null) ? body.flags : (body && typeof body === 'object' ? body : {});
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const before = await client.query<{ feature_flags: Record<string, unknown> }>(`SELECT feature_flags FROM tenants WHERE id=$1`, [context.tenantId]);
+      const current = before.rows[0]?.feature_flags ?? {};
+      const merged = { ...current, ...incoming };
+      await client.query(`UPDATE tenants SET feature_flags=$2::jsonb, updated_at=now() WHERE id=$1`, [context.tenantId, JSON.stringify(merged)]);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'admin.feature_flags.update',
+        entity: 'tenant',
+        entityId: context.tenantId,
+        before: { feature_flags: current },
+        after: { feature_flags: merged },
+      });
+      return merged;
+    });
+  }
+}

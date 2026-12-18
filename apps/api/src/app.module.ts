@@ -6,6 +6,7 @@
 import 'reflect-metadata';
 import { Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
+import { AdminModule } from './admin/admin.module.js';
 import { AttendanceModule } from './attendance/attendance.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
@@ -45,6 +46,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     RulePacksModule,
     PayrollModule,
     PayslipsModule,
+    AdminModule,
     AttendanceModule,
     ReferenceModule,
     EmployeesModule,

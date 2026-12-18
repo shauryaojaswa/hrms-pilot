@@ -23,7 +23,14 @@ const APP_URL =
   process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms';
 
 const owner = new pg.Client({ connectionString: OWNER_URL });
-const workerDb = new WorkerDatabase(APP_URL);
+// This file's OWN queue. Every test file that enqueues a run leaves a job on
+// the production queue, so a shared queue made this file's claim take another
+// file's job - and its second claim then found nothing. That looked like a
+// worker bug and was a shared queue.
+const QUEUE = `payroll.run.test.${Date.now()}.${Math.floor(Math.random() * 1e6)}`;
+process.env.PAYROLL_QUEUE = QUEUE;
+
+const workerDb = new WorkerDatabase(APP_URL, { queue: QUEUE });
 
 let app: INestApplication;
 let baseUrl: string;
