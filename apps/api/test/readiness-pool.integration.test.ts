@@ -90,7 +90,7 @@ describe('readiness under a saturated tenant pool', () => {
       const started = performance.now();
       const response = await fetch(`${baseUrl}/health/ready`);
       const elapsed = performance.now() - started;
-      const body = await response.json();
+      const body = (await response.json()) as { status: string };
 
       expect(response.status).toBe(200);
       expect(body.status).toBe('ready');
@@ -127,7 +127,7 @@ describe('readiness under a saturated tenant pool', () => {
     try {
       const response = await fetch(`${baseUrl}/health`);
       expect(response.status).toBe(200);
-      const body = await response.json();
+      const body = (await response.json()) as { status: string };
       expect(body.status).toBe('ok');
     } finally {
       await release();

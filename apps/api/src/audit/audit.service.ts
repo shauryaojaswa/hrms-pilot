@@ -23,6 +23,11 @@ import { DatabaseService } from '../db/database.service.js';
 export interface AuditQuery {
   entity?: string;
   entityId?: string;
+  actorId?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  cursor?: string;
   limit?: number;
 }
 
@@ -32,6 +37,8 @@ export interface AuditEntry {
   actor: string | null;
   entity: string;
   entityId: string | null;
+  before: unknown;
+  after: unknown;
   recordedAt: Date;
   prevHash: string | null;
   entryHash: string | null;
@@ -68,14 +75,25 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 @Injectable()
 export class AuditService {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
 
-  async list(tenantId: string, query: AuditQuery): Promise<{ items: AuditEntry[] }> {
+  async list(tenantId: string, query: AuditQuery): Promise<{ items: AuditEntry[]; nextCursor: string | null }> {
     const limit = this.boundedLimit(query.limit);
     const entity = query.entity?.trim() || null;
     const entityId = query.entityId?.trim() || null;
+    const actorId = query.actorId?.trim() || null;
+    const action = query.action?.trim() || null;
+    const from = this.validateDate(query.from, 'from');
+    const to = this.validateDate(query.to, 'to');
+    const cursor = this.validateCursor(query.cursor);
+
+    if (actorId !== null && !UUID_RE.test(actorId)) {
+      throw new BadRequestException('actorId must be a valid uuid');
+    }
 
     return this.db.withTenant(tenantId, async (client) => {
       const result = await client.query<{
@@ -84,31 +102,41 @@ export class AuditService {
         action: string;
         entity: string;
         entity_id: string | null;
+        before: unknown;
+        after: unknown;
         recorded_at: Date;
         prev_hash: string | null;
         entry_hash: string | null;
       }>(
-        `SELECT id, actor_id, action, entity, entity_id, recorded_at, prev_hash, entry_hash
+        `SELECT id, actor_id, action, entity, entity_id, before, after, recorded_at, prev_hash, entry_hash
            FROM audit_log
           WHERE tenant_id = $1
             AND ($2::text IS NULL OR entity = $2)
             AND ($3::text IS NULL OR entity_id = $3)
+            AND ($4::uuid IS NULL OR actor_id = $4)
+            AND ($5::text IS NULL OR action = $5)
+            AND ($6::date IS NULL OR recorded_at::date >= $6::date)
+            AND ($7::date IS NULL OR recorded_at::date <= $7::date)
+            AND ($8::bigint IS NULL OR id < $8)
           ORDER BY id DESC
-          LIMIT $4`,
-        [tenantId, entity, entityId, limit],
+          LIMIT $9`,
+        [tenantId, entity, entityId, actorId, action, from, to, cursor, limit],
       );
-      return {
-        items: result.rows.map((row) => ({
-          id: String(row.id),
-          action: row.action,
-          actor: row.actor_id,
-          entity: row.entity,
-          entityId: row.entity_id,
-          recordedAt: row.recorded_at,
-          prevHash: row.prev_hash,
-          entryHash: row.entry_hash,
-        })),
-      };
+      const items = result.rows.map((row) => ({
+        id: String(row.id),
+        action: row.action,
+        actor: row.actor_id,
+        entity: row.entity,
+        entityId: row.entity_id,
+        before: row.before ?? null,
+        after: row.after ?? null,
+        recordedAt: row.recorded_at,
+        prevHash: row.prev_hash,
+        entryHash: row.entry_hash,
+      }));
+      const last = items.length > 0 ? items[items.length - 1] : undefined;
+      const nextCursor = items.length === limit && last !== undefined ? last.id : null;
+      return { items, nextCursor };
     });
   }
 
@@ -176,6 +204,27 @@ export class AuditService {
 
       return { ok: true, checked };
     });
+  }
+
+  private validateDate(value: string | undefined, name: string): string | null {
+    if (value === undefined) return null;
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`${name} must be a valid ISO date`);
+    }
+    return trimmed;
+  }
+
+  private validateCursor(value: string | undefined): string | null {
+    if (value === undefined) return null;
+    const trimmed = value.trim();
+    if (trimmed === '') return null;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new BadRequestException('cursor must be a valid id');
+    }
+    return trimmed;
   }
 
   private boundedLimit(value: number | undefined): number {

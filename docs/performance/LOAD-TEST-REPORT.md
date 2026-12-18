@@ -375,3 +375,21 @@ which has not been deployed - no credentials, no domain. What is measured and tr
 no longer fails under load. Closing the latency gate needs either the deployed environment or
 horizontal replicas plus PgBouncer - both already listed as recommendations above, neither
 available to measure today.
+
+### Variance at pilot scale (18 Dec 2026)
+
+The new per-employee variance endpoint materialises one row per employee per component.
+At pilot scale (200 employees x 15 components = 3,000 rows per run, 6,000 lines across the
+two runs) the first implementation issued one INSERT per row inside a single transaction:
+
+| Read | One INSERT per row | One batched INSERT |
+|---|---:|---:|
+| First (materialises 3,000 rows) | 4,090 ms | **655 ms** |
+| Second | 3,308 ms | **153 ms** |
+| Third | 3,486 ms | **197 ms** |
+
+Same N+1 shape as the employee list, same fix: one statement over `unnest(...)`. The upsert
+also became `ON CONFLICT DO NOTHING` - the money columns are immutable by trigger and
+`payroll_lines` is insert-only, so the first materialisation of a
+(run, previous run, employee, component) is authoritative and a re-read must never try to
+change a recorded amount.

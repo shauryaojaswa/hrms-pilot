@@ -25,6 +25,11 @@ export class AuditController {
     @Tenant() context: TenantContext,
     @Query('entity') entity?: string,
     @Query('entityId') entityId?: string,
+    @Query('actorId') actorId?: string,
+    @Query('action') action?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
   ): Promise<unknown> {
     requireRoles(context, 'payroll.view');
@@ -33,6 +38,11 @@ export class AuditController {
       await this.audit.list(context.tenantId, {
         entity,
         entityId,
+        actorId,
+        action,
+        from,
+        to,
+        cursor,
         limit: Number.isNaN(parsed) ? undefined : parsed,
       }),
     );

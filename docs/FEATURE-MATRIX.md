@@ -36,7 +36,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Frozen run manifest (packs, policy, hashes) | yes | n/a | yes | yes | - | yes | - | **DONE** | Period, entity, policy, resolved pack versions, engine version and input/result hashes persisted on the run; retries verify the frozen hash |
 | Arrears / retro recomputation | yes | n/a | yes | yes | - | yes | - | **DONE** | a backdated revision produces traced ARREARS lines, paid exactly once (the key is the employee, the revision and the source period), and a locked run is never restated | - |
 | Loans / advances / F&F / off-cycle runs | partial | n/a | yes | yes | - | yes | - | **PARTIAL** | a loan has an exact EMI schedule and its instalment is deducted once, committed by the approval; a full-and-final settlement is a distinct run kind with terminal dues from the last drawn wages; an off-cycle run uses the law of ITS period; **FBP is a per-day allowance** paid for the days in service and reduced by a LOP day; a reimbursement is a one-time earning OUTSIDE the wages add-back and outside the TDS projection; the leave balance and the notice period are not in the data model, so those dues warn instead of being assumed | the leave balance and the notice period |
-| Variance attribution (run vs previous) | - | - | yes | - | yes | - | - | **PARTIAL** | the run page compares the totals with the previous run; the difference is not yet attributed per employee or per component | per-employee attribution |
+| Variance attribution (run vs previous) | - | - | yes | - | yes | yes | - | **DONE** | the run page attributes the difference per employee AND per component against the previous run of the same entity: a component present in only one run is still a row (the missing side is zero, never a silence), every delta is current minus previous to the paisa, and each row can be classified DATA/RULE/BUG with a mandatory note that is audited. Unclassified rows are counted and shown, never hidden. The money columns are immutable; only the explanation can be attached later | - |
 | Payslip HTML (print-ready, trace-backed) | ✔ | n/a | ✔ | — | ✔ | ✔ | — | **DONE** (HTML only) | Deterministic PDF + S3 |
 | Payslip PDF / bulk release / S3 artifacts | yes | n/a | yes | yes | - | yes | - | **DONE** | the payslip renders as HTML/text/JSON and a deterministic PDF is generated worker-side; the artifacts go to the S3 bucket; **releasing a LOCKED run** generates a payslip per employee, queues it for delivery (SMTP, file or no-op) and records the delivery status, so a failure on one employee never stops the rest and nothing is sent twice | the SMTP server itself |
 | Bank files (HDFC/SBI/ICICI/AXIS/CSV) | yes | n/a | yes | yes | - | yes | - | **UNVERIFIED, gated** | the layouts are coded but no bank has confirmed them: every export says so in its response, and sending a file is switched off for a tenant until the bank_payment feature is on | a bank template and a validation contact |
@@ -66,7 +66,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 |---|---|---|---|
 | Tenant isolation (RLS + FORCE + tenant FKs) | yes | n/a | yes | yes | - | yes | - | **DONE** | 100 checks, 0 failures, live Postgres; the identity tables have their own isolation rules (ADR-014) |
 | Append-only money and audit tables | **DONE** | triggers + revoked privileges | — |
-| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` | — |
+| Audit log hash chain + verification | **DONE** | `/v1/audit/verify` walks the chain and reports the first break; `/v1/audit` is now searchable by entity, entity id, actor, action and date range with cursor pagination, and `/audit` renders it with a Verify chain action | - |
 | Maker-checker (bank, payroll, rule-pack) | yes | n/a | yes | - | yes | yes | - | **DONE** | Rule packs, payroll runs, bank accounts and bank files are all two-actor: the approver and the sender must differ from the maker |
 | Production login (Cognito OIDC + PKCE, HttpOnly session) | yes | n/a | yes | yes | - | yes | - | **DONE** | Hosted UI + PKCE S256, the browser holds no token, the session cookie is HttpOnly/Secure/SameSite=Lax; a production process refuses to start without SESSION_SECRET |
 | Dev headers impossible in production | yes | n/a | yes | yes | - | yes | - | **DONE** | AUTH_MODE must be explicit; a production process refuses to start without complete Cognito configuration |
@@ -107,10 +107,10 @@ the payroll/attendance gates are green (Phase 6).
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,194 passed**, 28 files |
+| Unit + integration | `npm test` | **3,281 passed**, 46 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **118 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **119 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

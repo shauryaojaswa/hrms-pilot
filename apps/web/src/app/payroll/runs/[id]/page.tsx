@@ -23,6 +23,12 @@ export default function RunDetailPage() {
   const [run, setRun] = useState<RunSummary | null>(null);
   const [results, setResults] = useState<PayrollResult[]>([]);
   const [prevTotals, setPrevTotals] = useState<{ gross: string; deductions: string; net: string; employer: string } | null>(null);
+const [varianceRows, setVarianceRows] = useState<any[]>([]);
+const [variancePrevId, setVariancePrevId] = useState<string | null>(null);
+const [varianceTotals, setVarianceTotals] = useState<{ currentPaise: string; previousPaise: string; deltaPaise: string } | null>(null);
+const [varianceLoading, setVarianceLoading] = useState(false);
+const [varianceError, setVarianceError] = useState<string | null>(null);
+const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<'code' | 'gross' | 'net'>('code');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -116,6 +122,21 @@ export default function RunDetailPage() {
           net: String(prev.totalNetPaise ?? '0'),
           employer: String(prev.totalEmployerPaise ?? '0'),
         });
+      }
+      // variance
+      setVarianceLoading(true);
+      setVarianceError(null);
+      try {
+        const vr: any = await api.get(`/v1/payroll/runs/${id}/variance`);
+        setVariancePrevId(vr?.previousRunId ?? null);
+        setVarianceRows(Array.isArray(vr?.rows) ? vr.rows : []);
+        setVarianceTotals(vr?.totals ?? null);
+      } catch (e: any) {
+        setVarianceError(e?.message ?? 'Failed to load variance');
+        setVarianceRows([]);
+        setVariancePrevId(null);
+      } finally {
+        setVarianceLoading(false);
       }
     } catch (e: any) {
       setError(e?.message ?? 'Failed to load run');
@@ -237,6 +258,85 @@ export default function RunDetailPage() {
         current={{ gross: run.totalGrossPaise, deductions: run.totalDeductionsPaise, net: run.totalNetPaise, employer: run.totalEmployerPaise }}
         previous={prevTotals}
       />
+
+      <Card>
+        <h3 className="font-semibold mb-2">Variance vs previous run</h3>
+        {varianceLoading && <div className="text-sm text-muted">Loading…</div>}
+        {varianceError && <ErrorBanner message={varianceError} />}
+        {!varianceLoading && !varianceError && !variancePrevId && (
+          <EmptyState title="No previous run" hint="Variance is available once a previous run exists for this entity." />
+        )}
+        {!varianceLoading && !varianceError && variancePrevId && (
+          <div className="space-y-2">
+            <div className="text-sm text-muted">
+              Unexplained: {varianceRows.filter((r) => !r.classification).length} of {varianceRows.length}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Component</th>
+                    <th className="text-right">Current</th>
+                    <th className="text-right">Previous</th>
+                    <th className="text-right">Delta</th>
+                    <th>Classification</th>
+                    <th>Note / classify</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {varianceRows.map((r, i) => (
+                    <tr key={i}>
+                      <td>{r.employeeCode} · {r.fullName}</td>
+                      <td className="mono text-xs">{r.componentCode}</td>
+                      <td className="text-right mono">{rupees(r.currentPaise)}</td>
+                      <td className="text-right mono">{rupees(r.previousPaise)}</td>
+                      <td className="text-right mono">{rupees(r.deltaPaise)}</td>
+                      <td>
+                        <span className={
+                          r.classification === 'DATA' ? 'text-blue-600' :
+                          r.classification === 'RULE' ? 'text-amber-600' :
+                          r.classification === 'BUG' ? 'text-red-600' : 'text-gray-400'
+                        }>{r.classification ?? 'UNEXPLAINED'}</span>
+                      </td>
+                      <td>
+                        <div className="flex gap-1">
+                          <input
+                            className="border rounded px-1 text-xs"
+                            placeholder="note"
+                            value={classifyNote[`${r.employeeId}|${r.componentCode}`] ?? ''}
+                            onChange={(e) => setClassifyNote((s) => ({ ...s, [`${r.employeeId}|${r.componentCode}`]: e.target.value }))}
+                          />
+                          <select
+                            className="border rounded text-xs"
+                            onChange={async (e) => {
+                              const v = e.target.value;
+                              if (!v) return;
+                              const note = classifyNote[`${r.employeeId}|${r.componentCode}`] ?? '';
+                              if (!note.trim()) { alert('note required'); return; }
+                              try {
+                                await api.post(`/v1/payroll/runs/${id}/variance/${r.employeeId}/${r.componentCode}/classify`, { classification: v, note });
+                                load();
+                              } catch (err: any) {
+                                setError(err?.message ?? 'classify failed');
+                              }
+                            }}
+                          >
+                            <option value="">classify…</option>
+                            <option value="DATA">DATA</option>
+                            <option value="RULE">RULE</option>
+                            <option value="BUG">BUG</option>
+                          </select>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">

@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**118 RLS checks, 0 failures** (61 tenant tables + 2 identity tables with their own rules) -
+**119 RLS checks, 0 failures** (62 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -122,9 +122,9 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,255 passing** (42 files) - `npm test` |
+| Tests | **3,281 passing** (46 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **118 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **119 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **11 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
@@ -237,6 +237,22 @@ returned the CTC in the list response so the UI stopped asking for it row by row
 **Measure one scenario at a time.** Two 300-VU runs on this 8 GB laptop produce garbage
 numbers (and killed processes).
 
+**Latest read measurement (18 Dec 2026, pool 50, commit `6d45761` area):** 28,769 requests,
+143.8 req/s, p50 768 ms, p95 1,571 ms, p99 2,089 ms, **0 errors / 0 timeouts**. The read
+p95 < 300 ms target is **still not met at 300 VUs on this machine** and the report says so.
+Serially the same endpoints are cheap (a 50-employee page 29.7 ms p50, employee detail 11.4 ms,
+attendance sheet 8.3 ms), so the gap is queueing and CPU contention on a shared 8-core / 8 GB box,
+not query cost. Closing that gate needs the deployed target environment or horizontal replicas
+plus PgBouncer - neither is available to measure today.
+
+**Readiness no longer shares the tenant pool.** `GET /health/ready` used to take a connection from
+the same pool as every tenant request, so under load it queued behind the traffic it was supposed
+to judge (measured p95 684 ms while liveness stayed at 110 ms) - a probe that can mark a healthy
+pod unready exactly when traffic is high. `DatabaseService` now has a dedicated 2-slot probe pool
+with a 2 s connection timeout. `apps/api/test/readiness-pool.integration.test.ts` proves it: with
+every tenant-pool slot held open by a real in-flight transaction, readiness still answers 200 in
+under 2 s, while a control tenant request demonstrably does queue.
+
 ## 6. Before the pilot — the real gate
 
 1. **The parallel run**: import the client's last 2–3 months and reconcile to the rupee against
@@ -288,7 +304,10 @@ callback) to match the app client. Details: `infra/README.md`.
 | `docs/architecture/API-CONTRACT.md` | the frozen API contract (agents built against it) |
 | `docs/architecture/ECOSYSTEM-DESIGN.md` + `EVENT-CONTRACTS.md` + `adr/` | system design, event schemas, ADR-006…013 |
 | `docs/compliance/FILE-FORMAT-VALIDATION.md` | what matches the official formats and what does not |
-| `docs/research/PRODUCT-RESEARCH-2026-12-17.md` | competitors, pricing (₹39/₹59/₹85 per employee), 2027 regulatory radar |
+| `docs/research/COMPETITIVE-REVERSE-ENGINEERING.md` | five India-statutory competitors reverse-engineered from public pages and public GitHub, every claim tied to a fetched URL |
+| `docs/research/BEST-OF-SYNTHESIS.md` | the ranked adoption list and the exact integration plan for the top five |
+| `docs/research/WORTH-IT-ASSESSMENT.md` | buy-vs-run economics, re-verified against the live vendor pages, and the HYBRID verdict |
+| `docs/architecture/adr/ADR-015-competitive-adoption-and-scope.md` | what we copy, what we defer, and what we refuse to build |
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
 | `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap |
 | `apps/web/e2e/` | Playwright journeys (auth 3/3; others need the fixes re-verified) |

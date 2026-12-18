@@ -82,4 +82,27 @@ export class PayrollController {
     requireRoles(context, 'payroll.view');
     return toJsonSafe(await this.payroll.getRun(context, runId));
   }
+
+  /** Per-employee, per-component variance vs the previous run. */
+  @Get('runs/:id/variance')
+  async getVariance(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
+    return toJsonSafe(await this.payroll.getVariance(context, runId));
+  }
+
+  /** Classify an unexplained variance line. */
+  @Post('runs/:id/variance/:employeeId/:componentCode/classify')
+  async classifyVariance(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+    @Param('employeeId') employeeId: string,
+    @Param('componentCode') componentCode: string,
+    @Body() body: { classification: string; note: string },
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
+    return toJsonSafe(await this.payroll.classifyVariance(context, runId, employeeId, componentCode, body ?? ({} as any)));
+  }
 }

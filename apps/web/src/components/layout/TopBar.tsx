@@ -2,16 +2,9 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { clearDevContext, AUTH_MODE } from '@/lib/api';
+import { clearDevContext, AUTH_MODE, getDevContext } from '@/lib/api';
 import { logout } from '@/lib/session.client';
-
-const nav = [
-  { href: '/', label: 'Dashboard' },
-  { href: '/employees', label: 'Employees' },
-  { href: '/payroll', label: 'Payroll' },
-  { href: '/attendance', label: 'Attendance' },
-  { href: '/setup', label: 'Setup' },
-];
+import { visibleNav, isActive } from './nav';
 
 export interface TopBarProps {
   tenantName?: string;
@@ -24,6 +17,7 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
   const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const items = visibleNav(getDevContext()?.roles);
 
   const signOut = async () => {
     if (AUTH_MODE === 'jwt') {
@@ -72,10 +66,11 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
         </button>
       </div>
       {open && (
-        <nav className="md:hidden border-t border-[var(--border)] px-2 py-2" aria-label="Mobile">
-          {nav.map((item) => (
+        <nav className="md:hidden border-t border-[var(--border)] px-2 py-2 max-h-[70vh] overflow-y-auto" aria-label="Mobile">
+          {items.map((item) => (
             <Link key={item.href} href={item.href} onClick={() => setOpen(false)}
-              className={`block rounded-md px-3 py-2 text-sm ${pathname?.startsWith(item.href) && item.href !== '/' || pathname === item.href ? 'text-[var(--accent)]' : 'text-[var(--text)]'}`}>
+              aria-current={isActive(item.href, pathname) ? 'page' : undefined}
+              className={`block rounded-md px-3 py-2 text-sm ${isActive(item.href, pathname) ? 'text-[var(--accent)]' : 'text-[var(--text)]'}`}>
               {item.label}
             </Link>
           ))}
