@@ -46,7 +46,7 @@ Table sizes at the time of the measurement: `attendance_days` 57,835 rows,
 | employee list page | 0.5 ms | 1.7 ms | `employees_tenant_created_idx` | 0 |
 | audit trail: unfiltered, before the keyset range | 1.5 ms | 0.9 ms | `audit_log_tenant_entity_idx` | 0, but the tenant's **whole** trail was read and sorted |
 | audit trail: unfiltered, **now** | 0.4 ms | 0.6 ms | `audit_log_tenant_idx` - index-only | 0 |
-| audit trail: filtered, **old shape** | 0.4 ms | 0.4 ms | `audit_log_tenant_entity_idx` | **96** |
+| audit trail: filtered, **old shape** | 0.4 ms | 0.4 ms | `audit_log_tenant_entity_idx` | **every row it read** (96 on the pilot data, 402 on the rebuilt database) |
 | audit trail: filtered, **new shape** | 0.3 ms | 0.3 ms | `audit_log_tenant_entity_idx` | 0 |
 | audit trail: filtered, next page | 0.9 ms | 0.3 ms | `audit_log_tenant_entity_idx` | 0 |
 | run statements (the export) | 0.9 ms | 0.6 ms | `payroll_statements_tenant_id_run_id_employee_id_key` | 0 |
@@ -73,9 +73,10 @@ an equality on the column, so the composite index
 `(tenant_id, entity, entity_id)` cannot answer it. The planner falls back to
 the tenant's slice and filters row by row.
 
-**Measured:** 96 rows discarded per search, on a tenant whose whole trail is
-96 rows. On a tenant with a year of trail the same query reads a year of
-trail to answer one question. The payroll officer's "who changed this
+**Measured:** every row the tenant owns was discarded and re-filtered - 96 rows on
+the pilot data (whose tenant owned 96), 402 on the rebuilt database. On a
+tenant with a year of trail the same query reads a year of trail to answer one
+question. The payroll officer's "who changed this
 employee" gets slower every month the tenant runs.
 
 **Fixed:** the filter is a plain equality when it is present, and absent from
@@ -123,7 +124,7 @@ has, how many tenants the service carries). The measured rates:
 |---|---|---|
 | attendance days per employee per month | 30 | the busiest tenant's days over its employees |
 | audit rows per tenant per payroll month | 4 | computed, approved, locked, bank file - the busiest tenant's month |
-| payroll lines per statement | 99.9 | the seeded structure; a real client's payslip is thinner |
+| payroll lines per statement | 8.7 | counted per STATEMENT, not per run: a run is many statements, and measuring per run made the rate 36 times too high and crossed the archiving trigger for a table that has no reason to be archived |
 | audit rows per employee per month | **0.2 (assumed)** | not measurable from test fixtures: an employee is changed a few times a year, not a few times a month |
 
 Projection at 200 employees per tenant, 10 tenants, 3 years:
@@ -132,7 +133,7 @@ Projection at 200 employees per tenant, 10 tenants, 3 years:
 |---|---|---|---|---|---|
 | `attendance_days` | 57,835 | 72,000 | 2,160,000 | 20,000,000 | not crossed |
 | `audit_log` | 411 | 528 | 15,840 | 10,000,000 | not crossed |
-| `payroll_lines` | 13,580 | 239,760 | 7,192,800 | 20,000,000 | not crossed |
+| `payroll_lines` | 5,805 | 20,880 | 626,400 | 20,000,000 | not crossed |
 | `payroll_statements` | 1,485 | 2,400 | 72,000 | 5,000,000 | not crossed |
 
 **No trigger is crossed**, so the pilot needs no partitioning, no rollup

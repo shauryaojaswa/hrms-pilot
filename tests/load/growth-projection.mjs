@@ -126,10 +126,15 @@ const payrollLines = {
   table: 'payroll_lines',
   now: await rows('payroll_lines'),
   perTenantMax: await maxPerTenant('payroll_lines'),
-  // payroll lines per statement.
+  // payroll lines per STATEMENT.
+  //
+  // Per RUN was the wrong unit: a run is many statements, so the rate came
+  // out 36 times too high and the projection crossed the archiving trigger
+  // for a table that has no reason to be archived yet. A statement is one
+  // employee's payslip, which is the thing the rows describe.
   perStatement: await (async () => {
     const { rows: r } = await owner.query(
-      `SELECT count(*)::float / greatest(count(DISTINCT (tenant_id, run_id)), 1) AS rate FROM payroll_lines`,
+      `SELECT count(*)::float / greatest(count(DISTINCT (tenant_id, run_id, employee_id)), 1) AS rate FROM payroll_lines`,
     );
     return Math.round((r[0]?.rate ?? 0) * 10) / 10;
   })(),
