@@ -48,6 +48,12 @@ jobs:
       - name: Web typecheck
         run: npm run typecheck:web
 
+      # The browser journeys are NOT covered by the web tsconfig, which
+      # includes only src/**. Without this, a typo in a helper passes every
+      # typecheck and only surfaces as "No tests found" at run time.
+      - name: Journey typecheck
+        run: npm run typecheck:e2e
+
       - name: Web build
         run: npm --workspace @hrms/web run build
 

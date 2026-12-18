@@ -15,14 +15,15 @@
     "test:property": "vitest run packages/payroll-engine/test/property",
     "typecheck": "tsc -b --pretty",
     "typecheck:web": "tsc -p apps/web/tsconfig.json --noEmit",
-    "typecheck:all": "npm run typecheck && npm run typecheck:web",
+    "typecheck:all": "npm run typecheck && npm run typecheck:web && npm run typecheck:e2e",
     "db:up": "docker compose -f db/docker-compose.yml up -d",
     "db:down": "docker compose -f db/docker-compose.yml down -v",
     "db:migrate": "node db/scripts/migrate.mjs",
     "db:ensure-role": "node db/scripts/ensure-app-role.mjs",
     "db:verify": "node db/scripts/verify-rls.mjs",
     "db:seed:demo": "node db/scripts/seed-demo.mjs",
-    "db:seed:demo:reset": "node db/scripts/seed-demo.mjs --reset"
+    "db:seed:demo:reset": "node db/scripts/seed-demo.mjs --reset",
+    "typecheck:e2e": "tsc -p apps/web/tsconfig.e2e.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

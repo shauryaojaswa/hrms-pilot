@@ -1,0 +1,16 @@
+{
+  // The browser journeys are NOT covered by tsconfig.json, which includes only
+  // src/**. A syntax error in a helper therefore passed `npm run typecheck:web`
+  // and only surfaced when Playwright tried to load it - and the whole suite
+  // failed with "No tests found", which looks like a configuration problem
+  // rather than a typo.
+  //
+  // This project exists so the journeys are typechecked with everything else.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["e2e/**/*.ts", "playwright.config.ts"],
+  "exclude": ["node_modules", ".next", "test-results", "playwright-report"]
+}

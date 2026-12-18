@@ -141,27 +141,6 @@ export async function currentPeriod(page: Page): Promise<{
  * add up to the CTC. The version is effective from the start of the period
  * the payroll will run for.
  */
-/**
- * Fills a field and checks the value took.
- *
- * A page that re-mounts under load (the browser is busy, the route
- * re-renders) silently discards what was typed - and the journey then fails
- * for a reason that has nothing to do with the product. So: fill, check, and
- * fill again if the value did not stick. If it never sticks, the journey
- * fails loudly.
- */
-async function fillAndCheck(
-  page: Page,
-  locator: ReturnType<Page['getByLabel']>,
-  value: string,
-  what: string,
-): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await locator.fill(value);
-    if ((await locator.inputValue()) === value) return;
-  }
-  throw new Error(`the "${what}" field did not keep the value "${value}"`);
-}
 
 export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Promise<void> {
   await page.getByRole('button', { name: 'Salary' }).click();
