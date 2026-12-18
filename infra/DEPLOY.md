@@ -1,0 +1,150 @@
+# The deploy, step by step
+
+**Written:** 18 Dec 2026. Everything below is a command you can run and a thing
+you can check. The order matters: the state must exist before Terraform can
+write to it, and the application role must exist before the migrations can
+grant to it.
+
+**What is already done on this machine:**
+
+| | |
+|---|---|
+| AWS CLI | `aws-cli/2.44.3`, installed for the current user (`%LOCALAPPDATA%\Programs\Amazon\AWSCLIV2\aws.exe`) — no administrator rights needed |
+| Terraform | 1.9.x (in the tools directory) |
+| The state | remote and locked: an S3 bucket + a DynamoDB lock table, created by `infra/scripts/bootstrap-backend.ps1` |
+| The images | three, all building: `api`, `worker`, `web` |
+| The deploy role | a **separate** role from the image-push role, scoped to a GitHub environment with a required reviewer |
+
+**What is missing (it needs an AWS account):** the account itself, the domain,
+and the ACM certificate.
+
+---
+
+## 1. Credentials
+
+```powershell
+aws configure
+# AWS Access Key ID:     <from the account>
+# AWS Secret Access Key: <from the account>
+# Default region name:  ap-south-1
+# Default output format: json
+
+aws sts get-caller-identity     # must answer with an account id
+```
+
+The keys are **IAM user** keys with the permissions the stack needs, or — better
+— use an SSO profile or a role assumption instead of a long-lived key. Nothing
+in this repository stores a key.
+
+## 2. The remote state (once per account)
+
+```powershell
+.\infra\scripts\bootstrap-backend.ps1 -Environment prod
+```
+
+This creates `hrms-prod-tfstate` (versioned, encrypted, public access blocked)
+and `hrms-prod-tfstate-locks`, and writes `infra/terraform/backend.hcl`. It is
+idempotent.
+
+## 3. The certificate and the domain
+
+The certificate is **not** created by Terraform (it is created by hand, and the
+ACM certificate must live in the same region as the load balancer):
+
+```powershell
+aws acm request-certificate --domain-name <your-domain> --validation-method DNS `
+  --region ap-south-1 --query CertificateArn --output text
+```
+
+Then add the CNAME the command prints to the domain's DNS, and wait for:
+
+```powershell
+aws acm describe-certificate --certificate-arn <arn> --region ap-south-1 `
+  --query Certificate.Status --output text     # must be ISSUED
+```
+
+## 4. The variables
+
+```powershell
+Copy-Item infra/terraform/envs/prod.tfvars.example infra/terraform/envs/prod.tfvars
+```
+
+Fill in `domain_name`, `certificate_arn` and `image_tag`. Everything else has a
+sensible minimum-cost default (ADR-013): a single-AZ `db.t4g.micro`, one NAT
+gateway, the worker on Spot, no paid interface endpoints.
+
+## 5. Plan, then apply
+
+```powershell
+cd infra/terraform
+terraform init -backend-config=backend.hcl
+terraform plan  -var-file=envs/prod.tfvars -out=prod.tfplan
+terraform apply prod.tfplan
+```
+
+**Read the plan before you apply it.** It creates a database, a load balancer,
+a Cognito user pool and a set of IAM roles; the plan is the only place you see
+what it is about to do.
+
+## 6. The application role (once)
+
+The migration creates the `hrms_app` role as `NOLOGIN`, because a role that can
+log in before its grants exist is a role with the wrong grants. After the first
+apply:
+
+```powershell
+$direct = (aws secretsmanager get-secret-value --secret-id (terraform output -raw database_direct_url_secret_arn) `
+  --query SecretString --output text | ConvertFrom-Json).DIRECT_DATABASE_URL
+$appPw  = (aws secretsmanager get-secret-value --secret-id (terraform output -raw database_url_secret_arn) `
+  --query SecretString --output text | ConvertFrom-Json).DB_PASSWORD
+psql $direct -c "CREATE ROLE hrms_app LOGIN PASSWORD '$appPw';"
+```
+
+Then the migrations, as the migration owner:
+
+```powershell
+node db/scripts/migrate.mjs
+node db/scripts/verify-rls.mjs      # must answer: 121 checks, 0 failures
+```
+
+## 7. The first image
+
+The services start but the API task cannot run until an image exists.
+
+```powershell
+cd apps/web
+$repo = aws ecr describe-repositories --query 'repositories[?contains(repositoryName,`hrms`)].repositoryUri' --output text
+```
+
+Then push the three images (the CI's `deploy` job does this with OIDC — no keys).
+
+## 8. Prove it before you trust it
+
+```powershell
+# The isolation proof against the DEPLOYED database, not a laptop's.
+$env:DATABASE_URL = <the direct URL>
+$env:APP_DATABASE_URL = <the pooled URL>
+node db/scripts/verify-rls.mjs
+
+# The restore drill, on the deployed instance.
+node db/scripts/restore-drill.mjs
+```
+
+## 9. The sign-in
+
+Cognito's hosted domain is a Terraform output. The OAuth callback must be the
+**API** (`https://api.<domain>/v1/auth/callback`), because the API is what
+exchanges the authorisation code for tokens and creates the session; it then
+redirects the browser to the web app's `/auth/callback`.
+
+---
+
+## If something goes wrong
+
+| Symptom | What it usually is |
+|---|---|
+| `terraform init` cannot reach the bucket | the state bucket is in another region or account; `backend.hcl` must name the bucket in **the same** account |
+| the API task will not start | the image tag in the tfvars does not exist in ECR, or the encryption key is not in the task definition |
+| `CREATE ROLE hrms_app` says it exists | the migrations already created it; the role is `NOLOGIN` until this step |
+| the web app cannot sign in | the cookie domain is not the shared parent of the two hosts, or the OAuth callback does not match the Cognito client |
+| the RLS check fails on the deployed database | the migration ran as the wrong role; re-run `node db/scripts/migrate.mjs` as the owner |

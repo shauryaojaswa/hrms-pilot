@@ -33,6 +33,13 @@ Terraform state is local by default. For anything beyond a laptop, configure an 
 in `versions.tf` (a versioned, KMS-encrypted bucket in `ap-south-1`, created once out of band)
 and a DynamoDB lock table, or use Terraform Cloud.
 
+## The deploy, step by step
+
+**[infra/DEPLOY.md](DEPLOY.md)** is the runbook: credentials, the remote state, the
+certificate, the plan, the application role, the first image, and the two
+proofs (the isolation check and the restore drill) that must pass before the
+stack is trusted.
+
 ## Prerequisites
 
 - Terraform >= 1.5 (or OpenTofu), AWS CLI v2 configured with credentials for the target account.
