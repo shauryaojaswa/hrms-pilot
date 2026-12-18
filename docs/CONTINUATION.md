@@ -337,7 +337,7 @@ callback) to match the app client. Details: `infra/README.md`.
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
 | `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap, restore-drill |
 | `infra/scripts/bootstrap-backend.{sh,ps1}` | the ONE-TIME creation of the remote state bucket and the lock table, and the backend file |
-| `apps/web/e2e/` | Playwright journeys (auth 3/3; others need the fixes re-verified) |
+| `apps/web/e2e/` | the 18 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, and one that opens EVERY screen and fails if any of them crashes |
 | `tests/load/` | the 300-user harness and its artifacts |
 
 ## 9. Known caveats (so nobody is surprised)
