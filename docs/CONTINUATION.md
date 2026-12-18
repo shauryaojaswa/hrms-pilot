@@ -122,7 +122,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,313 passing** (51 files) - `npm test` |
+| Tests | **3,322 passing** (52 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
 | Tenant isolation | **120 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
@@ -202,7 +202,8 @@ On RDS the same steps are a snapshot and a new instance - the sequence is in `in
   payroll (runs list, run detail with per-line trace drawer, preview), attendance (overview,
   day grid, import, punches, lock), setup (entities/locations/departments/designations/shifts),
   plus the pre-flight validation report, the searchable audit trail, the compliance calendar, the
-  reconciliation workspace and the employee self-service view.
+  reconciliation workspace, the employee self-service view and the manager view (the team, and one
+  inbox of everything awaiting them).
 - **Worker** (`apps/worker`) — leased, resumable payroll jobs; the only cross-tenant door is one
   `SECURITY DEFINER` function (`claim_next_job`) that leases a single job.
 - **Engine** (`packages/payroll-engine`) — pure, deterministic; PF/EPS/EDLI, ESI, PT (all 36

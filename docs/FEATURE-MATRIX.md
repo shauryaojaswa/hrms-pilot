@@ -98,7 +98,15 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 ## 4. Wider HRMS suite (deliberately not started)
 
 Onboarding workflows, confirmation/transfer/separation, document vault, letters,
-manager self-service, action inbox, tenant administration UI, standard reports, expenses,
+tenant administration UI, standard reports, expenses,
+
+**Manager self-service and the action inbox are NOT in that list any more.** A user bound to an
+employee is the manager of everyone whose `manager_id` is that employee: they see their team with
+its attendance and pending items, and ONE inbox of everything awaiting them (leave requests and
+regularizations). The scope is enforced in the SERVICE - a manager may approve only their own
+reports, and an attempt on another manager's report is refused with a 403 and audited. A cycle in
+the reporting line is refused. An unrestricted administrator still approves anything, exactly as
+before.
 recruitment, performance, helpdesk, assets, engagement, accounting integrations, native mobile,
 SAML/SCIM, advanced analytics, AI assistance — all **MISSING** by design until the
 payroll/attendance gates are green (Phase 6).
@@ -112,7 +120,7 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,313 passed**, 51 files |
+| Unit + integration | `npm test` | **3,322 passed**, 52 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
 | Tenant isolation | `node db/scripts/verify-rls.mjs` | **120 checks, 0 failures** |
