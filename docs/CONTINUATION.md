@@ -233,6 +233,11 @@ needs a payroll run time out with no evidence anywhere. The setup now writes the
 teardown prints how many jobs it finished - "the worker finished no jobs" is the first thing a
 failing run should say.
 
+The journeys were also **not typechecked**: `apps/web/tsconfig.json` includes only `src/**`, so a
+typo in `e2e/helper.ts` passed `npm run typecheck:web` and the whole suite then failed with "No tests
+found" - which reads as a configuration problem, not a typo. `npm run typecheck:e2e` now covers
+`e2e/**` and `playwright.config.ts`, and CI runs it.
+
 Two journeys now guard that class of defect for good: `e2e/pages.spec.ts` visits every route and
 fails if any of them renders the framework's error screen, and the audit, pre-flight, compliance and
 reconciliation journeys each assert what their screen is FOR.
