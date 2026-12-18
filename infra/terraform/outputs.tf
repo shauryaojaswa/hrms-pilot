@@ -18,6 +18,11 @@ output "ecr_repository_url" {
   value       = aws_ecr_repository.api.repository_url
 }
 
+output "ecr_web_repository_url" {
+  description = "ECR repository for the web image."
+  value       = aws_ecr_repository.web.repository_url
+}
+
 output "cognito_user_pool_id" {
   description = "Cognito user pool id."
   value       = aws_cognito_user_pool.main.id

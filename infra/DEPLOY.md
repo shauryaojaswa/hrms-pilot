@@ -118,14 +118,33 @@ node db/scripts/verify-rls.mjs      # must answer: 121 checks, 0 failures
 
 ## 7. The first image
 
-The services start but the API task cannot run until an image exists.
+**The ordering matters, and it is the one thing a first deploy gets wrong.** The ECR
+repositories are created *by Terraform*, and the ECS services need the image to already exist
+before they can start. So the first apply is staged:
 
 ```powershell
-cd apps/web
-$repo = aws ecr describe-repositories --query 'repositories[?contains(repositoryName,`hrms`)].repositoryUri' --output text
+cd infra/terraform
+
+# 1. The repositories only. Nothing else is created yet.
+terraform apply -target=aws_ecr_repository.api -target=aws_ecr_repository.web
+
+# 2. Build and push the images (the api/worker image and the web image).
+cd ../..
+.\infra\scripts\push-images.ps1
+#    -> prints the image_tag to put in envs/prod.tfvars
+
+# 3. Everything else.
+cd infra/terraform
+terraform apply -var-file=envs/prod.tfvars
 ```
 
-Then push the three images (the CI's `deploy` job does this with OIDC — no keys).
+The script reads the registry and the repository prefix from the Terraform state, logs in to ECR
+with the credentials you already configured, builds both images, pushes them and prints the tag.
+The tag is **immutable** (the repositories are `IMMUTABLE`), so it must never be reused: the
+default is the date and the short commit sha.
+
+The CI's `deploy` job does the same thing with OIDC and no keys - but that job has never run on
+this repository (there is no remote), so the pilot's first deploy comes from here.
 
 ## 8. Prove it before you trust it
 
