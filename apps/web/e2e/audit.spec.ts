@@ -11,6 +11,14 @@ import { loadContext, login, createEmployee, addSalaryVersion, fillAndCheck } fr
  */
 test('the audit trail finds a change and the chain verifies', async ({ page }) => {
   const ctx = loadContext('audit');
+  // If this journey fails, the first thing to know is what the page actually
+  // asked for and what it got back. Without this, a failure says only
+  // "element not found" and the evidence is gone.
+  page.on('response', async (res) => {
+    if (!res.url().includes('/v1/audit')) return;
+    const body = await res.text().catch(() => '');
+    console.log(`[audit] ${res.status()} ${res.url().replace(/^.*\/v1\/audit/, '/v1/audit')} -> ${body.slice(0, 240)}`);
+  });
   await login(page, ctx);
 
   // A salary version is what writes the audit entry (salary.updated, with

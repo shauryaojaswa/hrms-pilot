@@ -25,5 +25,7 @@ test('onboarding applies a template and shows counts and row-level errors', asyn
   await page.getByRole('button', { name: /Apply template/i }).click();
   await expect(page.getByText(/Reconciliation/i)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(/Row-level errors/i)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText(/Missing Entity/i)).toBeVisible({ timeout: 20_000 });
+  // The error names the item that was refused. `first()` because the same
+  // name legitimately appears in more than one place on the page.
+  await expect(page.getByText(/Missing Entity/i).first()).toBeVisible({ timeout: 20_000 });
 });
