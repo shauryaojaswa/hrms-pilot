@@ -74,6 +74,11 @@ do not treat a competitor's feature list as a roadmap.
 
 ### Integrate now (pure engineering, unblocked, closes a real gap)
 
+**All five are now built and verified.** The variance attribution and the searchable audit trail were
+the first two. The manager view (the reporting line, the team, and ONE inbox of everything awaiting
+the manager) and the tenant administration (binding users to roles and scopes, deactivating them and
+revoking their sessions, and the feature flags) closed the Phase 4 gaps the delivery plan named.
+
 1. **Per-employee variance attribution** — migration `0043`, `GET
    /v1/payroll/runs/:id/variance`, classification reusing the reconciliation
    module's `DATA`/`RULE`/`BUG` taxonomy, and a Variance tab on the run page.
