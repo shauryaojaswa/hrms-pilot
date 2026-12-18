@@ -307,3 +307,71 @@ environment killed the process tree, so they produced no artifact and are not co
 
 The numbers are pessimistic versus production: API, load generator, Postgres, a Next dev server and
 a Playwright suite all shared this 8-core / 8 GB machine, and free RAM stayed at 0.2–1.3 GB.
+
+---
+
+## Pool 50 re-measurement (2026-12-18)
+
+**Repo state:** commit `6d45761` area, read scenario only, one scenario at a time.
+**Change since the report above:** the `GET /v1/employees` N+1 is fixed (one bank query and one
+salary query for the whole page, not one per row), and the pool was raised from 10 to 50.
+
+| | |
+|---|---|
+| Scenario | read, 300 VUs, 30 s ramp, 180 s hold, 10 s warmup excluded |
+| Pool | `PG_POOL_MAX=50` |
+| Window | 200 s |
+| Requests | 28,769 |
+| Throughput | 143.8 req/s |
+| p50 / p95 / p99 / max | 768 / 1571 / 2089 / 2527 ms |
+| Errors / client errors / timeouts | 0 / 0 / 0 |
+| Peak in flight | 214 |
+
+| Endpoint | reqs | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `GET /v1/employees` | 8,656 | 899 ms | 1804 ms | 2178 ms |
+| `GET /v1/employees/:id` | 8,512 | 777 ms | 1597 ms | 2018 ms |
+| `GET /v1/attendance/sheet` | 8,772 | 716 ms | 1569 ms | 1971 ms |
+| `GET /health/ready` | 1,386 | 282 ms | 684 ms | 952 ms |
+| `GET /health` | 1,443 | 54 ms | 110 ms | 154 ms |
+
+**Against the targets:** error rate 0.000 % **PASS** (< 0.1 %). Read p95 1571 ms **FAIL**
+(< 300 ms). Raising the pool 10 -> 50 moved read p95 from 23,399 ms to 1571 ms - a ~15x
+improvement - and throughput from 37 to 144 req/s. It did not reach the target.
+
+### Serial latency (no contention, same build)
+
+25 sequential requests per endpoint against one API instance, pool 50:
+
+| Endpoint | p50 | p95 |
+|---|---:|---:|
+| `GET /v1/employees` (page of 50) | 29.7 ms | 41.1 ms |
+| `GET /v1/employees/:id` | 11.4 ms | 16.1 ms |
+| `GET /v1/attendance/sheet` | 8.3 ms | 10.3 ms |
+| `GET /health/ready` | 2.9 ms | 4.1 ms |
+| `GET /health` | 1.7 ms | 2.1 ms |
+
+**This is the important number.** The queries are cheap: a 50-employee page costs ~30 ms serially,
+not ~900 ms. The gap between 30 ms serial and 768 ms p50 under 300 VUs is
+queueing and CPU contention on a shared 8-core / 8 GB box, not query cost. The N+1 fix removed the
+per-row round trips; what remains is the single event loop and the pool hold time per request.
+
+### Readiness no longer shares the tenant pool (fixed after this run)
+
+The run above still shows `GET /health/ready` at p95 684 ms while liveness stayed at
+110 ms - bottleneck 4 in this report, reproduced. `DatabaseService` now has a dedicated
+2-slot probe pool with a 2 s connection timeout, so a probe cannot queue behind the traffic it is
+supposed to judge. `apps/api/test/readiness-pool.integration.test.ts` proves it: with every tenant
+pool slot held open by a real in-flight transaction, readiness still answers 200 in under 2 s,
+while a control tenant request demonstrably does queue. The load numbers above predate that fix;
+the next read run will carry it.
+
+### Honest conclusion
+
+The read p95 < 300 ms target is **not met at 300 VUs on this machine**, and this report does not
+claim otherwise. The target is defined for the target environment (ADR-013 pilot shape on AWS),
+which has not been deployed - no credentials, no domain. What is measured and true: zero errors at
+300 concurrent sessions, ~144 req/s sustained, cheap queries serially, and a readiness probe that
+no longer fails under load. Closing the latency gate needs either the deployed environment or
+horizontal replicas plus PgBouncer - both already listed as recommendations above, neither
+available to measure today.

@@ -8,6 +8,12 @@
 
 ## Executive summary
 
+> **READ THE CORRECTION AT THE END FIRST.** The greytHR prices in items 1–2 below were a stale
+> price generation and are withdrawn. Re-verified live on 18 Dec 2026: greytHR Growth at 200
+> employees is **₹18,245/month (₹2,18,940/year pre-GST)**, and the closest functional competitor is
+> **Zoho Payroll Premium at ₹16,000/month (₹1,92,000/year)** — only ~₹46,000/year above our run
+> cost. The verdict's direction holds; its margin was overstated. See `## Correction`.
+
 1. **Buying is cheap and available today:** a 200-employee Indian client can buy payroll+attendance+statutory+ESS from greytHR Growth (₹17,245/mo), factoHR Core (₹15,349/mo), Zoho Payroll Premium (₹16,000/mo) or Pocket HRMS Professional (₹17,995/mo) — roughly **₹1.8–2.2 lakh/month before GST, ~₹2.1–2.6 lakh/year before GST**.
 2. **Running ours is ~10× cheaper:** ~**USD 148/month (~₹12,400/month, ~₹1.49 lakh/year)** on the ADR-013 pilot shape, once deployed. The marginal cost of tenant #2 is ~zero.
 3. **But the remaining work is mostly NOT engineering.** AWS credentials/domain, the client's employee master + 2–3 months of incumbent payroll, payroll SME sign-off on ~20 flagged rules, a biometric device model, bank/portal template validation, 6 unencoded PT states, and a missed read-latency target (p95 1.2 s vs 300 ms target at 300 VUs). None of these close by writing more code.
@@ -326,3 +332,79 @@ What we do that a bought product does not (from FEATURE-MATRIX + CONTINUATION + 
 ---
 
 *This document is a research assessment, not a plan. It does not modify code, migrations, tests, or any other doc. Sibling research docs (`COMPETITIVE-REVERSE-ENGINEERING.md`, `BEST-OF-SYNTHESIS.md`) are owned by other agents and were not touched.*
+
+---
+
+## Correction ? prices re-verified by main integration, 18 Dec 2026
+
+**The worth-it assessment carried a stale greytHR price generation.** I fetched the live pages
+myself and the numbers below are what the vendor publishes today. The correction is material to
+the headline comparison, so it is recorded rather than quietly patched.
+
+Note: `COMPETITIVE-REVERSE-ENGINEERING.md` §1 already had this **right** (₹3,495/₹45, ₹5,495/₹85,
+and it flagged the conflict with the earlier research doc). The stale figures entered this
+assessment through `PRODUCT-RESEARCH-2026-12-17.md`. The two documents now agree.
+
+### What the live pages actually say
+
+**greytHR** ? https://www.greythr.com/pricing (fetched 18 Dec 2026):
+
+| Plan | Base / month | Included | Additional employee | Attendance? |
+|---|---:|---:|---:|---|
+| Essential | **?3,495** | 50 | **?45** | **No** |
+| Growth | **?5,495** | 50 | **?85** | Yes |
+| Premium | custom | ? | ? | Yes |
+
+The feature table on the same page confirms "Cost Per Additional Employee: ?45 / ?85".
+The docs above used ?12,495??15,495 base and ?145??185 per employee ? roughly **3x the published
+base price**. Those figures are withdrawn.
+
+**Zoho Payroll** ? https://www.zoho.com/in/payroll/pricing/ (fetched 18 Dec 2026):
+Premium is **?4,000/org/month billed annually** (?5,000 monthly), includes 50 employees,
+**?80 per additional employee annually** (?100 monthly). Premium includes leave and attendance.
+The ?16,000/month figure in the assessment above is **correct** for annual billing at 200 employees.
+Separate licence per legal entity (vendor FAQ).
+
+### Recomputed for 200 employees
+
+| Option | Monthly (pre-GST) | Annual (pre-GST) | Annual incl. 18% GST |
+|---|---:|---:|---:|
+| **Run ours** (ADR-013 pilot shape, estimate) | ~?12,200 | **~?1,46,000** | n/a (AWS billed separately) |
+| greytHR Essential (no attendance) | ?10,245 | ?1,22,940 | ?1,45,069 |
+| **greytHR Growth** (attendance + statutory + ESS) | **?18,245** | **?2,18,940** | **?2,58,349** |
+| Zoho Payroll Premium, annual billing | ?16,000 | ?1,92,000 | ?2,26,560 |
+| Zoho Payroll Premium, monthly billing | ?20,000 | ?2,40,000 | ?2,83,200 |
+
+Arithmetic: greytHR Growth = 5,495 + (150 ? 85) = 18,245. Zoho Premium annual = 4,000 + (150 ? 80) = 16,000.
+
+### What this does to the verdict
+
+The **direction is unchanged** ? running ours is cheaper than buying the comparable tier ? but the
+margin is **narrower than the executive summary claimed**, and the closest competitor is Zoho, not
+greytHR:
+
+- vs greytHR Growth: ~?73,000/year cheaper to run (was claimed ~?61,000 against a wrong base).
+- **vs Zoho Premium annual: only ~?46,000/year cheaper to run.**
+
+That ?46,000 is the whole economic case for building, and it is **smaller than one month of a single
+engineer's salary**. Our run-cost estimate also excludes engineering time, support, payroll SME
+review, and the statutory liability we would carry ourselves ? all of which the assessment already
+flagged as excluded from break-even.
+
+**Zoho Premium is a close functional match to what we have built**: payroll, leave, attendance, ESS,
+Form 130/138 with digital signature, statutory bonus, pay-run and salary-revision approvals,
+audit trail, off-cycle runs, formula-based and scheduled components, WhatsApp. At ?1.92 lakh/year
+it is the honest benchmark, not greytHR.
+
+**The HYBRID recommendation therefore stands, and is strengthened**: buy for the client's live
+payroll now, keep our engine in shadow/parallel-run mode, and convert to BUILD only on two
+consecutive zero-difference cycles plus at least one validated bank/portal file. The corrected
+numbers make the "buy first" case stronger, not weaker.
+
+### Still UNVERIFIED after this correction
+
+Keka, HROne, factoHR, Pocket HRMS, Saral PayPack and Qandle rate cards were **not** re-fetched by
+main integration; their figures in the tables above remain at the confidence the original author
+assigned (several LOW/MEDIUM, vendor pages disagreeing). Darwinbox and ADP remain unpublished.
+The AWS run cost is still an estimate from published ap-south-1 pricing ? **no invoice exists
+because nothing is deployed.**

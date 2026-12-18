@@ -40,8 +40,12 @@ computation.** That is the gap we already occupy.
 ### What the worth-it assessment concluded
 
 - Running our pilot shape costs roughly **₹1.46 lakh/year**; buying greytHR
-  Growth for 200 employees costs roughly **₹2.07 lakh/year** pre-GST. The
-  economics favour building — *conditionally*.
+  Growth for 200 employees costs **₹2.19 lakh/year** pre-GST, and the closest
+  functional match — **Zoho Payroll Premium — costs ₹1.92 lakh/year**. The
+  economics favour building, but the margin over Zoho is only **~₹46,000/year**,
+  which is less than one month of one engineer's salary. (Prices re-verified
+  live by main integration on 18 Dec 2026; the assessment's first pass carried
+  a stale greytHR price generation and is corrected in that document.)
 - The remaining blockers are **overwhelmingly external**: AWS credentials and a
   domain, the client's employee master and 2–3 months of incumbent payroll,
   payroll SME sign-off, the biometric device model, bank/portal template
