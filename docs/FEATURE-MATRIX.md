@@ -79,7 +79,7 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | CI (tests, RLS, builds, Terraform) | yes | n/a | n/a | n/a | yes | yes | - | **DONE** | Typecheck, unit tests, web typecheck/build, DB integration, RLS verification, both images + smoke test, Terraform fmt/init/validate |
 | Remote Terraform state / OIDC deploy | **MISSING** | — | Phase 1 |
 | Observability (structured logs, alerts) | yes | n/a | yes | - | yes | yes | - | **PARTIAL** | One JSON object per line with a request id that is echoed and propagated to the worker; CloudWatch alarms exist, but no dashboard and no trace of a request across services yet |
-| Backup / PITR restore drill | **MISSING** | RDS configured, never drilled | Phase 5 |
+| Backup / PITR restore drill | yes | n/a | yes | yes | - | yes | - | **DONE** (the procedure) | the drill is rehearsed locally: dump, restore into a scratch database, run the isolation proof against the RESTORED copy (117 checks, 0 failures), compare the row counts, drop the scratch; the AWS drill against a PITR snapshot still needs credentials | the AWS drill |
 | Rate limits / quotas | **MISSING** | — | Phase 5 |
 
 ## 3a. Pilot vertical slice (Phase 2)

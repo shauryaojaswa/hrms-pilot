@@ -176,6 +176,17 @@ UPDATE tenants
 node -e "const pg=require('pg');const c=new pg.Client({connectionString:process.env.DATABASE_URL});
 c.connect().then(()=>c.query(\"UPDATE tenants SET feature_flags = feature_flags - 'bank_payment' WHERE id = $1\",[process.argv[1]])).then(()=>c.end())" '<tenant id>'
 ```
+## 2.2 The restore drill
+
+A backup nobody has restored is a hope, not a backup. `node db/scripts/restore-drill.mjs` takes a
+full dump, restores it into a scratch database, gives the restored copy its app role, runs the
+**isolation proof against the restored copy** (a restore that loses the row-level security is
+not a restore), compares the row counts row for row, and drops the scratch.
+
+The last run: 117 checks, 0 failures on the restored copy, 1,820 employees in both the live and
+the restored database.
+
+On RDS the same steps are a snapshot and a new instance - the sequence is in `infra/README.md`.
 ## 3. What the product does (all built)
 
 - **API** (`apps/api`) — the frozen contract in `docs/architecture/API-CONTRACT.md`:

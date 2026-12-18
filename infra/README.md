@@ -111,7 +111,10 @@ and client ids, bucket name and both secret ARNs.
   sibling hosts - see the same cookie.
 - **Alarm email**: set `alarm_email` and confirm the SNS subscription email.
 - **Restore drill**: restore the prod instance from a PITR point into a temporary instance and
-  run `db/scripts/verify-rls.mjs` against it before go-live.
+  run `db/scripts/verify-rls.mjs` against it before go-live. The procedure is rehearsed locally by
+  `node db/scripts/restore-drill.mjs`: dump, restore into a scratch database, give it its app role,
+  run the isolation proof against the RESTORED copy, compare the row counts, drop the scratch. A
+  restore that loses the row-level security is not a restore, so the proof is part of the drill.
 
 ## Egress: why NAT *and* VPC endpoints
 
