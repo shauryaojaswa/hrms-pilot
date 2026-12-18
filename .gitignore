@@ -36,7 +36,9 @@ infra/terraform/envs/*.tfvars
 apps/web/test-results/
 apps/web/playwright-report/
 # Written by the Playwright global setup on every run: the per-journey tenants.
-apps/web/e2e/.test-context.json
+# The names carry the run id, so two suites at the same time do not overwrite
+# each other's file.
+apps/web/e2e/.test-context*.json
 apps/web/setup-run.txt
-apps/web/e2e/.worker.log
-apps/web/e2e/.worker.pid
+apps/web/e2e/.worker*.log
+apps/web/e2e/.worker*.pid

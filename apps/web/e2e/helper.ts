@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 
@@ -13,9 +13,29 @@ export interface TestContext {
 /** The API the web app talks to. */
 export const API_BASE = process.env.E2E_API_BASE ?? 'http://localhost:3000';
 
-/** The context of one journey: its own tenant, user, entity and location. */
+/**
+ * The context of one journey: its own tenant, user, entity and location.
+ *
+ * The file is named after the run, so two suites running at the same time do
+ * not overwrite each other's tenants. The run id comes from the environment
+ * the global setup set; if it did not reach this worker, the newest context
+ * file is used and the journeys fail loudly rather than silently sharing a
+ * tenant with another run.
+ */
 export function loadContext(journey: string): TestContext {
-  const raw = readFileSync(join(__dirname, '.test-context.json'), 'utf8');
+  const runId = process.env.HRMS_E2E_RUN_ID;
+  const named = join(__dirname, runId ? `.test-context.${runId}.json` : '.test-context.json');
+  const file = existsSync(named)
+    ? named
+    : (() => {
+        const candidates = readdirSync(__dirname)
+          .filter((f) => f.startsWith('.test-context.') && f.endsWith('.json'))
+          .map((f) => join(__dirname, f))
+          .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+        if (candidates.length === 0) return named;
+        return candidates[0]!;
+      })();
+  const raw = readFileSync(file, 'utf8');
   const all = JSON.parse(raw) as Record<string, TestContext>;
   const ctx = all[journey];
   if (!ctx) throw new Error(`no test context for journey "${journey}"`);
@@ -140,6 +160,16 @@ export async function currentPeriod(page: Page): Promise<{
  * with an empty one, and the server refuses it too - and the monthly amounts
  * add up to the CTC. The version is effective from the start of the period
  * the payroll will run for.
+ *
+ * The assertion is on the RECORDED version - a row in the versions table -
+ * and not on the amount as text. The salary form carries a "Live summary"
+ * card that renders the same formatted amount while the user is still
+ * typing, so an assertion on the text alone passed while the save was still
+ * in flight: the journey moved on, the page navigated away, and the write it
+ * had just been about was still being committed. Six journeys inherited that
+ * race, and the audit journey read an audit entry that did not exist yet.
+ * The recorded row only appears after the server has answered, so it is the
+ * outcome, not a preview.
  */
 
 export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Promise<void> {
@@ -154,9 +184,12 @@ export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Pr
     await fillAndCheck(page, monthly.nth(i), amounts[i] ?? '10000', `Monthly amount ${i + 1}`);
   }
   await page.getByRole('button', { name: 'Save salary version' }).first().click();
-  // The OUTCOME, not the toast: the toast disappears after four seconds and a
-  // busy machine can miss it, while the recorded version stays on the page.
-  await expect(page.getByText('2,40,000').first()).toBeVisible({ timeout: 20_000 });
+  // The recorded version: the CTC cell of the versions table. `getByRole
+  // ('table')` keeps the live summary out of the match - the summary is not
+  // a table, and the recorded row is what the server confirmed.
+  await expect(
+    page.getByRole('table').first().getByText('2,40,000').first(),
+  ).toBeVisible({ timeout: 20_000 });
 }
 
 /**

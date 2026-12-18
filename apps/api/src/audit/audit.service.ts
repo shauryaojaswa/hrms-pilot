@@ -77,6 +77,14 @@ function sha256Hex(text: string): string {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The top of the id space.
+ *
+ * The audit trail's ids come from one sequence, so "everything" is "anything
+ * below this". It is the cursor for the first page of the list.
+ */
+const MAX_ID = '9223372036854775807';
+
 @Injectable()
 export class AuditService {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
@@ -95,6 +103,87 @@ export class AuditService {
       throw new BadRequestException('actorId must be a valid uuid');
     }
 
+    // The WHERE is built from the filters that are actually present.
+    //
+    // The shape used to be `($2::text IS NULL OR entity = $2)` for every
+    // filter. That reads like a nullable parameter, but the planner cannot
+    // use it: the predicate is not an equality on the column, so the search
+    // for one employee fell back to scanning the tenant's whole audit trail
+    // in id order and filtering row by row. Measured on the pilot data (see
+    // docs/performance/QUERY-PLANS.md): the filtered search read the tenant
+    // index instead of (tenant_id, entity, entity_id) and its cost grew with
+    // the tenant's audit volume - the payroll officer's "who changed this
+    // employee" question got slower every month the tenant ran.
+    //
+    // A filter that is absent is simply not in the WHERE. A filter that is
+    // present is a plain equality, which the composite index can answer.
+    //
+    // The date filter casts the PARAMETER, not the column: `recorded_at::date
+    // >= $6::date` puts the cast on the indexed column and no index can be
+    // used; `recorded_at >= $6::date` keeps the column bare and the index
+    // (tenant_id, recorded_at DESC) answers it. The upper bound is the day
+    // AFTER the to-date, so a whole day is included - the same rows the
+    // `::date <=` form included.
+    const filters: string[] = [];
+    const params: unknown[] = [tenantId];
+    const add = (clause: string, value: unknown): void => {
+      params.push(value);
+      filters.push(clause.replace('?', `$${params.length}`));
+    };
+    if (entity !== null) add('entity = ?', entity);
+    if (entityId !== null) add('entity_id = ?', entityId);
+    if (actorId !== null) add('actor_id = ?', actorId);
+    if (action !== null) add('action = ?', action);
+    if (from !== null) add('recorded_at >= ?::date', from);
+    if (to !== null) add('recorded_at < (?::date + 1)', to);
+
+    const COLUMNS = 'id, actor_id, action, entity, entity_id, before, after, recorded_at, prev_hash, entry_hash';
+    const hasFilters = filters.length > 0;
+
+    // Three shapes, each measured (tests/load/query-plans.mjs):
+    //
+    // 1. No filters - the recent list. The keyset range on
+    //    (tenant_id, id DESC) makes the planner read the newest rows from
+    //    that index instead of reading the tenant's whole trail and sorting
+    //    it. The first page is the next page with the cursor at the top of
+    //    the id space.
+    // 2. Filters, no cursor - a search. The composite index
+    //    (tenant_id, entity, entity_id) answers the equality and the matched
+    //    rows are sorted.
+    // 3. Filters AND a cursor - the next page of a search. The range would
+    //    make the ordered path look cheap, and then the filter is applied to
+    //    every row the tenant owns; so the matched rows are materialised
+    //    first and the range is applied to them.
+    let sql: string;
+    if (!hasFilters) {
+      params.push(cursor ?? MAX_ID);
+      sql =
+        `SELECT ${COLUMNS} FROM audit_log
+          WHERE tenant_id = $1 AND id < $${params.length}::bigint
+          ORDER BY id DESC
+          LIMIT $${params.length + 1}`;
+      params.push(limit);
+    } else if (cursor === null) {
+      params.push(limit);
+      sql =
+        `SELECT ${COLUMNS} FROM audit_log
+          WHERE tenant_id = $1 AND ${filters.join(' AND ')}
+          ORDER BY id DESC
+          LIMIT $${params.length}`;
+    } else {
+      params.push(cursor);
+      params.push(limit);
+      sql =
+        `WITH matched AS MATERIALIZED (
+            SELECT ${COLUMNS} FROM audit_log
+             WHERE tenant_id = $1 AND ${filters.join(' AND ')}
+         )
+         SELECT ${COLUMNS} FROM matched
+          WHERE id < $${params.length - 1}::bigint
+          ORDER BY id DESC
+          LIMIT $${params.length}`;
+    }
+
     return this.db.withTenant(tenantId, async (client) => {
       const result = await client.query<{
         id: string;
@@ -108,19 +197,8 @@ export class AuditService {
         prev_hash: string | null;
         entry_hash: string | null;
       }>(
-        `SELECT id, actor_id, action, entity, entity_id, before, after, recorded_at, prev_hash, entry_hash
-           FROM audit_log
-          WHERE tenant_id = $1
-            AND ($2::text IS NULL OR entity = $2)
-            AND ($3::text IS NULL OR entity_id = $3)
-            AND ($4::uuid IS NULL OR actor_id = $4)
-            AND ($5::text IS NULL OR action = $5)
-            AND ($6::date IS NULL OR recorded_at::date >= $6::date)
-            AND ($7::date IS NULL OR recorded_at::date <= $7::date)
-            AND ($8::bigint IS NULL OR id < $8)
-          ORDER BY id DESC
-          LIMIT $9`,
-        [tenantId, entity, entityId, actorId, action, from, to, cursor, limit],
+        sql,
+        params,
       );
       const items = result.rows.map((row) => ({
         id: String(row.id),

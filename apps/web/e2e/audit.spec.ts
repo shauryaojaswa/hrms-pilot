@@ -14,6 +14,13 @@ test('the audit trail finds a change and the chain verifies', async ({ page }) =
   // If this journey fails, the first thing to know is what the page actually
   // asked for and what it got back. Without this, a failure says only
   // "element not found" and the evidence is gone.
+  page.on('request', (req) => {
+    if (!req.url().includes('/v1/audit')) return;
+    const h = req.headers();
+    console.log(
+      `[audit] REQ ${req.method()} ${req.url().replace(/^.*\/v1\/audit/, '/v1/audit')} tenant=${h['x-tenant-id'] ?? '-'} user=${h['x-user-id'] ?? '-'} run=${process.env.HRMS_E2E_RUN_ID ?? '-'}`,
+    );
+  });
   page.on('response', async (res) => {
     if (!res.url().includes('/v1/audit')) return;
     const body = await res.text().catch(() => '');

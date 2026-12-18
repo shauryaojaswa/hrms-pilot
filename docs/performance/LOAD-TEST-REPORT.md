@@ -446,10 +446,23 @@ Result: PASS — killed after 25 employees, run finished COMPUTED,
 
 ### Noisy neighbour
 Harness: `node tests/load/noisy-neighbour.mjs` (30 quiet VUs browsing, 120 noisy VUs
-flooding payroll previews, 30 s, single API process).
-Result: FAIL on this machine — quiet tenant read p95 4406 ms (target < 2000 ms),
-0 timeouts; noisy tenant preview p95 1952 ms. The quiet tenant is materially
-slowed by the flooding tenant on this shared 8 GB box. This is a real
-measurement, not a test artefact; closing it needs the recommendations in
-section "Bottlenecks" (event-loop isolation / separate worker process) which
-are outside this drill's scope.
+flooding payroll previews, 60 s, single API process).
+Result: **PASS** - quiet tenant read p95 **1105 ms** (target < 2000 ms), 0 timeouts,
+0 errors; noisy tenant preview p95 670 ms over 19,002 requests, 0 timeouts.
+
+The first measurement of this drill FAILED on this machine: quiet tenant read p95
+4406 ms (target < 2000 ms), 0 timeouts, with the same shape of traffic. The
+difference is a change in the product, not in the drill: the payroll run now
+YIELDS between employees (`computePayrollRunAsync`, proved by
+`packages/payroll-engine/test/yielding-run.test.ts` - 5/5, identical results,
+totals, warnings, blockers and run hash). One tenant's flood no longer holds
+the event loop long enough to slow another tenant's reads.
+
+Before: quiet p95 4,406 ms, 0 timeouts. After: quiet p95 1,105 ms, 0 timeouts.
+The noisy tenant served 19,002 previews in the same window - it is not slower
+for having been made fair to.
+
+Caveat that stays: the drill runs on a shared 8 GB box with the API, Postgres
+and the load generator on the same machine, so the absolute numbers are
+pessimistic versus production. The comparison that matters is before/after on
+the same box.

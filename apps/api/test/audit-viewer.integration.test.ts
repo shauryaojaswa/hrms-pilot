@@ -137,6 +137,75 @@ describe('audit viewer', () => {
     expect(res.status).toBe(400);
   });
 
+  it('includes the whole to-date and excludes the day after it', async () => {
+    // The date filter casts the parameter, not the column. The two forms
+    // must agree on the boundary: everything recorded ON the to-date is in,
+    // everything recorded the day after is out.
+    const onTheDay = await owner.query(
+      `SELECT count(*)::int AS c FROM audit_log
+        WHERE tenant_id = $1 AND recorded_at >= '2026-11-05'::date AND recorded_at < '2026-11-06'::date`,
+      [tenantA],
+    );
+    const res = await call('/v1/audit?from=2026-11-05&to=2026-11-05&limit=1000', {
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.items.length).toBe(onTheDay.rows[0].c);
+    for (const e of res.json.items) {
+      expect(new Date(e.recordedAt).getUTCDate()).toBe(5);
+    }
+  });
+
+  it('paginates a FILTERED search with no duplicates and no gaps', async () => {
+    // The next page of a search is a different query shape from the first
+    // page: the matched rows are materialised and the keyset range is
+    // applied to them. It must still page without losing or repeating a
+    // row.
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    let pages = 0;
+    let total = 0;
+    do {
+      const qs = cursor
+        ? `/v1/audit?entity=employee&entityId=emp-2&limit=10&cursor=${cursor}`
+        : '/v1/audit?entity=employee&entityId=emp-2&limit=10';
+      const res = await call(qs, { tenantId: tenantA, userId: USER_1, roles: ['payroll.view'] });
+      expect(res.status).toBe(200);
+      for (const e of res.json.items) {
+        expect(seen.has(e.id)).toBe(false);
+        seen.add(e.id);
+        expect(e.entityId).toBe('emp-2');
+      }
+      total += res.json.items.length;
+      cursor = res.json.nextCursor;
+      pages += 1;
+    } while (cursor);
+    expect(total).toBe(24);
+    expect(seen.size).toBe(24);
+    expect(pages).toBe(3);
+  });
+
+  it('a filtered page and the whole filtered set agree', async () => {
+    const all = await call('/v1/audit?entity=employee&entityId=emp-2&limit=1000', {
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    // The cursor is "the id of the last row of the previous page", so a
+    // cursor below every row means a page that is empty - not a page with
+    // everything in it.
+    const page = await call('/v1/audit?entity=employee&entityId=emp-2&limit=1000&cursor=1', {
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    expect(page.status).toBe(200);
+    expect(page.json.items.length).toBe(0);
+    expect(all.json.items.length).toBe(24);
+  });
+
   it('rejects a malformed cursor with 400', async () => {
     const res = await call('/v1/audit?cursor=abc', {
       tenantId: tenantA,

@@ -3,6 +3,17 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 /**
+ * The run's own worker files.
+ *
+ * The names are run-scoped for the same reason the context file is: two
+ * suites at the same time must not kill each other's worker or read each
+ * other's log. The run id is the one the global setup set.
+ */
+const RUN_ID = process.env.HRMS_E2E_RUN_ID ?? String(process.pid);
+const PID_PATH = join(__dirname, `.worker.${RUN_ID}.pid`);
+const LOG_PATH = join(__dirname, `.worker.${RUN_ID}.log`);
+
+/**
  * Stops the worker the setup started, and says what it did.
  *
  * The payroll run is computed on the worker, so the journeys need one. It is
@@ -13,8 +24,6 @@ import { execFileSync } from 'node:child_process';
  * that needs a run time out with no other evidence, and the evidence - "this
  * worker finished N jobs" - is exactly what tells them apart.
  */
-const PID_PATH = join(__dirname, '.worker.pid');
-const LOG_PATH = join(__dirname, '.worker.log');
 
 export default async function globalTeardown() {
   if (existsSync(LOG_PATH)) {

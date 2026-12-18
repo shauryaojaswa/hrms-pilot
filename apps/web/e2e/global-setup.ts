@@ -19,6 +19,24 @@ const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const API_BASE = process.env.E2E_API_BASE ?? 'http://localhost:3000';
 
+/**
+ * One run's scratch files, named after the run.
+ *
+ * The context file and the worker log used to have fixed names, so two
+ * suites running at the same time shared them: the second setup overwrote the
+ * first's tenants out from under its journeys, and the first teardown killed
+ * the second's worker. "Two suites pass at once" is the isolation evidence,
+ * and it could not be collected while the harness was writing to one shared
+ * file. The run id is the setup's own pid, and it travels to the workers
+ * through the environment.
+ */
+export const RUN_ID = process.env.HRMS_E2E_RUN_ID ?? String(process.pid);
+process.env.HRMS_E2E_RUN_ID = RUN_ID;
+
+export const CONTEXT_FILE = `.test-context.${RUN_ID}.json`;
+export const WORKER_LOG = `.worker.${RUN_ID}.log`;
+export const WORKER_PID = `.worker.${RUN_ID}.pid`;
+
 async function waitForApi(timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -51,7 +69,7 @@ async function waitForApi(timeoutMs = 60_000): Promise<void> {
  * to start fails the suite loudly instead of failing five journeys quietly.
  */
 function startWorker(): number | null {
-  const logPath = join(__dirname, '.worker.log');
+  const logPath = join(__dirname, WORKER_LOG);
   const out = openSync(logPath, 'w');
   // NOT detached. On Windows, a DETACHED child whose stdout is a file handle
   // exits within seconds of starting - measured, not guessed: the worker died
@@ -68,7 +86,7 @@ function startWorker(): number | null {
   // teardown stops it by pid.
   child.unref();
   if (child.pid === undefined) return null;
-  writeFileSync(join(__dirname, '.worker.pid'), String(child.pid));
+  writeFileSync(join(__dirname, WORKER_PID), String(child.pid));
   return child.pid;
 }
 
@@ -173,6 +191,6 @@ export default async function globalSetup() {
     await owner.end();
   }
 
-  writeFileSync(join(e2eDir, '.test-context.json'), JSON.stringify(contexts, null, 2));
+  writeFileSync(join(e2eDir, CONTEXT_FILE), JSON.stringify(contexts, null, 2));
   process.env.E2E_CTX = JSON.stringify(contexts);
 }

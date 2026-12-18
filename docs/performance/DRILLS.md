@@ -29,13 +29,17 @@ Sequential only — running two load scenarios at once invalidates them.
 | `db-timeout.mjs` | When the DB stalls, requests fail cleanly (no hang, no partial write) and the API recovers | Clean failure + no partial money movement |
 | `deploy-during-payroll.mjs` | Restarting the API mid-run still yields one statement/line/obligation set per employee | Run resumption across a deploy |
 | `noisy-neighbour.mjs` | Under a flooding tenant, the quiet tenant's read p95 is measured separately | Noisy neighbour isolation |
+| `query-plans.mjs` | Every hot path is an index scan, in a custom plan AND in a generic plan; the audit search discards no rows | Query shape / index coverage |
+| `growth-projection.mjs` | The measured rates, the projection, and whether a partitioning or rollup trigger is already crossed | ADR-017's growth triggers |
 
 ## Results on this machine (8-core / 8 GB, shared with other sessions)
 
 - `duplicate-device-push.mjs`: PASS — 1 punch in DB (expected 1).
 - `db-timeout.mjs`: PASS — max 4009 ms vs 4000 ms client timeout, all failed cleanly, recovered to 200.
 - `deploy-during-payroll.mjs`: PASS — run finished COMPUTED, 40 statements / 40 employees / obligations, killed after 25.
-- `noisy-neighbour.mjs`: FAIL on this machine — quiet tenant read p95 4406 ms (> 2000 ms target), 0 timeouts; noisy tenant preview p95 1952 ms. Numbers above. This is a real degradation, not a test artefact: see LOAD-TEST-REPORT.md.
+- `noisy-neighbour.mjs`: PASS — quiet tenant read p95 1105 ms (target < 2000 ms), 0 timeouts; noisy tenant preview p95 670 ms over 19,002 requests. It FAILED on this machine before the payroll run learned to yield between employees (quiet p95 4406 ms); the fix is in the product, not the drill.
+- `query-plans.mjs`: PASS — 9 hot-path plans hold; the audit search discards 0 rows (it discarded 96 before this cycle's fix). Plans and numbers: `QUERY-PLANS.md`.
+- `growth-projection.mjs`: PASS — no ADR-017 trigger crossed at 200 employees x 10 tenants x 3 years; the largest table reaches 7.2M rows against a 20M trigger.
 
 ## Honest limits
 

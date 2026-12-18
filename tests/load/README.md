@@ -130,3 +130,29 @@ timeline (10s buckets)            p95 per 10 s: watch it climb or flatline
   absolute numbers are pessimistic versus production.
 - Keep `--note` accurate (pool size, commit, machine); the report compares runs
   by that field.
+
+## Two drills that need no API
+
+`query-plans.mjs` and `growth-projection.mjs` talk to Postgres directly and
+need no running API:
+
+```powershell
+node tests/load/query-plans.mjs        # the plans of the hot paths
+node tests/load/growth-projection.mjs   # the rates, the projection, the triggers
+```
+
+- **`query-plans.mjs`** runs `EXPLAIN (ANALYZE, BUFFERS)` over the queries the
+  product actually issues, as the **app role** with the tenant context set (so
+  row-level security is part of the plan), and it measures each path twice: a
+  custom plan and a **generic** plan (`plan_cache_mode = force_generic_plan`,
+  which is what a hot statement settles into after five executions). It fails
+  when a hot path stops being an index scan, when a grown table is read
+  sequentially, or when the audit search starts discarding rows.
+- **`growth-projection.mjs`** measures the write rates from the database that
+  exists and states the two assumptions a human has to state (employees per
+  tenant, tenants in the service). It fails when a partitioning or rollup
+  trigger from `docs/architecture/adr/ADR-017-growth-partitioning-and-replicas.md`
+  is already crossed.
+
+Both write their numbers to `artifacts/` and are also written up in
+`docs/performance/QUERY-PLANS.md`.
