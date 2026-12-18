@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, loginAs } from './helper';
+import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, loginAs, waitForRun } from './helper';
 
 test('run payroll, inspect, approve as second user', async ({ page }) => {
   const ctx = loadContext('payroll');
@@ -18,6 +18,12 @@ test('run payroll, inspect, approve as second user', async ({ page }) => {
   await page.getByRole('button', { name: 'Create' }).click();
   await expect(page).toHaveURL(/\/payroll\/runs\/.+/);
   const runId = page.url().split('/payroll/runs/')[1]!;
+
+  // The run is computed on the worker, and the worker takes one job at a time
+  // and alternates between tenants - so with another journey's run in the
+  // queue, this one waits twice as long. Wait for the real condition instead
+  // of assuming the run is ready when the URL changed.
+  await waitForRun(page, ctx, runId);
 
   // Totals, then the line detail, then the trace behind a line.
   await expect(page.getByText(/Gross/i).first()).toBeVisible();

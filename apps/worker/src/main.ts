@@ -81,6 +81,15 @@ class WorkerDatabase {
       max: config.poolMax,
       application_name: `hrms-${config.workerId}`,
     });
+    // A pool without an 'error' listener DIES on an idle-connection error:
+    // node emits the error on the pool, nobody handles it, and the process
+    // exits. A worker that vanishes while idle looks exactly like a queue
+    // that stopped being drained, and the only evidence was a PENDING job
+    // nobody claimed. An idle client error is routine (the server closes an
+    // idle connection); it must be logged, not fatal.
+    this.pool.on('error', (error: Error) => {
+      log('error', 'worker pool error', { message: error.message });
+    });
   }
 
   async withTenant<T>(tenantId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -601,6 +610,14 @@ async function main(): Promise<void> {
     if (current !== null) void db.renewLease(current);
   }, 60_000);
 
+  // A liveness line. Without it, a worker that has died looks exactly like a
+  // worker that is idle: both leave the queue unclaimed and neither writes a
+  // word. The browser suite waits for this line to know the worker is
+  // actually alive, and an operator watching the log sees the same.
+  const alive = setInterval(() => {
+    log('info', 'worker alive', { workerId: config.workerId, busy: current !== null });
+  }, 15_000);
+
   const shutdown = (signal: string) => {
     log('info', 'worker shutting down', { signal });
     running = false;
@@ -617,6 +634,7 @@ async function main(): Promise<void> {
   }
 
   clearInterval(heartbeat);
+  clearInterval(alive);
   await db.close();
   log('info', 'worker stopped');
 }

@@ -53,11 +53,19 @@ async function waitForApi(timeoutMs = 60_000): Promise<void> {
 function startWorker(): number | null {
   const logPath = join(__dirname, '.worker.log');
   const out = openSync(logPath, 'w');
+  // NOT detached. On Windows, a DETACHED child whose stdout is a file handle
+  // exits within seconds of starting - measured, not guessed: the worker died
+  // at t+7s, the queue stopped being drained, and every journey that needed a
+  // payroll run timed out with a PENDING job nobody had claimed. Detached with
+  // a pipe, plain with a pipe, and plain with a file all survive; only
+  // detached-with-a-file dies.
   const child = spawn(
     process.execPath,
     ['node_modules/tsx/dist/cli.mjs', 'apps/worker/src/main.ts'],
-    { detached: true, stdio: ['ignore', out, out], cwd: join(__dirname, '..', '..', '..') },
+    { stdio: ['ignore', out, out], windowsHide: true, cwd: join(__dirname, '..', '..', '..') },
   );
+  // unref so the suite's own process is not held open by the worker; the
+  // teardown stops it by pid.
   child.unref();
   if (child.pid === undefined) return null;
   writeFileSync(join(__dirname, '.worker.pid'), String(child.pid));
@@ -65,21 +73,24 @@ function startWorker(): number | null {
 }
 
 /**
- * Waits until the worker has said it is starting and polling.
+ * Waits until the worker is ALIVE and polling.
  *
- * The message is the worker's own: it is emitted after the pool is created and
- * the loop is about to run. A process that died before that says nothing, and
- * this is where the suite finds out.
+ * "worker starting" is not enough: the worker once started, printed that, and
+ * died a few seconds later - the queue then stopped being drained and every
+ * journey that needed a payroll run timed out with a PENDING job nobody had
+ * claimed. The worker now writes a liveness line every fifteen seconds, and
+ * the suite waits for one of those: it proves the process is still running,
+ * not merely that it once was.
  */
-async function waitForWorker(timeoutMs = 30_000): Promise<void> {
+async function waitForWorker(timeoutMs = 45_000): Promise<void> {
   const logPath = join(__dirname, '.worker.log');
   const deadline = Date.now() + timeoutMs;
   let last = '';
   while (Date.now() < deadline) {
     try {
       const text = readFileSync(logPath, 'utf8');
-      if (text.includes('worker starting')) return;
       last = text;
+      if (text.includes('worker alive')) return;
     } catch {
       /* the file appears once the child writes */
     }
@@ -98,7 +109,7 @@ export default async function globalSetup() {
   }
   console.log(`payroll worker started (pid ${workerPid})`);
   await waitForWorker();
-  console.log('payroll worker is polling');
+  console.log('payroll worker is alive and polling');
 
   const e2eDir = __dirname;
   const specs = readdirSync(e2eDir)
