@@ -1,4 +1,4 @@
-import { writeFileSync, readdirSync } from 'node:fs';
+import { writeFileSync, readdirSync, readFileSync, openSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -41,12 +41,22 @@ async function waitForApi(timeoutMs = 60_000): Promise<void> {
  * computed. The worker is a background process with no port to probe, so it
  * cannot be a Playwright web server - it is started here and stopped by the
  * global teardown.
+ *
+ * Its output goes to a file, NOT to /dev/null. The worker used to be spawned
+ * with `stdio: 'ignore'`, so a worker that died on startup produced no message
+ * anywhere: every journey that needed a run simply timed out, and the only
+ * evidence was a PENDING job nobody claimed.
+ *
+ * `waitForWorker` then proves it is actually polling, so a worker that fails
+ * to start fails the suite loudly instead of failing five journeys quietly.
  */
 function startWorker(): number | null {
+  const logPath = join(__dirname, '.worker.log');
+  const out = openSync(logPath, 'w');
   const child = spawn(
     process.execPath,
     ['node_modules/tsx/dist/cli.mjs', 'apps/worker/src/main.ts'],
-    { detached: true, stdio: 'ignore', cwd: join(__dirname, '..', '..', '..') },
+    { detached: true, stdio: ['ignore', out, out], cwd: join(__dirname, '..', '..', '..') },
   );
   child.unref();
   if (child.pid === undefined) return null;
@@ -54,12 +64,41 @@ function startWorker(): number | null {
   return child.pid;
 }
 
+/**
+ * Waits until the worker has said it is starting and polling.
+ *
+ * The message is the worker's own: it is emitted after the pool is created and
+ * the loop is about to run. A process that died before that says nothing, and
+ * this is where the suite finds out.
+ */
+async function waitForWorker(timeoutMs = 30_000): Promise<void> {
+  const logPath = join(__dirname, '.worker.log');
+  const deadline = Date.now() + timeoutMs;
+  let last = '';
+  while (Date.now() < deadline) {
+    try {
+      const text = readFileSync(logPath, 'utf8');
+      if (text.includes('worker starting')) return;
+      last = text;
+    } catch {
+      /* the file appears once the child writes */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(
+    `the payroll worker did not start within ${timeoutMs} ms. It said:\n${last || '(nothing)'}`,
+  );
+}
+
 export default async function globalSetup() {
   await waitForApi();
   const workerPid = startWorker();
-  if (workerPid !== null) {
-    console.log(`payroll worker started (pid ${workerPid})`);
+  if (workerPid === null) {
+    throw new Error('the payroll worker could not be started');
   }
+  console.log(`payroll worker started (pid ${workerPid})`);
+  await waitForWorker();
+  console.log('payroll worker is polling');
 
   const e2eDir = __dirname;
   const specs = readdirSync(e2eDir)

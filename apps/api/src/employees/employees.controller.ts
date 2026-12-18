@@ -102,10 +102,10 @@ export class EmployeesController {
   @Post(':id/loans')
   async createLoan(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');
-    if (!key) return toJsonSafe(await this.svc.createLoan(ctx.tenantId, id, body));
+    if (!key) return toJsonSafe(await this.svc.createLoan(ctx.tenantId, id, body, ctx.userId));
     const r = await this.idem.run(ctx.tenantId, key, IdempotencyService.hashRequest('POST', `/v1/employees/${id}/loans`, body), async () => ({
       status: 201,
-      body: await this.svc.createLoan(ctx.tenantId, id, body),
+      body: await this.svc.createLoan(ctx.tenantId, id, body, ctx.userId),
     }), { route: 'POST /v1/employees/:id/loans', actorId: ctx.userId });
     return toJsonSafe(r.body);
   }

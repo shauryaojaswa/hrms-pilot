@@ -97,11 +97,16 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | Off-cycle runs, mid-month exit, full-and-final | yes | n/a | a joiner is paid for the days in service and the rules see the shortened month; someone who leaves is paid up to that day and is not charged for the days after; a full-and-final settlement is a distinct run kind with terminal dues (gratuity, leave encashment, notice pay) computed from the last drawn wages; an off-cycle run uses the law and the rule packs of ITS period | the leave balance and the notice period are not in the data model, so those dues raise a warning instead of being assumed |
 ## 4. Wider HRMS suite (deliberately not started)
 
-Onboarding workflows, confirmation/transfer/separation, document vault, letters, employee
-self-service, manager self-service, action inbox, tenant administration UI, standard reports,
-expenses, recruitment, performance, helpdesk, assets, engagement, accounting integrations,
-native mobile, SAML/SCIM, advanced analytics, AI assistance — all **MISSING** by design until
-the payroll/attendance gates are green (Phase 6).
+Onboarding workflows, confirmation/transfer/separation, document vault, letters,
+manager self-service, action inbox, tenant administration UI, standard reports, expenses,
+recruitment, performance, helpdesk, assets, engagement, accounting integrations, native mobile,
+SAML/SCIM, advanced analytics, AI assistance — all **MISSING** by design until the
+payroll/attendance gates are green (Phase 6).
+
+**Employee self-service is NOT in that list any more**: an employee bound to an employee record
+can see their own record, their own payslips (with the gross, the deductions and the net), their
+own attendance for the period, their own leave balance and their own salary versions, and nothing
+else — asking for another employee's id is refused with a 403 by the API, not hidden by the page.
 
 ## 5. Verification (what was run at the baseline commit)
 

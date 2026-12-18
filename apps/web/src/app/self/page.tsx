@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { api, API_BASE } from '@/lib/api';
+import { rupees } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
@@ -25,15 +26,6 @@ type Payslip = {
   deductionsPaisa: string;
   netPaisa: string;
 };
-
-function rupees(paise: string): string {
-  const n = BigInt(paise);
-  const neg = n < 0n;
-  const abs = neg ? -n : n;
-  const whole = abs / 100n;
-  const frac = abs % 100n;
-  return `${neg ? '-' : ''}₹${whole.toLocaleString('en-IN')}.${String(frac).padStart(2, '0')}`;
-}
 
 export default function SelfPage() {
   const [employee, setEmployee] = useState<Employee | null>(null);

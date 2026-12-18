@@ -90,20 +90,24 @@ export class TenantGuard implements CanActivate {
       // A signed session cookie first (the browser holds no token), then a
       // bearer token for API clients that manage their own credentials.
       // Every rejection is an authentication failure (401), never a 500.
+      let identity: TenantContext | null = null;
       try {
-        const fromSession = await this.session.resolveFromCookie(request.header('cookie'));
-        if (fromSession) {
-          const scope = await resolveScope(this.db, fromSession.tenantId, fromSession.userId);
-          return { ...fromSession, employeeId: scope.employeeId, entityIds: scope.entityIds };
-        }
-        const verified = await this.auth.verify(request.header('authorization'));
-        if (!verified) return null;
-        const scope = await resolveScope(this.db, verified.tenantId, verified.userId);
-        return { ...verified, employeeId: scope.employeeId, entityIds: scope.entityIds };
+        identity =
+          (await this.session.resolveFromCookie(request.header('cookie'))) ??
+          (await this.auth.verify(request.header('authorization')));
       } catch (error) {
         if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
         throw new UnauthorizedException('token verification failed');
       }
+      if (!identity) return null;
+      // The scope is a database read. A failure there is a SERVER error, not
+      // an authentication failure, so it is deliberately outside the try
+      // above - and it must never fall back to a header, which in jwt mode is
+      // whatever the caller typed.
+      const scope = await resolveScope(this.db, identity.tenantId, identity.userId, {
+        allowHeaderFallback: false,
+      });
+      return { ...identity, employeeId: scope.employeeId, entityIds: scope.entityIds };
     }
 
     const tenantId = header(TENANT_HEADER);
@@ -118,15 +122,13 @@ export class TenantGuard implements CanActivate {
     const headerEmployeeId = request.header('x-employee-id') ?? undefined;
     const headerEntityRaw = request.header('x-entity-ids') ?? request.header('x-entity-id') ?? '';
     const headerEntityIds = headerEntityRaw.split(',').map((s) => s.trim()).filter(Boolean);
-    const scope = await resolveScope(
-      this.db,
-      tenantId,
-      userId,
+    const scope = await resolveScope(this.db, tenantId, userId, {
       headerEmployeeId,
       headerEntityIds,
-    );
-    // Header fallback can also carry scope directly.
-    if (headerEmployeeId && !scope.employeeId) scope.employeeId = headerEmployeeId;
+      // In dev mode the headers ARE the identity, so they may stand in for a
+      // missing binding. They never may in production.
+      allowHeaderFallback: true,
+    });
     return { tenantId, userId, roles, employeeId: scope.employeeId, entityIds: scope.entityIds };
   }
 }

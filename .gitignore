@@ -38,3 +38,4 @@ apps/web/playwright-report/
 # Written by the Playwright global setup on every run: the per-journey tenants.
 apps/web/e2e/.test-context.json
 apps/web/setup-run.txt
+apps/web/e2e/.worker.log

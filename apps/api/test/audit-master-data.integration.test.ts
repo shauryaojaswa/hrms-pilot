@@ -138,6 +138,30 @@ describe('audit master data', () => {
     expect(after.json.items.length).toBe(beforeCount);
   });
 
+  it('a loan records WHO created it', async () => {
+    // The loan was the one mutation whose audit row had no actor: the service
+    // never received the user id. An audit row that cannot say who did the
+    // thing is a record of nothing.
+    const res = await call(`/v1/employees/${employee}/loans`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['hr.write'],
+      body: { principalPaise: '100000', interestRateBps: 1200, instalmentCount: 10, firstDeductionMonth: '2026-06' },
+    });
+    expect([200, 201]).toContain(res.status);
+
+    const audit = await call('/v1/audit?entity=loan&limit=100', {
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.view'],
+    });
+    expect(audit.status).toBe(200);
+    const row = audit.json.items.find((x: any) => x.action === 'loan.created');
+    expect(row, 'the loan must be audited').toBeDefined();
+    expect(row.actor).toBe(USER_1);
+  });
+
   it('chain verifies after', async () => {
     const res = await call('/v1/audit/verify', { tenantId: tenantA, userId: USER_1, roles: ['payroll.view'] });
     expect(res.status).toBe(200);
