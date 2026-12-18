@@ -128,10 +128,10 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 | Check | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **3,330 passed**, 53 files |
+| Unit + integration | `npm test` | **3,348 passed**, 56 files |
 | Type check (api/worker/packages) | `npx tsc -p tsconfig.json --noEmit` | clean |
 | Type check (web) | `npm run typecheck:web` | clean |
-| Tenant isolation | `node db/scripts/verify-rls.mjs` | **120 checks, 0 failures** |
+| Tenant isolation | `node db/scripts/verify-rls.mjs` | **121 checks, 0 failures** |
 | Migrations | `node db/scripts/migrate.mjs --status` | 20 applied (0022 identity sessions) |
 | Web production build | `npm run build -w @hrms/web` | 20 routes (incl. /auth/callback) |
 | Containers | `docker build --build-arg APP=api|worker .` + `apps/web/Dockerfile` | all three build |

@@ -50,7 +50,7 @@ blocks every later one.
 | Container installs made resilient (retries, prefer-offline) | `Dockerfile` |
 
 **Baseline at f304ae3** (history, kept for the record): 3,113 tests green (20 files) - typecheck clean -
-**86 RLS checks, 0 failures** (40 tenant tables) - both container images build - web production build 19 routes -
+~~86 RLS checks, 0 failures (40 tenant tables)~~ (that was the state at the time; today it is **121 checks over 64 tenant tables**) - both container images build - web production build 19 routes -
 Terraform valid. The live baseline is in section 1.
 
 ## 0.2 Phase 1 outcome (identity + hosting)
@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**120 RLS checks, 0 failures** (63 tenant tables + 2 identity tables with their own rules) -
+**121 RLS checks, 0 failures** (64 tenant tables + 2 identity tables with their own rules) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -122,9 +122,9 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,330 passing** (53 files) - `npm test` |
+| Tests | **3,348 passing** (56 files) - `npm test` |
 | Type check | clean — `npm run typecheck` (API, worker, packages) and `npm run typecheck:web` |
-| Tenant isolation | **120 checks / 0 failures** against live Postgres — `npm run db:verify` |
+| Tenant isolation | **121 checks / 0 failures** against live Postgres — `npm run db:verify` |
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **11 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |

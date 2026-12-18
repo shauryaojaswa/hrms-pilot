@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { loadContext, login } from './helper';
 
 test('onboarding applies a template and shows counts and row-level errors', async ({ page, request }) => {
-  const ctx = loadContext('setup');
+  const ctx = loadContext('onboarding');
   const headers = {
     'content-type': 'application/json',
     'x-tenant-id': ctx.tenantId,
