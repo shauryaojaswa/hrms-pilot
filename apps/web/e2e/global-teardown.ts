@@ -28,7 +28,7 @@ export default async function globalTeardown() {
         .filter((l) => l.includes('"level":"error"'))
         .slice(-3);
       if (errors.length > 0) {
-        console.log('the worker's last errors:');
+        console.log("the worker's last errors:");
         for (const line of errors) console.log(`  ${line.slice(0, 400)}`);
       }
       if (done === 0 && failed === 0) {

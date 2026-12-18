@@ -226,6 +226,13 @@ compliance calendar, the reconciliation workspace) because a shared form compone
 `<input>` and spread any child element onto it, which React rejects. No test caught it, because no
 journey opened those screens.
 
+The browser suite also used to be blind to its own worker: it was spawned with
+`stdio: 'ignore'` and never checked, so a worker that died on startup made every journey that
+needs a payroll run time out with no evidence anywhere. The setup now writes the worker's output to
+`apps/web/e2e/.worker.log`, FAILS the suite if the worker never says it is starting, and the
+teardown prints how many jobs it finished - "the worker finished no jobs" is the first thing a
+failing run should say.
+
 Two journeys now guard that class of defect for good: `e2e/pages.spec.ts` visits every route and
 fails if any of them renders the framework's error screen, and the audit, pre-flight, compliance and
 reconciliation journeys each assert what their screen is FOR.
