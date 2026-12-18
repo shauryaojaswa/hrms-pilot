@@ -367,6 +367,7 @@ callback) to match the app client. Details: `infra/README.md`.
 |---|---|
 | `README.md` | front door: what it does, how to run, honest gaps |
 | `docs/DELIVERY-PLAN.md` | 5 phases and their exit gates |
+| `docs/SUPPORT-OWNERSHIP.md` | who answers when an alarm fires, the month-end rules, and the three-level escalation ladder |
 | `docs/ALGORITHMS.md` | every statutory rule with its source and confidence |
 | `docs/architecture/API-CONTRACT.md` | the frozen API contract (agents built against it) |
 | `docs/architecture/ECOSYSTEM-DESIGN.md` + `EVENT-CONTRACTS.md` + `adr/` | system design, event schemas, ADR-006…013 |

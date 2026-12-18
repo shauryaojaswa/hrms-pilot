@@ -1,5 +1,9 @@
 # The deploy, step by step
 
+**After the apply:** put the alarm email and the owner in place
+(`alarm_email` in the Terraform variables, and the named owner in
+`docs/SUPPORT-OWNERSHIP.md`), then run the two proofs in step 8.
+
 **Written:** 18 Dec 2026. Everything below is a command you can run and a thing
 you can check. The order matters: the state must exist before Terraform can
 write to it, and the application role must exist before the migrations can
@@ -21,6 +25,11 @@ and the ACM certificate.
 ---
 
 ## 1. Credentials
+
+> **Terraform is installed for this user** at `C:\Users\ojaswa\.local\bin\terraform.exe`
+> (v1.9.8, the version CI uses is 1.9.0 and the repo requires >= 1.5.0). It is on the PATH of
+> this session; if a new shell does not see it, add that folder to the PATH. `terraform fmt
+> -check -recursive` and `terraform validate` both pass on the committed configuration.
 
 ```powershell
 aws configure

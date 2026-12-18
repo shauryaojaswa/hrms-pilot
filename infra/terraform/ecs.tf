@@ -477,3 +477,30 @@ resource "aws_cloudwatch_metric_alarm" "api_cpu" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
+
+# The memory alarm is the early warning for an OOM kill.
+#
+# The API task is 1,024 MiB (ADR-013), and the one path that used to be able
+# to take it down was the statutory export - which loads a run's statements,
+# its money lines with their traces and the frozen snapshot into memory. That
+# path is now BOUNDED and refuses above the limit, so this alarm is the
+# backstop: a task that dies for memory leaves a stopped task and a log, and
+# the payroll run that asked for it fails with no explanation.
+resource "aws_cloudwatch_metric_alarm" "api_memory" {
+  alarm_name        = "${local.name_prefix}-api-memory-high"
+  alarm_description = "API service memory above 90% for 10 minutes - the task is heading for an OOM kill"
+  namespace         = "AWS/ECS"
+  metric_name       = "MemoryUtilization"
+  dimensions = {
+    ClusterName = aws_ecs_cluster.main.name
+    ServiceName = aws_ecs_service.api.name
+  }
+  statistic           = "Average"
+  period              = 300
+  evaluation_periods  = 2
+  threshold           = 90
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
