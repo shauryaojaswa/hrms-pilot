@@ -66,6 +66,14 @@ interface AttendanceRow {
   ot_minutes: number;
 }
 
+interface RosterRow {
+  employee_id: string | null;
+  location_id: string | null;
+  effective_from: string;
+  effective_to: string | null;
+  weekly_offs: number[];
+}
+
 interface HolidayRow {
   location_id: string | null;
   holiday_date: string;
@@ -235,6 +243,18 @@ export async function assembleSnapshots(
         AND day_date BETWEEN $2 AND $3
       ORDER BY employee_id, day_date`,
     [ids, period.periodStart, period.periodEnd],
+  );
+
+  const locationIds = [...new Set(employees.rows.map((row) => row.location_id))];
+
+  const rosters = await client.query<RosterRow>(
+    `SELECT employee_id, location_id, effective_from, effective_to, weekly_offs
+       FROM shift_rosters
+      WHERE tenant_id = $1
+        AND (employee_id = ANY($2::uuid[]) OR location_id = ANY($3::uuid[]))
+        AND effective_from <= $4::date
+        AND (effective_to IS NULL OR effective_to >= $5::date)`,
+    [employees.rows[0]!.tenant_id, ids, locationIds, period.periodEnd, period.periodStart],
   );
 
   // The tenant's holiday calendar. A public holiday the sheet does not carry
@@ -419,6 +439,29 @@ export async function assembleSnapshots(
         });
       }
     }
+    // Effective-dated roster: which days are this employee's rostered days off.
+    // Employee-level roster wins over location-level; latest effective_from wins.
+    const rosteredOffDates: string[] = [];
+    let hasRoster = false;
+    for (const date of calendarDays(period.periodStart, period.periodEnd)) {
+      if (date < String(employee.date_of_joining)) continue;
+      if (employee.date_of_exit !== null && date > String(employee.date_of_exit)) continue;
+      const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
+      const applicable = rosters.rows
+        .filter((r) => r.employee_id === employee.id || (r.employee_id === null && r.location_id === employee.location_id))
+        .filter((r) => String(r.effective_from) <= date && (r.effective_to === null || String(r.effective_to) >= date))
+        .sort((a, b) => {
+          const aEmp = a.employee_id === employee.id ? 1 : 0;
+          const bEmp = b.employee_id === employee.id ? 1 : 0;
+          if (aEmp !== bEmp) return bEmp - aEmp;
+          return String(b.effective_from).localeCompare(String(a.effective_from));
+        });
+      const roster = applicable[0];
+      if (!roster) continue;
+      hasRoster = true;
+      if ((roster.weekly_offs ?? []).includes(dow)) rosteredOffDates.push(date);
+    }
+
     const dayRows: AttendanceDay[] = days.map((row) => ({
       date: String(row.day_date),
       status: row.status,
@@ -494,6 +537,7 @@ export async function assembleSnapshots(
       revisions: salarySlices,
       attendance: summariseAttendance(days),
       days: dayRows.length > 0 ? dayRows : null,
+      rosteredOffDates: hasRoster ? rosteredOffDates : undefined,
       oneTime: [
         ...(oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({
           code: row.code,

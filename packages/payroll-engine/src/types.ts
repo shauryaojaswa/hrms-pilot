@@ -270,6 +270,12 @@ export interface EmployeeSnapshot {
    */
   bonus: { daysWorkedInYear: number | null };
   tds: TdsInput | null;
+  /**
+   * Rostered day-off dates (YYYY-MM-DD) for this employee in the period, derived
+   * from the effective-dated shift roster. Absent when no roster applies - the
+   * sheet then stands as-is.
+   */
+  rosteredOffDates?: string[] | null;
   /** Full-and-final settlement markers and terminal-dues data (only what the data supports). */
   settlement?: boolean;
   finalSettlement?: boolean;

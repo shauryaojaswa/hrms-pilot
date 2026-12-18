@@ -336,6 +336,31 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     });
   }
 
+  // Roster agreement: a WEEKLY_OFF on the sheet must be the employee's rostered
+  // day off. A disagreement is reported as a WARNING, never resolved silently.
+  const rosteredOff = new Set(snapshot.rosteredOffDates ?? []);
+  if (snapshot.rosteredOffDates) {
+    const disagreeing: string[] = [];
+    for (const day of snapshot.days ?? []) {
+      const isRosteredOff = rosteredOff.has(day.date);
+      if (day.status === 'WEEKLY_OFF' && !isRosteredOff) {
+        disagreeing.push(day.date);
+      }
+      if (isRosteredOff && day.status !== 'WEEKLY_OFF') {
+        disagreeing.push(day.date);
+      }
+    }
+    if (disagreeing.length > 0) {
+      exceptions.push({
+        code: 'ROSTER_WEEKLY_OFF_MISMATCH',
+        severity: 'WARNING',
+        message:
+          `Attendance sheet and shift roster disagree on weekly off for: ${disagreeing.join(', ')}. ` +
+          `Reported, not corrected silently.`,
+      });
+    }
+  }
+
   // ── 2. Rule-packs ───────────────────────────────────────────────────────
   const asOf = period.periodEnd;
   const wagesPack = resolveRulePack<WagesPayload>(input.rulePacks, 'WAGES', asOf);
