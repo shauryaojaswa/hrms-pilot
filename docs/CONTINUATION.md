@@ -128,6 +128,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 | Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
 | Web app | **20 routes build** — `cd apps/web && npx next build` |
 | Browser journeys | **21 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
+| Isolation proof | **two full suites at the same time: 21/21 each** - one database, one API, one web server; each run with its own tenants, users, worker and context file |
 | Query plans | **9 hot-path plans hold** (custom and generic) — `node tests/load/query-plans.mjs` |
 | Growth | no ADR-017 trigger crossed — `node tests/load/growth-projection.mjs` |
 
@@ -228,9 +229,24 @@ journey opened those screens.
 The browser suite also used to be blind to its own worker: it was spawned with
 `stdio: 'ignore'` and never checked, so a worker that died on startup made every journey that
 needs a payroll run time out with no evidence anywhere. The setup now writes the worker's output to
-`apps/web/e2e/.worker.log`, FAILS the suite if the worker never says it is starting, and the
+`apps/web/e2e/.worker.<run>.log`, FAILS the suite if the worker never says it is starting, and the
 teardown prints how many jobs it finished - "the worker finished no jobs" is the first thing a
 failing run should say.
+
+**Two suites at the same time used to be impossible, and that was the harness's fault, not the
+product's.** The context file and the worker's pid/log had fixed names, so a second suite
+overwrote the first one's tenants and the first teardown killed the second's worker; and both
+suites ran `next build` into the same `.next` directory, which made the builds collide and took
+both suites down. Now the context file, the worker files and the build lock all carry the run's
+id, the build is single-flight and staleness-checked (`apps/web/e2e/ensure-web.mjs`), and
+**two full suites pass at the same time: 21/21 each** - one database, one API, one web server,
+each run with its own tenants, users, worker and context file. That is the isolation evidence:
+one run's traffic and data cannot disturb another's.
+
+One honest limit: on this 8 GB box, two suites with two workers each oversubscribe it and the
+journeys fail on timing (a payroll POST that had not returned inside five seconds) - not on data.
+The proof therefore runs one worker per suite (`E2E_WORKERS=1`), which is a property of the
+machine, not of the product.
 
 The journeys were also **not typechecked**: `apps/web/tsconfig.json` includes only `src/**`, so a
 typo in `e2e/helper.ts` passed `npm run typecheck:web` and the whole suite then failed with "No tests

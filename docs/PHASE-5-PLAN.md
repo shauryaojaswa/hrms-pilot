@@ -1,7 +1,15 @@
 # Phase 5 — the repeatable tenant, and the drills that prove it
 
-**Written:** 18 Dec 2026 · **Status:** in progress · **Parent:** `docs/DELIVERY-PLAN.md`,
+**Written:** 18 Dec 2026 · **Status:** the engineering half is **complete**; what is left is
+blocked on people · **Parent:** `docs/DELIVERY-PLAN.md`,
 `docs/MASTER-PILOT-TO-SCALE-PROMPT.md` (Phase 5)
+
+**Where this stands (end of 18 Dec 2026):** every buildable item below is built and proved. The
+master brief's item 2 (per-tenant quotas, fair scheduling, bounded exports, cursor pagination,
+tenant-safe caching) is closed; item 3 (query plans, data growth, indexes, ADR) is closed;
+items 4, 5 and 7 are closed; item 6 is closed for the procedure and open for the deployed
+half; item 1 is closed. **Item 8 is the whole remaining risk of the programme**, and no amount
+of engineering substitutes for it.
 
 ## Why this phase, and why now
 
@@ -26,6 +34,8 @@ we do not control, and the rest are engineering.
 | B | **The drills** | the missing realistic load journeys (punch bursts, leave approval, preview, a full worker run, exports, **mixed tenant traffic with a noisy neighbour**) and the chaos cases (DB timeout, **deployment during a payroll run**) | scripts that print numbers and exit non-zero on a violation |
 | C | **The security review** | a written review of tenant isolation, auth/session, IDOR, imports, injection, rate limiting, secrets and sensitive-data exposure, plus dependency and container scanning in CI | the review document, the scan job, and the RLS/IDOR suite that already runs |
 | D | **The deploy path** | the one-command path from credentials to a running stack, and the runbooks (payroll resumption, rule-pack rollback, tenant onboarding, incident) | `terraform plan` that applies cleanly, and a drill run against it |
+| E | **The brief's item 2** — per-tenant quotas, fair scheduling, bounded exports, cursor pagination, tenant-safe caching | the limiter is per **verified identity** (ADR-016); the payroll run **yields between employees** so one tenant's flood cannot slow another's (the noisy-neighbour drill went from a quiet-tenant p95 of 4,406 ms to 1,105 ms); the export is **bounded at 2,000 employees** and refuses above it; the audit trail pages by **keyset**; the two caches over tenant data are **tenant-keyed with explicit invalidation** | the drills, the plan drill, and the export refusal proved end to end |
+| F | **The brief's item 3** — query plans, data growth, indexes, ADR | the plans of every hot path measured twice (custom and generic), the two audit-query defects found and fixed, the growth projection, and the trigger for each partition/rollup/replica | `tests/load/query-plans.mjs`, `tests/load/growth-projection.mjs`, ADR-017 |
 
 ## The ordering that matters
 
