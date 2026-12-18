@@ -46,6 +46,12 @@ COPY . .
 # public URL has to be known here, not at run time.
 ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:3000
 ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL
+# The auth mode is baked in the same way: 'dev' shows the tenant/user form,
+# 'jwt' shows the button that starts the hosted-UI sign-in. The deployed
+# build uses 'jwt'; the local production-shaped stack uses 'jwt' too, so the
+# production sign-in path can be run and tested locally.
+ARG NEXT_PUBLIC_AUTH_MODE=dev
+ENV NEXT_PUBLIC_AUTH_MODE=$NEXT_PUBLIC_AUTH_MODE
 ENV NEXT_TELEMETRY_DISABLED=1
 
 RUN npm run build -w @hrms/web

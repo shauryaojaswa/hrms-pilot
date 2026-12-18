@@ -27,6 +27,11 @@ infra/terraform/backend.hcl
 # TFVARS_<ENV>_B64, not in the repository.
 infra/terraform/envs/*.tfvars
 
+# The local production-shaped stack's secrets: a session secret and the
+# identifier-encryption key. The repository holds no key (the security review
+# greps for exactly that), so they live here and are gitignored.
+infra/docker-compose.local.env
+
 # Next.js build output
 .next/
 # Next.js build output

@@ -38,15 +38,35 @@ export class AuthController {
     return raw && raw.length > 0 ? raw : null;
   }
 
-  private isSecure(): boolean {
-    return (
-      loadConfig().authMode === 'jwt' &&
-      (process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production')
-    );
+  /**
+   * Whether the cookie may be marked Secure.
+   *
+   * The deployed stack terminates TLS at the load balancer, so the request
+   * that sets the cookie arrives with `X-Forwarded-Proto: https` and the
+   * cookie IS Secure. A local stack without a TLS terminator speaks plain
+   * HTTP, and a browser DROPS a Secure cookie over plain HTTP - so outside
+   * production the flag follows the connection, and the local sign-in flow
+   * can be run for real.
+   *
+   * Inside production it is always on. There is no configuration that can
+   * weaken it: the alternative - believing a request's own claim to be
+   * secure - is the mistake this guard exists to prevent.
+   */
+  private isSecure(request?: Request): boolean {
+    if (loadConfig().authMode !== 'jwt') return false;
+    const production =
+      process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production';
+    if (production) return true;
+    // `req.secure` honours the trusted proxy hop (common/proxy.ts), so it is
+    // the address the browser actually used.
+    return request?.secure === true;
   }
 
   @Get('config')
-  async config(@Res({ passthrough: true }) res: Response): Promise<{
+  async config(
+    @Req() request: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<{
     domain: string;
     clientId: string;
     redirectUri: string;
@@ -67,20 +87,20 @@ export class AuthController {
     const redirectUri =
       process.env.COGNITO_REDIRECT_URI ??
       `${process.env.API_PUBLIC_URL ?? 'http://localhost:3000'}/v1/auth/callback`;
-    const req = await this.session.issueAuthRequest();
+    const pending = await this.session.issueAuthRequest();
     const authorizationUrl = this.session.buildAuthorizationUrl({
       domain,
       clientId: cfg.clientId,
       redirectUri,
-      state: req.state,
-      codeChallenge: req.codeChallenge,
+      state: pending.state,
+      codeChallenge: pending.codeChallenge,
     });
     // The state is bound to this browser by an HttpOnly cookie. The PKCE
     // verifier itself stays server side: it is stored with the state and is
     // consumed exactly once, so the flow cannot be replayed and does not
     // depend on which API task handles the callback.
-    const secure = this.isSecure();
-    res.cookie(OAUTH_STATE_COOKIE_NAME, req.state, {
+    const secure = this.isSecure(request);
+    res.cookie(OAUTH_STATE_COOKIE_NAME, pending.state, {
       httpOnly: true,
       secure,
       sameSite: 'lax',
@@ -147,7 +167,7 @@ export class AuthController {
 
     const rec = await this.session.createSession(ctx);
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
-    const secure = this.isSecure();
+    const secure = this.isSecure(req);
     res.cookie(SESSION_COOKIE_NAME, cookieValue, {
       httpOnly: true,
       secure,

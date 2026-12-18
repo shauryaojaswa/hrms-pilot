@@ -1,0 +1,149 @@
+# The deployed shape, locally.
+#
+#   browser --> web (Next.js, the production bundle)  :3001
+#           --> api (NestJS, the production bundle)   :3000 --> pgbouncer --> postgres
+#                                    worker (the SAME image, another command) --> pgbouncer
+#
+# What is the deployed shape, and what is not:
+#
+#   THE SAME  the three built images; the API and the worker as separate
+#             containers; the API talking to the database as the APP role
+#             (NOBYPASSRLS) through PgBouncer in transaction pooling mode,
+#             which is what makes "SET LOCAL app.tenant_id per transaction"
+#             safe; the production environment contract - the API refuses to
+#             start without all fourteen variables; the production auth mode
+#             (AUTH_MODE=jwt, the hosted UI, PKCE, the session cookie).
+#
+#   NOT THE SAME  the database is a container, not RDS; the pooler speaks
+#             plain Postgres (RDS forces TLS and the local container has no
+#             certificate); the identity provider is the local stand-in
+#             (tools/oidc-stand-in.mjs), not Cognito; there is no TLS
+#             terminator, so the local URLs are http.
+#
+# Usage:
+#   .\infra\scripts\init-local-stack.ps1     # once: keys, .env, images, migrate, seed
+#   docker compose -f infra/docker-compose.local.yml up -d
+#   docker compose -f infra/docker-compose.local.yml logs -f api
+#   docker compose -f infra/docker-compose.local.yml down
+#
+# The secrets live in infra/docker-compose.local.env, which is gitignored: the
+# repository holds no key, exactly as the security review requires.
+name: hrms-local
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: hrms-local-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: hrms_dev_only
+      POSTGRES_DB: hrms
+    ports:
+      # A different host port from the development container (55432): both can
+      # run at once, and the development data stays where it is.
+      - "55433:5432"
+    volumes:
+      - hrms_local_pgdata:/var/lib/postgresql/data
+      - ../db/init/00-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hrms"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: hrms-local-pgbouncer
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # The same pooler configuration the Terraform gives the deployed task
+      # (infra/terraform/ecs.tf): transaction pooling is mandatory, because
+      # the app sets the tenant context per transaction and session state
+      # must never leak between clients.
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: hrms
+      DB_USER: hrms_app
+      DB_PASSWORD: hrms_app_dev_only
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      MAX_CLIENT_CONN: "300"
+      DEFAULT_POOL_SIZE: "25"
+      MIN_POOL_SIZE: "2"
+      RESERVE_POOL_SIZE: "5"
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits
+      SERVER_RESET_QUERY: DISCARD ALL
+      LOG_CONNECTIONS: "0"
+      LOG_DISCONNECTIONS: "0"
+
+  api:
+    image: hrms-api:local
+    container_name: hrms-local-api
+    command: ["node", "dist/api.js"]
+    depends_on:
+      pgbouncer:
+        condition: service_started
+    environment:
+      # --- the production environment contract, in full ---------------------
+      NODE_ENV: production
+      PORT: "3000"
+      PG_POOL_MAX: "25"
+      AUTH_MODE: jwt
+      DATABASE_URL: postgres://postgres:hrms_dev_only@db:5432/hrms
+      APP_DATABASE_URL: postgres://hrms_app:hrms_app_dev_only@pgbouncer:6432/hrms
+      COGNITO_USER_POOL_ID: local_local
+      COGNITO_CLIENT_ID: local-hrms-web
+      # The identity provider is the local stand-in. The issuer is the same
+      # string for the browser and for this container, because
+      # host.docker.internal resolves on both.
+      COGNITO_DOMAIN: ${OIDC_ISSUER:-http://host.docker.internal:8443}
+      COGNITO_ISSUER: ${OIDC_ISSUER:-http://host.docker.internal:8443}
+      COGNITO_JWKS_URL: ${OIDC_ISSUER:-http://host.docker.internal:8443}/.well-known/jwks.json
+      API_PUBLIC_URL: http://localhost:3000
+      WEB_APP_URL: http://localhost:3001
+      SESSION_SECRET: ${SESSION_SECRET:?run infra/scripts/init-local-stack.ps1 first}
+      HRMS_IDENTIFIER_ENCRYPTION_KEY: ${HRMS_IDENTIFIER_ENCRYPTION_KEY:?run infra/scripts/init-local-stack.ps1 first}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      S3_BUCKET: hrms-local-documents
+      AWS_REGION: ap-south-1
+      CORS_ORIGINS: http://localhost:3001
+    ports:
+      - "3000:3000"
+
+  worker:
+    image: hrms-api:local
+    container_name: hrms-local-worker
+    # The SAME image as the API, with a different command: that is how the
+    # deployed worker task runs (infra/terraform/ecs.tf).
+    command: ["node", "dist/worker.js"]
+    depends_on:
+      pgbouncer:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://postgres:hrms_dev_only@db:5432/hrms
+      APP_DATABASE_URL: postgres://hrms_app:hrms_app_dev_only@pgbouncer:6432/hrms
+      PG_POOL_MAX: "10"
+      PAYROLL_QUEUE: payroll_jobs
+      HRMS_IDENTIFIER_ENCRYPTION_KEY: ${HRMS_IDENTIFIER_ENCRYPTION_KEY:?run infra/scripts/init-local-stack.ps1 first}
+      SESSION_SECRET: ${SESSION_SECRET:?run infra/scripts/init-local-stack.ps1 first}
+      S3_BUCKET: hrms-local-documents
+      AWS_REGION: ap-south-1
+      DOCUMENT_STORE_PATH: /app/documents
+    volumes:
+      - hrms_local_documents:/app/documents
+
+  web:
+    image: hrms-web:local
+    container_name: hrms-local-web
+    environment:
+      PORT: "3001"
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+    ports:
+      - "3001:3001"
+
+volumes:
+  hrms_local_pgdata:
+  hrms_local_documents:
