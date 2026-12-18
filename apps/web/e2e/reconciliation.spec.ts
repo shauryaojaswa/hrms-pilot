@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, waitForRun } from './helper';
+import { loadContext, login, createEmployee, addSalaryVersion, seedAttendance, waitForRun, fillAndCheck } from './helper';
 import { API_BASE } from './helper';
 
 /**
@@ -34,18 +34,28 @@ test('import the incumbent file, see the difference, classify it', async ({ page
   // on the worker, so this waits for the real condition instead of assuming
   // the URL change meant the run existed.
   const detail = await waitForRun(page, ctx, runId);
-  const statement = (detail.statements ?? detail.results ?? []).find(
+  // `results` is the shaped array (employeeId, employeeCode, lines with
+  // amountPaise). `statements` is the RAW database rows, snake_case and with
+  // no employee code - preferring it makes the match fail for a reason that
+  // has nothing to do with the product.
+  const statement = (detail.results ?? []).find(
     (s: any) => s.employeeCode === code || s.employeeId === id,
   );
   expect(statement, 'the run must have produced a statement for the employee').toBeTruthy();
 
   // The incumbent's file: our figures, with ONE component wrong by a rupee.
+  //
+  // The line shape here is the ENGINE's ({ code, kind, name, amountPaise }),
+  // not the database's (component_code, amount_paisa): the run detail returns
+  // the stored engine result. Reading componentCode produced an empty column
+  // in the file header and the comparison found nothing at all.
   const components = (statement.lines ?? [])
     .filter((l: any) => l.kind !== 'INFORMATIONAL')
-    .map((l: any) => l.componentCode as string);
+    .map((l: any) => l.code as string);
   expect(components.length).toBeGreaterThan(0);
   const wrongCode = components[0]!;
-  const wrongAmount = Number(statement.lines.find((l: any) => l.componentCode === wrongCode)!.amountPaise) - 100;
+  const wrongAmount =
+    Number(statement.lines.find((l: any) => l.code === wrongCode)!.amountPaise) - 100;
   const header = ['employee_code', 'gross_paisa', 'net_paisa', wrongCode];
   const csv = [
     header.join(','),
@@ -75,14 +85,21 @@ test('import the incumbent file, see the difference, classify it', async ({ page
   await expect(page.getByText(wrongCode).first()).toBeVisible({ timeout: 20_000 });
 
   // And it can be classified: an unexplained difference is not a finished
-  // reconciliation.
+  // reconciliation. The form is inline, and Save stays disabled until both
+  // the classification and the note are there - the note is mandatory.
   await page.getByRole('button', { name: 'Classify' }).first().click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  await dialog.getByLabel(/classification/i).selectOption('RULE');
-  await dialog.getByLabel(/note/i).fill('The incumbent withheld this on a day the sheet says the employee worked.');
-  await dialog.getByRole('button', { name: /save|classify/i }).last().click();
-  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  const save = page.getByRole('button', { name: 'Save' });
+  await expect(save).toBeDisabled();
+  await page.getByLabel('Classification').selectOption('RULE');
+  await expect(save).toBeDisabled();
+  await fillAndCheck(
+    page,
+    page.getByLabel('Note'),
+    'The incumbent withheld this on a day the sheet says the employee worked.',
+    'Note',
+  );
+  await expect(save).toBeEnabled();
+  await save.click();
 
   await expect(page.getByText('RULE').first()).toBeVisible({ timeout: 20_000 });
 });

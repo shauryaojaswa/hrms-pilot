@@ -11,5 +11,6 @@ test('salary version saves with rupees->paise conversion', async ({ page }) => {
   // The stored amount must be the paise value of the rupee amount entered:
   // ₹2,40,000 -> 24,000,000 paise, and the UI must render ₹2,40,000.
   await page.reload();
-  await expect(page.getByText('2,40,000').first()).toBeVisible({ timeout: 15_000 });
+  await page.waitForLoadState('networkidle');
+  await expect(page.getByText('2,40,000').first()).toBeVisible({ timeout: 30_000 });
 });

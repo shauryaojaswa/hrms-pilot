@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { loadContext, login, createEmployee, addSalaryVersion } from './helper';
+import { loadContext, login, createEmployee, addSalaryVersion, fillAndCheck } from './helper';
 
 /**
  * The audit trail must be searchable by a human, and the chain must verify.
@@ -24,8 +24,8 @@ test('the audit trail finds a change and the chain verifies', async ({ page }) =
   // Filter to the employee that was just changed. `exact` matters: "Entity"
   // is a prefix of "Entity id", and a locator that matches both is a locator
   // that fails for reasons that have nothing to do with the product.
-  await page.getByLabel('Entity', { exact: true }).fill('employee');
-  await page.getByLabel('Entity id', { exact: true }).fill(id);
+  await fillAndCheck(page, page.getByLabel('Entity', { exact: true }), 'employee', 'Entity');
+  await fillAndCheck(page, page.getByLabel('Entity id', { exact: true }), id, 'Entity id');
   await page.getByRole('button', { name: 'Apply filters' }).click();
 
   await expect(page.getByText('salary.updated').first()).toBeVisible({ timeout: 20_000 });
@@ -33,7 +33,12 @@ test('the audit trail finds a change and the chain verifies', async ({ page }) =
   await expect(page.getByText(`employee:${id.slice(0, 8)}`, { exact: false }).first()).toBeVisible();
 
   // A filter that matches nothing must say so rather than show everything.
-  await page.getByLabel('Entity id', { exact: true }).fill('00000000-0000-0000-0000-000000000000');
+  await fillAndCheck(
+    page,
+    page.getByLabel('Entity id', { exact: true }),
+    '00000000-0000-0000-0000-000000000000',
+    'Entity id',
+  );
   await page.getByRole('button', { name: 'Apply filters' }).click();
   await expect(page.getByText('No audit entries').first()).toBeVisible({ timeout: 20_000 });
 

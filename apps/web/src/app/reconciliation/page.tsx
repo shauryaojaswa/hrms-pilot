@@ -28,6 +28,10 @@ export default function ReconciliationPage() {
   const [diffs, setDiffs] = useState<Diff[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The open classify form: which difference, and what the manager is typing.
+  const [classifying, setClassifying] = useState<string | null>(null);
+  const [classification, setClassification] = useState('');
+  const [note, setNote] = useState('');
 
   const doImport = async () => {
     setBusy(true); setError(null);
@@ -99,11 +103,65 @@ export default function ReconciliationPage() {
                 <td>{rupees(d.differencePaisa)}</td>
                 <td>{d.classification ?? '-'}</td>
                 <td>
-                  <button className="text-blue-600 text-sm" onClick={() => {
-                    const note = prompt('Note') || '';
-                    const cls = prompt('Classification DATA/RULE/BUG') || '';
-                    if (cls && note) doClassify(d.id, cls, note);
-                  }}>Classify</button>
+                  {classifying === d.id ? (
+                    <div className="space-y-1">
+                      {/* A mandatory note in a native prompt() is not a form: no
+                          validation, no visible history, and nothing to submit
+                          with a keyboard. The classification is DATA, RULE or
+                          BUG and the note says why. */}
+                      <select
+                        className="border rounded text-xs w-full"
+                        aria-label="Classification"
+                        value={classification}
+                        onChange={(e) => setClassification(e.target.value)}
+                      >
+                        <option value="">Choose?</option>
+                        <option value="DATA">DATA</option>
+                        <option value="RULE">RULE</option>
+                        <option value="BUG">BUG</option>
+                      </select>
+                      <input
+                        className="border rounded text-xs w-full"
+                        aria-label="Note"
+                        placeholder="Why does it differ?"
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                      />
+                      <div className="flex gap-1">
+                        <Button
+                          variant="primary"
+                          disabled={busy || !classification || note.trim().length === 0}
+                          onClick={async () => {
+                            await doClassify(d.id, classification, note.trim());
+                            setClassifying(null);
+                            setClassification('');
+                            setNote('');
+                          }}
+                        >
+                          Save
+                        </Button>
+                        <Button
+                          onClick={() => {
+                            setClassifying(null);
+                            setClassification('');
+                            setNote('');
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button
+                      onClick={() => {
+                        setClassifying(d.id);
+                        setClassification(d.classification ?? '');
+                        setNote('');
+                      }}
+                    >
+                      {d.classification ? 'Reclassify' : 'Classify'}
+                    </Button>
+                  )}
                 </td>
               </tr>
             ))}

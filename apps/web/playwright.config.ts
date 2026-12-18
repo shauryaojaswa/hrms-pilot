@@ -3,6 +3,12 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
+  // Two workers, not the default (half the CPUs). Four browser workers plus
+  // the API, the web server, Postgres and the payroll worker oversubscribe an
+  // 8 GB machine, and the journeys then fail on timing - which reads as a
+  // product bug and is not one. A reliable suite is the evidence; a flaky one
+  // is not.
+  workers: 2,
   retries: 0,
   timeout: 120_000,
   reporter: [['list']],
