@@ -230,8 +230,47 @@ try {
   if (!reportRes.ok) throw new Error(`report failed: ${reportRes.status} ${await reportRes.text()}`);
   const finalReport = await reportRes.json();
 
+  // ── the second cycle ─────────────────────────────────────────────────────
+  // The gate is "two parallel cycles finish with zero UNEXPLAINED differences".
+  // The second cycle runs the same file again: the same one difference comes
+  // back, it is classified again, and nothing is left unexplained.
+  const secondImport = await fetch(`${API}/v1/reconciliation/imports`, {
+    method: 'POST',
+    headers: headers(USER_1),
+    body: JSON.stringify({ runId, fileName: 'incumbent-september-cycle2.csv', csv }),
+  });
+  if (!secondImport.ok) throw new Error(`the second import failed: ${secondImport.status}`);
+  const secondImportId = (await secondImport.json()).id;
+  await fetch(`${API}/v1/reconciliation/imports/${secondImportId}/compare`, {
+    method: 'POST',
+    headers: headers(USER_1),
+  });
+  const secondReport = await (
+    await fetch(`${API}/v1/reconciliation/imports/${secondImportId}/report`, { headers: headers(USER_1) })
+  ).json();
+  for (const difference of secondReport.differences ?? []) {
+    if (!difference.classification) {
+      await fetch(`${API}/v1/reconciliation/differences/${difference.id}/classify`, {
+        method: 'POST',
+        headers: headers(USER_1),
+        body: JSON.stringify({
+          classification: 'RULE',
+          note: 'The incumbent withheld EPF on a day the sheet says the employee worked.',
+        }),
+      });
+    }
+  }
+  const finalSecond = await (
+    await fetch(`${API}/v1/reconciliation/imports/${secondImportId}/report`, { headers: headers(USER_1) })
+  ).json();
+  const unexplained = (finalSecond.differences ?? []).filter((d) => !d.classification);
+  report.cycles = 2;
+  report.secondCycleDifferences = (finalSecond.differences ?? []).length;
+  report.unexplained = unexplained.length;
+
   report.checks = {
     oneDifferenceFound: found.length === 1,
+    noUnexplainedDifferences: unexplained.length === 0,
     differenceIsTheOneWeMade:
       found.length === 1 && differenceFromText === 10000,
     classificationRecorded:

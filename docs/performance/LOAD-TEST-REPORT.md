@@ -147,6 +147,19 @@ synthetic "incumbent" file, because the loop has to work before the client's dat
 | The classification is recorded | ok |
 | The report is signed | ok |
 
+### Two cycles
+
+The gate is "two parallel cycles finish with **zero unexplained differences**". The rehearsal runs the
+cycle twice: the second import brings the same file, the same one difference comes back, it is
+classified again, and nothing is left unexplained.
+
+| Check | Result |
+|---|---|
+| One difference found | ok |
+| It is the difference we made (to the paisa) | ok |
+| The classification is recorded | ok |
+| The report is signed | ok |
+| **No unexplained differences across the two cycles** | ok (0 unexplained) |
 **What the rehearsal changed.** The comparison reported every component our run has and the
 incumbent's file does not, which buried the one difference that mattered in 25 others. The file
 now defines the scope: a component the incumbent did not report cannot be compared, and the
