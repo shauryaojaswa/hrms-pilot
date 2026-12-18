@@ -94,6 +94,11 @@ function isSettlementRun(input: ComputeInput): boolean {
   return false;
 }
 
+function isBonusRun(input: ComputeInput): boolean {
+  const kind = (input.runKind ?? input.snapshot.runKind ?? '').toString();
+  return /bonus/i.test(kind);
+}
+
 function applyRounding(value: Decimal, policy: RoundingPolicy): Paise {
   switch (policy) {
     case 'PAISE_HALF_UP':
@@ -952,48 +957,123 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     });
   }
 
-  // ── 12. Employer provisions ─────────────────────────────────────────────
-  lines.push(
-    ...computeGratuityProvision({
-      gratuityBasePaise: wages.statutoryWagesPaise,
-      rate: policy.gratuityProvisionRate,
-      eligible: snapshot.gratuity.eligible,
-      pack: gratuityPack,
-    }),
-  );
+  // ── 12. Employer provisions (monthly runs only) ────────────────────────
+  if (!isBonusRun(input)) {
+    lines.push(
+      ...computeGratuityProvision({
+        gratuityBasePaise: wages.statutoryWagesPaise,
+        rate: policy.gratuityProvisionRate,
+        eligible: snapshot.gratuity.eligible,
+        pack: gratuityPack,
+      }),
+    );
 
-  const bonusEligibleByWages =
-    wages.statutoryWagesPaise <= bonusPack.payload.eligibilityWageCeilingPaise;
-  // Bonus eligibility is tested on days WORKED in the accounting year. A
-  // mid-month joiner contributes only the days they were actually in service
-  // this period, so add the period's service days to the year-to-date figure.
-  const bonusDaysWorkedInYear =
-    snapshot.bonus.daysWorkedInYear === null
-      ? null
-      : snapshot.bonus.daysWorkedInYear + math.serviceDays;
-  const bonusEligibleByDays =
-    bonusDaysWorkedInYear === null || bonusDaysWorkedInYear >= bonusPack.payload.eligibilityDays;
-  if (snapshot.bonus.daysWorkedInYear === null) {
-    exceptions.push({
-      code: 'BONUS_DAYS_UNKNOWN',
-      severity: 'WARNING',
-      message:
-        'Days worked in the accounting year not supplied — the 30-day statutory bonus eligibility ' +
-        'test could not be applied.',
-    });
+    const bonusEligibleByWages =
+      wages.statutoryWagesPaise <= bonusPack.payload.eligibilityWageCeilingPaise;
+    const bonusDaysWorkedInYear =
+      snapshot.bonus.daysWorkedInYear === null
+        ? null
+        : snapshot.bonus.daysWorkedInYear + math.serviceDays;
+    const bonusEligibleByDays =
+      bonusDaysWorkedInYear === null || bonusDaysWorkedInYear >= bonusPack.payload.eligibilityDays;
+    if (snapshot.bonus.daysWorkedInYear === null) {
+      exceptions.push({
+        code: 'BONUS_DAYS_UNKNOWN',
+        severity: 'WARNING',
+        message:
+          'Days worked in the accounting year not supplied — the 30-day statutory bonus eligibility ' +
+          'test could not be applied.',
+      });
+    }
+    if (bonusEligibleByWages && bonusEligibleByDays) {
+      const bonusBase =
+        wages.statutoryWagesPaise > bonusPack.payload.calculationWageCeilingPaise
+          ? bonusPack.payload.calculationWageCeilingPaise
+          : wages.statutoryWagesPaise;
+      lines.push(
+        ...computeBonusProvision({
+          bonusBasePaise: bonusBase,
+          rate: policy.bonusProvisionRate,
+          pack: bonusPack,
+        }),
+      );
+    }
   }
-  if (bonusEligibleByWages && bonusEligibleByDays) {
+
+  // ── 12b. Statutory bonus payment (annual bonus run only) ───────────────
+  if (isBonusRun(input)) {
+    const bonusEligibleByWages =
+      wages.statutoryWagesPaise <= bonusPack.payload.eligibilityWageCeilingPaise;
+    const bonusDaysWorkedInYear =
+      snapshot.bonus.daysWorkedInYear === null
+        ? null
+        : snapshot.bonus.daysWorkedInYear + math.serviceDays;
+    const bonusEligibleByDays =
+      bonusDaysWorkedInYear === null || bonusDaysWorkedInYear >= bonusPack.payload.eligibilityDays;
+
     const bonusBase =
       wages.statutoryWagesPaise > bonusPack.payload.calculationWageCeilingPaise
         ? bonusPack.payload.calculationWageCeilingPaise
         : wages.statutoryWagesPaise;
-    lines.push(
-      ...computeBonusProvision({
-        bonusBasePaise: bonusBase,
-        rate: policy.bonusProvisionRate,
-        pack: bonusPack,
-      }),
-    );
+
+    if (bonusEligibleByWages && bonusEligibleByDays) {
+      const rate = bonusPack.payload.minRate;
+      const amount = fromDecimal(toDecimal(bonusBase).mul(rate), RoundingMode.HALF_UP);
+      lines.push({
+        code: 'STATUTORY_BONUS',
+        name: 'Statutory Bonus',
+        kind: 'EARNING',
+        amountPaise: amount,
+        trace: {
+          rule: 'BONUS.payout',
+          rulePack: { code: bonusPack.code, version: bonusPack.version },
+          formula: `round(bonusBase x ${rate})`,
+          inputs: {
+            statutoryWagesPaise: wages.statutoryWagesPaise.toString(),
+            bonusBasePaise: bonusBase.toString(),
+            rate,
+            daysWorkedInYear: bonusDaysWorkedInYear,
+            eligibilityWageCeilingPaise: bonusPack.payload.eligibilityWageCeilingPaise.toString(),
+            calculationWageCeilingPaise: bonusPack.payload.calculationWageCeilingPaise.toString(),
+          },
+          notes: ['Statutory bonus paid under the Code on Wages cycle.'],
+        },
+      });
+    } else {
+      const reasons: string[] = [];
+      if (!bonusEligibleByWages) {
+        reasons.push(
+          `statutory wages ${wages.statutoryWagesPaise.toString()} paise exceed the eligibility ceiling ${bonusPack.payload.eligibilityWageCeilingPaise.toString()} paise`,
+        );
+      }
+      if (!bonusEligibleByDays) {
+        reasons.push(
+          `days worked in the accounting year ${bonusDaysWorkedInYear} is below the ${bonusPack.payload.eligibilityDays}-day eligibility`,
+        );
+      }
+      const reason = reasons.join('; ');
+      lines.push({
+        code: 'STATUTORY_BONUS',
+        name: 'Statutory Bonus (not payable)',
+        kind: 'INFORMATIONAL',
+        amountPaise: ZERO,
+        trace: {
+          rule: 'BONUS.payout',
+          rulePack: { code: bonusPack.code, version: bonusPack.version },
+          formula: 'not payable',
+          inputs: {
+            statutoryWagesPaise: wages.statutoryWagesPaise.toString(),
+            daysWorkedInYear: bonusDaysWorkedInYear,
+          },
+          notes: [`Not payable: ${reason}`],
+        },
+      });
+      exceptions.push({
+        code: 'BONUS_NOT_ELIGIBLE',
+        severity: 'WARNING',
+        message: `Statutory bonus not payable: ${reason}.`,
+      });
+    }
   }
 
   // ── 13. LOP impact (explainability, not a deduction) ────────────────────

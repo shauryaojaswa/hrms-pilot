@@ -43,6 +43,8 @@ export interface PayrollRequest {
   /** Harness path — complete snapshots supplied by the caller (no DB read). */
   snapshots?: EmployeeSnapshot[];
   entityId?: string;
+  /** Run kind. Drives engine terminal-dues logic. */
+  runKind?: 'REGULAR' | 'OFF_CYCLE' | 'ARREARS' | 'SUPPLEMENTARY' | 'SETTLEMENT' | 'FINAL_SETTLEMENT' | 'FULL_AND_FINAL' | 'FNF' | 'BONUS';
   /** When true, compute and persist synchronously (legacy path). Default: false (enqueue). */
   sync?: boolean;
 }
@@ -109,7 +111,7 @@ export class PayrollService {
     const inputs = await this.buildInputs(context, request, packs);
 
     const requestHash = createHash('sha256')
-      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds: request.employeeIds ?? null, policy: request.policy ?? null, packs: packs.map((p) => p.version) }))
+      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds: request.employeeIds ?? null, policy: request.policy ?? null, packs: packs.map((p) => p.version), runKind: request.runKind ?? null }))
       .digest('hex');
 
     return this.db.withTenant(context.tenantId, async (client) => {
@@ -169,6 +171,7 @@ export class PayrollService {
         entityId,
         userId: context.userId,
         engineVersion: '0.2.0',
+        runKind: request.runKind,
       });
 
       const result = computePayrollRun(inputs, packs);
@@ -335,6 +338,7 @@ export class PayrollService {
         entityId,
         userId: context.userId,
         engineVersion: '0.2.0',
+        runKind: request.runKind,
       });
 
       await client.query(
@@ -1000,8 +1004,7 @@ export class PayrollService {
       }
       snapshots.push(
         ...(await this.db.withTenant(context.tenantId, (client) =>
-          assembleSnapshots(client, ids, request.period),
-        )),
+          assembleSnapshots(client, ids, request.period, { runKind: request.runKind, settlement: /settle|final|fnf/i.test(request.runKind ?? '') }),        )),
       );
     }
 
@@ -1016,6 +1019,7 @@ export class PayrollService {
       // The engine resolves law PER EMPLOYEE from this list (PF/ESI segments,
       // state PT/LWF). An empty list would mean "no law in force".
       rulePacks: packs,
+      runKind: request.runKind,
     }));
   }
 
