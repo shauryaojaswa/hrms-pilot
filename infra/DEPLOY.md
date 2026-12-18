@@ -1,5 +1,19 @@
 # The deploy, step by step
 
+> **Before the first apply, run the deployed shape locally.** `infra/docker-compose.local.yml`
+> runs the same images, the same topology and the same connection path as this Terraform
+> (the app role through PgBouncer, the production environment contract, the production
+> sign-in path). It is not a convenience: it found three defects that nothing else could
+> see - the image could not start at all, a **fresh database could not migrate** (so a new
+> deployment would have come up without its rate limits), and the pooler listened on the
+> wrong port. See ADR-018.
+>
+> ```powershell
+> .\infra\scripts\init-local-stack.ps1
+> docker compose --env-file infra/docker-compose.local.env -f infra/docker-compose.local.yml up -d
+> node tools/production-signin-check.mjs
+> ```
+
 **After the apply:** put the alarm email and the owner in place
 (`alarm_email` in the Terraform variables, and the named owner in
 `docs/SUPPORT-OWNERSHIP.md`), then run the two proofs in step 8.
