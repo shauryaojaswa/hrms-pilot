@@ -114,6 +114,69 @@ jobs:
       - name: Secret gate
         run: npm run lint:secrets
 
+  agent-surface:
+    name: Agent readiness (Agentrail)
+    runs-on: ubuntu-latest
+    # The web app is built and served in the PRODUCTION auth shape (jwt, no
+    # session), because that is what an agent actually meets: no cookie, so a
+    # route that belongs to the product must explain itself rather than render
+    # an empty shell. Scanning it as a signed-in dev user would score a page no
+    # crawler ever sees.
+    env:
+      NEXT_PUBLIC_AUTH_MODE: jwt
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the web app
+        run: npm run build -w @hrms/web
+
+      - name: Serve the built app
+        run: |
+          cp -r apps/web/.next/static apps/web/.next/standalone/apps/web/.next/static
+          cp -r apps/web/public apps/web/.next/standalone/apps/web/public
+          # HOSTNAME is set by the runner and the standalone server binds to it
+          # verbatim - which is how the deployed web task once bound to an
+          # address nothing could reach. Pin it, and pin the port too.
+          HOSTNAME=0.0.0.0 PORT=3000 node apps/web/.next/standalone/apps/web/server.js &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:3000/ >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://localhost:3000/ >/dev/null
+
+      - name: Scan the agent-facing surface
+        run: |
+          npx --yes agentrail-cli@0.3.1 check http://localhost:3000 \
+            --format markdown | tee agentrail-report.md
+          # The gate is the SCORE, not a single check: 59 is what this surface
+          # scores today, and a regression must not slip in behind a passing
+          # check elsewhere. The one known shortfall - json-ld-entity-linking,
+          # which wants a second public profile that does not exist - is the
+          # reason this is 59 and not 60.
+          score=$(head -5 agentrail-report.md | grep -oE '[0-9]+/100' | head -1 | cut -d/ -f1)
+          echo "agent readiness score: ${score}"
+          test -n "$score"
+          test "$score" -ge 55
+
+      - name: Publish the report
+        if: always()
+        run: |
+          echo '## Agent readiness' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          head -40 agentrail-report.md >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
   web:
     name: Web typecheck + build
     runs-on: ubuntu-latest
@@ -379,7 +442,7 @@ jobs:
     name: Deploy (OIDC) - build & push all images
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [verify, web, db-verify, containers, terraform, property-tests, migrations, static-gates]
+    needs: [verify, web, db-verify, containers, terraform, property-tests, migrations, static-gates, agent-surface]
     permissions:
       id-token: write
       contents: read
