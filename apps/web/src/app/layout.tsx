@@ -1,17 +1,136 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import './globals.css';
 import { AppShell } from '@/components/layout/AppShell';
+import { SessionRequired } from '@/components/layout/SessionRequired';
+import { sessionState } from '@/lib/server-session';
 
-export const metadata: Metadata = {
-  title: 'HRMS',
-  description: 'Indian HRMS payroll platform',
-};
+const DEFAULT_SITE = 'https://d2fra7jilxrhj8.cloudfront.net';
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+/**
+ * Where this deployment is being read from.
+ *
+ * The canonical URL has to name the host that actually answered. Hard-coding
+ * a distribution hostname would leave every other deployment - a custom
+ * domain, a preview, a local run - publishing a canonical that points
+ * somewhere else, which is worse than publishing none.
+ */
+async function siteUrl(): Promise<string> {
+  const hdrs = await headers();
+  const raw =
+    hdrs.get('x-forwarded-host')?.split(',')[0]?.trim() ??
+    hdrs.get('host')?.split(',')[0]?.trim();
+  if (!raw) return DEFAULT_SITE;
+  const host = raw.toLowerCase().replace(/:\d+$/, '');
+  if (host === 'localhost' || host === '127.0.0.1') return `http://${raw}`;
+  return `https://${host}`;
+}
+
+export async function generateMetadata(): Promise<Metadata> {
+  const SITE = await siteUrl();
+
+  return {
+    metadataBase: new URL(SITE),
+    title: 'HRMS - payroll and HR for Indian SMEs',
+    description:
+      'Multi-tenant HRMS and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, LWF, bonus, gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail.',
+    applicationName: 'HRMS',
+    alternates: { canonical: '/' },
+    openGraph: {
+      type: 'website',
+      url: SITE,
+      siteName: 'HRMS',
+      title: 'HRMS - payroll and HR for Indian SMEs',
+      description:
+        'Statutory Indian payroll, payslips, attendance and leave for small and medium businesses. Tenant-scoped, with PostgreSQL row-level security.',
+    },
+    twitter: {
+      card: 'summary',
+      title: 'HRMS - payroll and HR for Indian SMEs',
+      description: 'Statutory Indian payroll, payslips, attendance and leave.',
+    },
+    robots: { index: true, follow: true },
+  };
+}
+
+/**
+ * The JSON-LD block.
+ *
+ * A machine reading this page learns what the product IS without having to run
+ * the application: an organisation that builds it, and the software itself.
+ * Without it, the only thing an agent can read is "Loading".
+ *
+ * The organisation's address is stated only as its operating jurisdiction -
+ * India, which is also where the data resides - rather than a street address
+ * this project has no way to know. The contact addresses match the contact
+ * page exactly; they use the reserved `.example` domain because this pilot has
+ * no real support mailbox yet.
+ */
+const jsonLd = (SITE: string) => ({
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'Organization',
+      '@id': `${SITE}/#organization`,
+      name: 'HRMS',
+      url: SITE,
+      description:
+        'Builds a multi-tenant HRMS and payroll platform for Indian small and medium businesses.',
+      address: { '@type': 'PostalAddress', addressCountry: 'IN' },
+      contactPoint: {
+        '@type': 'ContactPoint',
+        contactType: 'customer support',
+        email: 'support@hrhq.example',
+        availableLanguage: ['en'],
+        areaServed: 'IN',
+      },
+      sameAs: ['https://github.com/shauryaojaswa/hrms-pilot'],
+    },
+    {
+      '@type': 'SoftwareApplication',
+      '@id': `${SITE}/#software`,
+      name: 'HRMS Payroll',
+      url: SITE,
+      applicationCategory: 'BusinessApplication',
+      operatingSystem: 'Web',
+      description:
+        'Multi-tenant HRMS and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, labour welfare fund, bonus and gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail. Money is stored as integer paise and every tenant is separated by PostgreSQL row-level security.',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'INR', description: 'Pilot deployment.' },
+      featureList: [
+        'Statutory Indian payroll with maker-checker approval',
+        'Payslips with the frozen input snapshot each run was computed from',
+        'Attendance-driven proration; a run refuses to start without attendance',
+        'Employee self-service and manager approvals',
+        'Bank reconciliation workspace and compliance calendar',
+        'Hash-chained, tenant-scoped audit trail',
+        'PostgreSQL row-level security per tenant',
+      ],
+    },
+  ],
+});
+
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // The session cookie is HttpOnly, so no client component can see it. The
+  // decision about what to draw - and whether the page is readable at all -
+  // has to be made here, where the cookie is visible.
+  const { pathname, hasSession, isPublicPath: publicPath, chrome } = await sessionState();
+  const SITE = await siteUrl();
+
+  // A route that belongs to the product, reached without a session, must say
+  // what it is and why it is empty. Rendering the client component instead
+  // would give a reader with no JavaScript a loading placeholder.
+  const needsSession = !hasSession && !publicPath && pathname !== '/';
+
   return (
     <html lang="en">
       <body>
-        <AppShell>{children}</AppShell>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd(SITE)) }}
+        />
+        <AppShell chrome={chrome}>
+          {needsSession ? <SessionRequired pathname={pathname} /> : children}
+        </AppShell>
       </body>
     </html>
   );

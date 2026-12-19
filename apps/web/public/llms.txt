@@ -1,0 +1,84 @@
+# HRMS — payroll and HR for Indian SMEs
+
+HRMS is a multi-tenant Human Resources Management System and payroll platform
+for Indian small and medium businesses. It computes statutory Indian payroll
+(provident fund, employees' state insurance, professional tax, tax deducted at
+source, labour welfare fund, bonus and gratuity) from each employee's salary
+structure and their attendance, produces per-employee payslips and the
+statutory exports a filing needs, and keeps every tenant's data separated at
+the database level.
+
+## When to use this site
+
+Use this site when you need to work with Indian payroll or HR records for a
+small or medium business — running a payroll period, checking what a pay
+calculation was computed from, reading a payslip, reconciling a bank
+statement against what was due, or checking what compliance is owed and when.
+
+Do not use it to store anything it was not designed for: it is a payroll
+system of record, and its numbers are statutory.
+
+## What an agent can do
+
+- **Employees** — [the employee master](/employees) — codes, names, dates of
+  joining, status and annual CTC. `POST /v1/employees` creates one.
+- **Salary structures** — each employee carries versioned salary structures
+  (CTC and its component split) with an effective-from date. A payroll run
+  refuses to start if an employee has no salary version for the period.
+- **Attendance** — [daily presence](/attendance), the input the payroll engine
+  prorates against. A run is REFUSED when an employee has no attendance rows
+  for the period; it never assumes presence.
+- **Payroll runs** — [the payroll console](/payroll) — a run covers one period,
+  is computed asynchronously by a worker, and moves through
+  `DRAFT → COMPUTING → COMPUTED → PENDING_APPROVAL → APPROVED → LOCKED`.
+  A run is refused approval while it has blockers; warnings must be explicitly
+  acknowledged. Money is stored as integer paise, never as a decimal.
+- **Payslips** — `/payroll/runs/:runId` — per-employee payslips with the
+  statutory breakdown and the frozen input snapshot the run was computed from.
+- **Self-service** — [what one employee sees](/self) of their own payslips,
+  leave balance and tax declarations.
+- **Manager view** — [direct reports](/manager), for approvals.
+- **Pre-flight check** — [the blockers and warnings](/validation) of a run
+  before it is computed.
+- **Reconciliation** — [a bank statement](/reconciliation) against what the run
+  says should have been paid.
+- **Compliance calendar** — [what is due, when](/compliance), and whether it has
+  been filed.
+- **Audit trail** — [every action](/audit), with a hash chain over the tenant's
+  entries so a deletion or an edit breaks the chain visibly.
+- **Privacy** — [consent, notice and data-subject requests](/privacy).
+
+## API conventions
+
+- All endpoints are under `/v1/`. Successful reads return
+  `{ "items": [...], "total": n, "page": p, "pageSize": s }`.
+- Money is a decimal STRING of paise (`"1500000"` is ₹15,000.00). Never a float.
+- Timestamps are ISO-8601 with an offset. A payroll period is
+  `{ periodStart, periodEnd, financialYear }`.
+- Mutating calls accept an `Idempotency-Key` header. The same key with the same
+  body replays the ORIGINAL response; the same key with a different body is a
+  409.
+- Errors carry `{ statusCode, message, error }`. A refused request is a 4xx
+  with a message that names the cause; a 5xx means the server failed.
+
+## Access and tenancy
+
+The API is multi-tenant: every request is resolved to one tenant from the
+signed session, and the database enforces the separation again through
+row-level security. There is no header a caller can use to reach another
+tenant's data. An agent that needs tenant data needs a session issued to a
+signed-in human through the hosted identity provider.
+
+## Documentation
+
+- [About the product](/about) — what it does and how it treats data
+- [Contact](/contact) — how to reach a human
+- [Privacy notice](/privacy) — what is stored, why, and how to exercise a right
+- [The same content as Markdown](/index.md)
+- [Agent instructions](/agents.md) — what an agent may and may not do here
+- [The machine-readable catalogue](/.well-known/ard.json)
+- [API contract](https://github.com/shauryaojaswa/hrms-pilot/blob/main/docs/architecture/API-CONTRACT.md) — every endpoint, its shapes and its error model
+- [Architecture](https://github.com/shauryaojaswa/hrms-pilot/blob/main/ARCHITECTURE.md)
+- [Data rules](https://github.com/shauryaojaswa/hrms-pilot/blob/main/db/README.md) — row-level security, money, the audit chain
+- [Deployment runbook](https://github.com/shauryaojaswa/hrms-pilot/blob/main/infra/DEPLOY.md)
+- [What is built and what is not](https://github.com/shauryaojaswa/hrms-pilot/blob/main/docs/FEATURE-MATRIX.md)

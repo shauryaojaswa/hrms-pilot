@@ -1,0 +1,28 @@
+# HRMS payroll platform - robots policy.
+#
+# The application is a signed-in product: an agent is welcome to read the
+# public pages and the machine-readable descriptions, and is asked to
+# authenticate for anything tenant-scoped. Nothing here blocks a crawler, and
+# nothing here asks an agent to pretend it is a browser.
+
+User-agent: *
+Allow: /$
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /about
+Allow: /contact
+Allow: /privacy
+Allow: /robots.txt
+Allow: /sitemap.xml
+Allow: /.well-known/ard.json
+Allow: /.well-known/ai-catalog.json
+
+# The sign-in screen and the application itself need an identity, so a
+# crawler that follows them spends requests without gaining anything.
+Disallow: /login
+Disallow: /auth/
+Disallow: /v1/
+Disallow: /setup
+Disallow: /admin
+
+Sitemap: https://d2fra7jilxrhj8.cloudfront.net/sitemap.xml

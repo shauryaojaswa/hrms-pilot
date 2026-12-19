@@ -1,124 +1,132 @@
-'use client';
-import { useMemo } from 'react';
-import { useApi } from '@/hooks/useApi';
-import { Stat } from '@/components/ui/Stat';
-import { Card } from '@/components/ui/Card';
-import { Badge } from '@/components/ui/Badge';
-import { EmptyState } from '@/components/ui/EmptyState';
-import { ErrorBanner } from '@/components/ui/ErrorBanner';
-import { Skeleton, SkeletonCard } from '@/components/ui/Skeleton';
-import { Button } from '@/components/ui/Button';
-import { rupees, rupeesCompact, monthLabel } from '@/lib/format';
 import Link from 'next/link';
+import { DashboardClient } from './dashboard-client';
+import { sessionState } from '@/lib/server-session';
 
-interface ListResponse<T> { items: T[]; total: number; page: number; pageSize: number; }
-interface Employee { id: string; fullName: string; status: string; }
-interface RunSummary {
-  runId: string; status: string; totalGrossPaise: string; totalNetPaise: string;
-  employeeCount: number; blockers: { employeeCode: string; code: string; message: string }[];
-  warnings: { employeeCode: string; code: string; message: string; scope?: string }[];
-}
-interface RunsResponse { items: RunSummary[]; }
-interface AuditEntry { id: string; action: string; entityType: string; entityId: string; createdAt: string; actorId?: string; }
+/**
+ * The entry page.
+ *
+ * Two things are true here and the page has to satisfy both:
+ *
+ *  1. A SIGNED-IN user must land on their dashboard, exactly as before.
+ *  2. An agent (or a person, or a crawler) that does NOT run JavaScript must
+ *     still read something real.
+ *
+ * The dashboard is a client component: its numbers come from the API with the
+ * session cookie, so it cannot be rendered on the server. But the ENTRY page
+ * can be - and it must be, because the first thing a visitor (or an agent)
+ * sees is otherwise an empty shell that says "HRMS Loading".
+ *
+ * So the server renders a static, honest description of the product with its
+ * routes, and hands the dashboard to the client. A signed-in browser replaces
+ * the description with the dashboard the moment its JavaScript runs; an agent
+ * that never runs JavaScript reads the description.
+ */
+export default async function Home() {
+  const { hasSession } = await sessionState();
 
-export default function DashboardPage() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-
-  const employees = useApi<ListResponse<Employee>>('/v1/employees?pageSize=1');
-  const runs = useApi<RunsResponse>(`/v1/payroll/runs?year=${year}&month=${month}`);
-  const audit = useApi<{ items: AuditEntry[] }>('/v1/audit?limit=8');
-
-  const latestRun = runs.data?.items?.[0];
-  const blockers = latestRun?.blockers ?? [];
-  const warnings = latestRun?.warnings ?? [];
-
-  const headcount = employees.data?.total ?? 0;
+  if (hasSession) {
+    return (
+      <>
+        {/* For a reader with no JavaScript: what this is, and where to go. */}
+        <section
+          style={{
+            maxWidth: '52rem',
+            margin: '0 auto',
+            padding: '2.5rem 1.5rem 1rem',
+            lineHeight: 1.6,
+          }}
+        >
+          <h1>HRMS - payroll and HR for Indian SMEs</h1>
+          <p>
+            This is the tenant dashboard of HRMS, a multi-tenant payroll and HR
+            platform for Indian small and medium businesses. It computes
+            statutory Indian payroll - provident fund, employees’ state
+            insurance, professional tax, tax deducted at source, labour welfare
+            fund, bonus and gratuity - from each employee’s salary structure and
+            their attendance, and produces the payslips and the statutory exports
+            a filing needs.
+          </p>
+          <p>
+            The dashboard below is loaded from the API with your session, so it
+            needs JavaScript. Without it, the routes here are the product.
+          </p>
+        </section>
+        <DashboardClient />
+      </>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold">Dashboard</h1>
-          <p className="text-xs text-[var(--muted)]">{monthLabel(year, month)}</p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/employees"><Button variant="secondary" size="sm">Add employee</Button></Link>
-          <Link href="/payroll"><Button size="sm">Run payroll</Button></Link>
-        </div>
-      </div>
+    <main style={{ maxWidth: '52rem', margin: '0 auto', padding: '3rem 1.5rem', lineHeight: 1.6 }}>
+      <h1>HRMS - payroll and HR for Indian SMEs</h1>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {employees.loading ? <SkeletonCard /> : employees.error ? <ErrorBanner message={employees.error} onRetry={employees.refetch} /> : (
-          <Stat label="Headcount" value={headcount} hint="Active + draft employees" />
-        )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? <ErrorBanner message={runs.error} onRetry={runs.refetch} /> : (
-          <Stat label="This month gross" value={latestRun ? rupeesCompact(latestRun.totalGrossPaise) : '—'} hint={latestRun ? `${latestRun.employeeCount} employees` : 'No run yet'} />
-        )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? null : (
-          <Stat label="This month net" value={latestRun ? rupeesCompact(latestRun.totalNetPaise) : '—'} tone="success" />
-        )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? null : (
-          <Stat label="Pending approvals" value={latestRun && latestRun.status !== 'LOCKED' ? 1 : 0} hint={latestRun?.status ?? 'none'} tone="warning" />
-        )}
-      </div>
+      <p>
+        HRMS is a multi-tenant Human Resources Management System and payroll
+        platform for Indian small and medium businesses. It computes statutory
+        Indian payroll - provident fund, employees’ state insurance,
+        professional tax, tax deducted at source, labour welfare fund, bonus and
+        gratuity - from each employee’s salary structure and their attendance,
+        produces per-employee payslips and the statutory exports a filing needs,
+        and keeps every tenant’s data separated.
+      </p>
 
-      {/* Needs attention */}
-      <Card title="Needs attention" subtitle="Blockers and warnings from the latest payroll run">
-        {runs.loading && <Skeleton className="h-16 w-full" />}
-        {runs.error && <ErrorBanner message={runs.error} onRetry={runs.refetch} />}
-        {!runs.loading && !runs.error && blockers.length === 0 && warnings.length === 0 && (
-          <EmptyState title="Nothing needs attention" description="Run payroll to see blockers and warnings." />
-        )}
-        {(blockers.length > 0 || warnings.length > 0) && (
-          <ul className="space-y-2">
-            {blockers.map((b, i) => (
-              <li key={`b-${i}`} className="flex items-start gap-2 text-sm">
-                <Badge tone="danger">Blocker</Badge>
-                <span className="font-mono text-xs">{b.employeeCode}</span>
-                <span className="text-[var(--muted)]">{b.message}</span>
-              </li>
-            ))}
-            {warnings.map((w, i) => (
-              <li key={`w-${i}`} className="flex items-start gap-2 text-sm">
-                <Badge tone="warning">Warning</Badge>
-                <span className="font-mono text-xs">{w.employeeCode}</span>
-                <span className="text-[var(--muted)]">{w.message}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
+      <h2>Sign in</h2>
+      <p>
+        The application is a signed-in product - it is a payroll system of
+        record. Sign in with the work account your administrator gave you:
+      </p>
+      <p>
+        <Link href="/login">/login</Link>
+      </p>
 
-      {/* Quick actions */}
-      <Card title="Quick actions">
-        <div className="flex flex-wrap gap-2">
-          <Link href="/employees"><Button variant="secondary" size="sm">Add employee</Button></Link>
-          <Link href="/payroll"><Button variant="secondary" size="sm">Run payroll</Button></Link>
-          <Link href="/attendance"><Button variant="secondary" size="sm">Import attendance</Button></Link>
-        </div>
-      </Card>
+      <h2>What it does</h2>
+      <ul>
+        <li>
+          <strong>Payroll runs</strong> that move through draft, computing,
+          computed, pending approval, approved and locked - refused while they
+          have blockers, and with warnings that must be acknowledged. Money is
+          stored as integer paise.
+        </li>
+        <li>
+          <strong>Attendance-driven proration.</strong> A run is refused when an
+          employee has no attendance for the period: presence is never assumed.
+        </li>
+        <li>
+          <strong>Employee self-service, manager approvals,</strong> bank
+          reconciliation, a compliance calendar, and a hash-chained audit trail.
+        </li>
+      </ul>
 
-      {/* Recent activity */}
-      <Card title="Recent activity" subtitle="From /v1/audit">
-        {audit.loading && <Skeleton className="h-24 w-full" />}
-        {audit.error && <EmptyState title="Audit unavailable" description={audit.error} />}
-        {!audit.loading && !audit.error && (!audit.data?.items || audit.data.items.length === 0) && (
-          <EmptyState title="No recent activity" description="Actions will appear here as they happen." />
-        )}
-        {!audit.loading && !audit.error && audit.data?.items && audit.data.items.length > 0 && (
-          <ul className="divide-y divide-[var(--border)]">
-            {audit.data.items.map((a) => (
-              <li key={a.id} className="py-2 flex items-center justify-between text-sm">
-                <span>{a.action} · {a.entityType}</span>
-                <span className="text-xs text-[var(--muted)]">{a.createdAt}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-    </div>
+      <h2>Tenancy</h2>
+      <p>
+        Every request is resolved to one tenant from the signed session, and
+        PostgreSQL row-level security enforces the separation again at the data
+        layer. There is no header a caller can use to reach another tenant’s
+        rows.
+      </p>
+
+      <h2>For AI agents</h2>
+      <p>
+        Read <Link href="/llms.txt">/llms.txt</Link> first: it describes the API
+        conventions, the money format, the tenancy rules and the links to the
+        documentation. What an agent may and may not do here is at{' '}
+        <Link href="/agents.md">/agents.md</Link>, and the machine-readable
+        catalogue of what this site exposes is at{' '}
+        <Link href="/.well-known/ard.json">/.well-known/ard.json</Link>.
+      </p>
+
+      <h2>Human pages</h2>
+      <ul>
+        <li>
+          <Link href="/about">About</Link>
+        </li>
+        <li>
+          <Link href="/contact">Contact</Link>
+        </li>
+        <li>
+          <Link href="/privacy">Privacy notice</Link>
+        </li>
+      </ul>
+    </main>
   );
 }

@@ -7,18 +7,35 @@ import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
 import { PeriodContext, periodValue } from './PeriodContext';
 
-const PUBLIC = ['/login'];
+const PUBLIC = ['/login', '/about', '/contact', '/privacy'];
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export interface AppShellProps {
+  children: React.ReactNode;
+  /**
+   * Whether to draw the signed-in chrome (sidebar, top bar, period switcher).
+   *
+   * The server decides this from the session cookie, because the cookie is
+   * HttpOnly and no client component can read it. When there is no session the
+   * page must still render its own content - a reader with no JavaScript, or
+   * an agent, has to see the real page rather than a "Loading" placeholder.
+   */
+  chrome?: boolean;
+}
+
+export function AppShell({ children, chrome = true }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!chrome);
   const [period, setPeriod] = useState(() => {
     const n = new Date();
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
   });
 
   useEffect(() => {
+    if (!chrome) {
+      setReady(true);
+      return;
+    }
     if (PUBLIC.some((p) => pathname === p || pathname?.startsWith(p + '/'))) {
       setReady(true);
       return;
@@ -28,11 +45,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return;
     }
     setReady(true);
-  }, [pathname, router]);
+  }, [pathname, router, chrome]);
 
   const dev = getDevContext();
   const tenantName = dev ? dev.tenantId : 'Tenant';
   const userName = dev ? dev.userId : AUTH_MODE === 'jwt' ? 'Signed in' : 'User';
+
+  if (!chrome) {
+    // Public reading surface: no sidebar, no top bar - just the page, wrapped
+    // in the providers so a shared component that wants a toast or the period
+    // context still works.
+    return (
+      <ToastProvider>
+        <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+          <div className="min-h-screen">
+            <main className="flex-1" id="main">{children}</main>
+          </div>
+        </PeriodContext.Provider>
+      </ToastProvider>
+    );
+  }
 
   if (!ready && !PUBLIC.some((p) => pathname === p)) {
     return (

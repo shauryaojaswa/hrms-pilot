@@ -28,7 +28,7 @@ export const NAV: NavItem[] = [
   { href: '/reconciliation', label: 'Reconciliation', roles: ['payroll.view'] },
   { href: '/compliance', label: 'Compliance', roles: ['payroll.view', 'payroll.export'] },
   { href: '/devices', label: 'Devices', roles: ['hr.write'] },
-  { href: '/privacy', label: 'Privacy', roles: ['hr.write'] },
+  { href: '/privacy/console', label: 'Privacy', roles: ['hr.write'] },
   { href: '/audit', label: 'Audit trail', roles: ['payroll.view'] },
   { href: '/self', label: 'My details' },
   { href: '/setup', label: 'Setup', roles: ['hr.write'] },
