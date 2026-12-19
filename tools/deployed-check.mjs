@@ -278,6 +278,53 @@ console.log('\n3. THE SERVICES (ECS)');
   if (parsed.length === 0) {
     record('services', 'the four services exist', false, (svc.err ?? svc.out).slice(0, 120));
   }
+
+  // The alarms have to reach a human.
+  //
+  // Every alarm publishes to one SNS topic, and the topic's only subscriber
+  // is an email address - so an alarm with no subscriber is an alarm that
+  // fires into a void, and a pilot that pages nobody is not a pilot that is
+  // watched. This check exists so that gap cannot be invisible: it fails
+  // until a real address is subscribed.
+  const topicArn = aws([
+    'sns',
+    'list-topics',
+    '--region',
+    region,
+    '--query',
+    "Topics[?ends_with(TopicArn, '-alerts')].TopicArn | [0]",
+    '--output',
+    'text',
+  ]);
+  const arn = topicArn.out && topicArn.out !== 'None' ? topicArn.out.trim() : '';
+  if (!arn) {
+    record('alerts', 'the alerts topic exists', false, (topicArn.err ?? 'no topic').slice(0, 120));
+  } else {
+    const subs = aws([
+      'sns',
+      'list-subscriptions-by-topic',
+      '--region',
+      region,
+      '--topic-arn',
+      arn,
+      '--query',
+      'Subscriptions[].[Endpoint,Protocol]',
+      '--output',
+      'text',
+    ]);
+    const lines = (subs.out ?? '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    record(
+      'alerts',
+      'the alerts topic has a subscriber somebody will read',
+      lines.length > 0,
+      lines.length > 0
+        ? `${lines.length} subscriber(s)`
+        : 'NO SUBSCRIBER - an alarm would fire into a void. Set alarm_email in envs/prod.tfvars',
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

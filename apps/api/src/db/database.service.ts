@@ -67,8 +67,11 @@ export class DatabaseService implements OnModuleDestroy {
       // deployed API was never ready - while every real request worked,
       // because the request pool does not set it.
       //
-      // The timeout is applied per QUERY instead, where a pooler passes it
-      // through: see `ping()`.
+      // The bound on the probe's QUERY is `query_timeout` instead, which pg
+      // enforces on the client: it never reaches the wire, so the pooler
+      // never sees it, and it actually bounds the query instead of merely
+      // describing it.
+      query_timeout: 2000,
     });
     // A pool with no 'error' listener is a process that dies on an idle
     // connection error: node emits the error on the pool, nobody handles it,
@@ -230,16 +233,16 @@ export class DatabaseService implements OnModuleDestroy {
    * Readiness probe — the app role may connect, but sees nothing without a
    * tenant. `SELECT 1` touches no table, so no tenant context is needed.
    *
-   * The statement timeout is set PER QUERY, not on the pool: `pg` sends a
-   * pool-level `statement_timeout` as a startup parameter and the pooler
-   * refuses it (08P01), so the probe's connections all failed and the
-   * deployed API was never ready. A pooler passes a per-query timeout
-   * through.
+   * The bound is the probe pool's `query_timeout`: pg enforces it on the
+   * client, so it never becomes a startup parameter the pooler would refuse,
+   * and it really does cut the query off. (A per-query `statement_timeout`
+   * would do neither: `pg` ignores unknown query-config keys silently, so
+   * the probe would have run unbounded while appearing to be bounded.)
    */
   async ping(): Promise<boolean> {
     const client = await this.probePool.connect();
     try {
-      await client.query({ text: 'SELECT 1', statement_timeout: 2000 });
+      await client.query('SELECT 1');
       return true;
     } finally {
       client.release();

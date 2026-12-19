@@ -92,9 +92,18 @@ export class TenantGuard implements CanActivate {
       // Every rejection is an authentication failure (401), never a 500.
       let identity: TenantContext | null = null;
       try {
-        identity =
-          (await this.session.resolveFromCookie(request.header('cookie'))) ??
-          (await this.auth.verify(request.header('authorization')));
+        identity = await this.session.resolveFromCookie(request.header('cookie'));
+        if (!identity) {
+          const authorization = request.header('authorization');
+          // A browser holds NO token - the session cookie is the credential,
+          // and it is the only thing a browser can send. With neither, the
+          // truth is "no session", and saying so matters: `missing_header`
+          // speaks about a bearer token the caller was never supposed to
+          // send, and it sent whoever was diagnosing a dropped cookie
+          // looking at the wrong thing entirely.
+          if (!authorization) throw new UnauthorizedError('no_session');
+          identity = await this.auth.verify(authorization);
+        }
       } catch (error) {
         if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
         throw new UnauthorizedException('token verification failed');

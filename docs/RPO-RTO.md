@@ -22,7 +22,28 @@ calendar, not by us.
 ## What the deployed pilot shape gives
 
 The pilot is deliberately the cheapest safe shape (ADR-013): a single-AZ `db.t4g.micro` with
-automated backups and **PITR enabled** (7-day retention in prod).
+automated backups and **PITR enabled**.
+
+**The PITR window is 1 day, not 7.** The account is on the AWS free tier, and RDS refuses a
+retention period above one day there (`FreeTierRestrictionError`), so `db_backup_retention_days`
+is `1` in `envs/prod.tfvars` even though the variable's default is 7. This is written here
+rather than left to be discovered: a reader who assumes a 7-day window will believe they can
+recover to a point a week ago, and they cannot.
+
+What that means in practice, stated plainly:
+
+| Question | Answer today |
+|---|---|
+| Can I recover to a point **within the last 24 hours**? | **Yes**, to within the 5-minute PITR granularity |
+| Can I recover to a point **older than 24 hours**? | **No** - there is no backup covering it |
+| Is a daily manual snapshot taken? | **No** - not yet; this is the compensating control still owed (see below) |
+| What is the trigger to widen the window? | The account leaving the free tier: set `db_backup_retention_days = 7` (the variable default) and re-apply. It is a one-line change and needs no other work |
+
+The row in the table below therefore promises a recovery point of **about 5 minutes for the last
+24 hours**, and **nothing at all before that**. A pilot with one client and eight-hour sessions
+survives that; a client with a month-end dispute that goes back further does not, which is why
+the daily snapshot and the retention upgrade are on the list of things owed before go-live
+rather than filed under "nice to have".
 
 | Event | RPO | RTO | Measured? |
 |---|---|---|---|
