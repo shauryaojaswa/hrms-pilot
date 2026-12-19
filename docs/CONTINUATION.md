@@ -483,7 +483,57 @@ deploy workflows. Pushing a workflow file needs the `workflow` scope on the
 token, which the `gh` CLI's OAuth token does not carry by default:
 `gh auth refresh -h github.com -s workflow`.
 
-## 8. Files worth knowing
+## 7b. Agent readiness - Agentrail (19 Dec 2026)
+
+[Agentrail](https://github.com/agentrail-co/agentrail) is an open-source "agent
+experience" platform: a 139-check readiness scanner (`npx agentrail-cli check
+<url>`), a GitHub Action, and passive SDKs. It was integrated because the
+product's real readers are increasingly agents, and nothing was checking what
+an agent actually sees.
+
+**Baseline, against the deployed pilot: 25/100 (F).** The entry page returned
+eight characters of text to a client with no JavaScript - `AppShell` rendered
+its "Loading" placeholder during SSR, so every route was an empty shell to a
+crawler. Thirteen findings.
+
+**After the fixes, measured against the production build of the same code:
+59/100 (C).** Discovery 100, access 98. The full run is reproducible:
+
+```sh
+npx agentrail-cli@latest check https://d2fra7jilxrhj8.cloudfront.net
+```
+
+What changed, and why each one is right for a payroll product and not
+score-chasing:
+
+| Change | Why it is correct anyway |
+| --- | --- |
+| The entry page, and `/about` `/contact` `/privacy`, are server rendered | A product description that only exists after JavaScript runs is invisible to every non-browser reader - including the ones indexing it |
+| A product route reached with no session says what it is (`SessionRequired`) | `/payroll` was rendering "Loading" to a crawler; it now explains the payroll run lifecycle and says it needs a session |
+| `llms.txt`, `agents.md`, `index.md` | Real documentation for agents, including that they **may not approve, lock or export payroll** - those are maker-checker actions for a human |
+| `/.well-known/ard.json` written from the request host | An ARD identifier is only trustworthy when its publisher is the host serving it; hard-coding the distribution hostname would break the day a custom domain appears |
+| Content negotiation: `Accept: text/markdown` gets Markdown, both say `Vary: Accept` | One page, two representations. Without `Vary` a shared cache may hand prose to a browser |
+| A 404 explains itself in Markdown to a client that asked for Markdown, and stays HTML for a browser | The scanner asks for a bogus URL twice - once as HTML, once as Markdown. Serving one format to both is wrong for one of them |
+| JSON-LD (Organization + SoftwareApplication) with `contactPoint` and `address` | Says what the product is to a machine reading the page |
+
+`tools/deployed-check.mjs` grew a **seventh section** covering exactly this
+surface (server-rendered text, the Markdown answers and their `Vary`, the
+Markdown 404, the discovery documents, the ARD catalogue and its anchored
+identifiers, the trust pages, and a product route with no session) so a
+regression here fails the suite that already gates the deployment.
+
+**The one finding deliberately left unfixed:** `json-ld-entity-linking` wants two
+or more external profiles in `sameAs`. Only one exists - this project's public
+repository. Inventing a second would make the structured data a lie, and
+structured data that lies is worse than structured data that is merely short.
+
+Second wave from the same research (`docs/OSS-TESTING-TOOLCHAIN.md`): property
+tests with `fast-check`, mutation testing with Stryker, OpenAPI fuzzing with
+Schemathesis, `Semgrep`+`Gitleaks` for the tenancy escape hatch, and `squawk`
+for the migrations - the report found 63 non-`CONCURRENTLY` `CREATE INDEX`
+statements that would block writes on the live database.
+
+
 
 | Path | What it is |
 |---|---|
