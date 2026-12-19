@@ -533,12 +533,74 @@ Schemathesis, `Semgrep`+`Gitleaks` for the tenancy escape hatch, and `squawk`
 for the migrations - the report found 63 non-`CONCURRENTLY` `CREATE INDEX`
 statements that would block writes on the live database.
 
+## 7c. The pilot gate - where every gate stands (20 Dec 2026)
 
+The brief's Gate 5 is: *"the defined production environment meets all SLOs and security gates; the
+first client signs off the parallel runs and statutory reconciliation; restore and failure drills
+pass; a second tenant is onboarded in under one business day without engineering changes. Do not
+declare production go-live while bank formats, statutory formats, legal interpretations, or
+real-data reconciliation remain unverified."*
+
+### Closed by engineering, with the evidence
+
+| Gate item | Where it stands | Evidence |
+|---|---|---|
+| the environment runs and is watched | **closed** | `tools/deployed-check.mjs` - **39/39**, through five independent doors plus the agent-facing surface. All four ECS services on one immutable image tag; the stack is `ap-south-1`, single-AZ, on the free tier (ADR-013) |
+| SLOs | **closed** | `docs/performance/LOAD-TEST-REPORT.md` - read p95 under 300 ms, preview under 2 s, a 200-employee run under 30 s, 300 concurrent device sessions with no lost or duplicated punch and no OOM |
+| security gates | **closed for what can be closed here** | the RLS proof over every tenant table (121 checks); the tenancy escape hatches now have a **gate** (`npm run lint:tenancy` - 4 ERROR rules, 0 findings); the secrets have a **gate** (`npm run lint:secrets` - 0 new); dependency and container scanning in CI; the deployment refuses by default |
+| restore and failure drills | **the procedures exist and the script is fixed; the RDS drill has still to be run to a pass** | `infra/scripts/restore-drill-rds.ps1` - snapshot, restore to a NEW instance, row-for-row comparison, the isolation proof on the copy, then both are deleted. **The drill previously failed with `SELF_SIGNED_CERT_IN_CHAIN` and then blamed "row counts differ" when it had never compared a row** - the URL had `sslmode=require` and no root certificate. That is fixed |
+| a second tenant, without engineering changes | **the path exists** | the onboarding template (`POST /v1/onboarding/templates`, applied from the screen) produces reconciliation counts and row-level errors; the isolation proof provisions two tenants and shows that neither can reach the other's rows. The clock on "under one business day" has not been run by a second person |
+| the runbooks | **closed** | `docs/RUNBOOKS.md` - the incident, payroll-resumption, rule-pack-rollback and tenant-onboarding procedures, written against commands that exist and are run. The payroll resumption path is also proven by a test: *"a failed chunk is resumed and completes"* |
+| agent readiness | **closed** | Agentrail **59/100 (C)** against the live deployment, up from **25/100 (F)**. Discovery 100, access 98. The score is a CI gate now (`agent-surface`), so it cannot regress silently |
+
+### Owed, and by whom
+
+None of these can be closed by more engineering.
+
+| Item | Owner | Why it is not ours to close |
+|---|---|---|
+| the first client's sign-off on the parallel runs and the statutory reconciliation | the client's payroll owner | the brief is explicit: *"here is what the parallel run found, classified, with a signed report"* - the signature is the client's |
+| the bank template, and a validation contact | the client | the incumbent's file layout is not ours to guess; the reconciliation workspace compares against the client's own file |
+| the statutory portal dry runs (EPFO, ESIC, state, TDS) | the client | only a portal validates a layout, and we have no portal access |
+| the biometric device model, protocol, credentials, a test device | the client | the device is theirs; ours is the ingestion contract, which is built and drilled |
+| the payroll SME decisions on every open item in `docs/ALGORITHMS.md` | the client's SME/counsel | six states are deliberately unencoded and the Kerala Shops & CE fund is not modelled, because guessing a rate is worse than refusing to encode it |
+| **the alarm subscriber** | the product owner | the eight alarms publish to a topic with **no subscriber** - an alarm would fire into a void. `deployed-check` now fails until an address is subscribed, so the gap is visible instead of silent |
+| **the database recovery window** | the product owner | PITR is **one day**, not seven: RDS refuses more on the free tier. Recoverable to any point in the last 24 hours, and not one second before that. `docs/RPO-RTO.md` says so and names the two ways to close it |
+| the support rota, the escalation contacts, and a rehearsal of the runbooks by somebody who did not write them | the product owner | a runbook that has only been read is not a runbook |
+
+### The one open engineering item
+
+**The session cookie that vanishes mid-session.** A signed-in browser stops sending `hrms_session`
+and the API answers 401. What is known, and what has been ruled out:
+
+- The API has exactly **two** places that touch the cookie: it sets it on the OAuth callback and
+  clears it on sign-out. It never clears it by accident.
+- The cookie is host-only, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, eight hours - and the
+  web app and the API are served from **one hostname**, so this cannot be a cross-host problem.
+- A signed-out caller was being told `missing_header` (a complaint about a bearer token a browser
+  never sends) instead of `no_session`, which sent the diagnosis in the wrong direction. Fixed.
+- The next step is a bisection against the live deployment: take a live session row, mint the
+  cookie exactly as the API mints it, and ask the deployed API who it is. If the API accepts it,
+  the server is sound and the browser is dropping the cookie; if it refuses it, the expiry
+  comparison in `resolveFromCookie` is the bug. **This was not run - the AWS session had expired,
+  and re-authenticating needs the root-user console sign-in.**
+
+### What is not claimed
+
+The pilot is deployed, monitored in every way that does not need a human, and exercised by 26
+browser journeys and 336 tests. It is **not** signed off, and nothing here says it is. The gap
+between "deployed and proven" and "a client pays with it" is the client's statutory validation,
+the client's sign-off, and the two items above that need a named human owner.
+
+## 8. Files worth knowing
 
 | Path | What it is |
 |---|---|
 | `README.md` | front door: what it does, how to run, honest gaps |
 | `docs/DELIVERY-PLAN.md` | 5 phases and their exit gates |
+| `docs/RUNBOOKS.md` | the four runbooks the brief asks for: incident, payroll resumption, rule-pack rollback, tenant onboarding - written against commands that exist |
+| `docs/RPO-RTO.md` | what the recovery promise actually is: the PITR window is one day on the free tier, and what that means |
+| `docs/OSS-TESTING-TOOLCHAIN.md` | the researched OSS testing toolchain, and the top of its shortlist as implemented |
 | `docs/SUPPORT-OWNERSHIP.md` | who answers when an alarm fires, the month-end rules, and the three-level escalation ladder |
 | `docs/RPO-RTO.md` | what is promised, what is measured, and the one number that is still a target |
 | `docs/ALGORITHMS.md` | every statutory rule with its source and confidence |

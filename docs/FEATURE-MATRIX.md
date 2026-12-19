@@ -181,3 +181,9 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 - **Biometric device**: model, protocol, credentials, a test device.
 - **Bank templates** and a validation contact; **EPFO/ESIC/state/TDS** templates and portal access.
 - **AWS**: credentials or OIDC permission, domain/DNS/ACM, notification provider.
+- **The alarm subscriber** (the product owner): the eight alarms publish to a topic with no
+  subscriber, so an alarm would fire into a void. `tools/deployed-check.mjs` fails until an
+  address is subscribed - the gap is deliberately visible.
+- **A wider database recovery window** (the product owner): PITR is one day, not seven, because
+  RDS refuses more on the free tier. Either upgrade the account and set
+  `db_backup_retention_days = 7`, or schedule a daily snapshot and keep a fortnight.

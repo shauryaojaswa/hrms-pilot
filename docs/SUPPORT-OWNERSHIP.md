@@ -71,8 +71,10 @@ emits anyway.
 
 ## 6. What still has to be filled in before go-live
 
-| Item | Who |
-|---|---|
-| the named owner and their contact details, in the Terraform `alarm_email` and in the SNS topic's subscription list | the product owner |
-| the customer's escalation contact, and the hours during a filing window | the client's payroll owner |
-| the escalation ladder's L2 rota, when there is more than one person | the product owner |
+| Item | Who | Why it matters |
+|---|---|---|
+| the named owner and their contact details, in the Terraform `alarm_email` and in the SNS topic's subscription list | the product owner | the eight alarms publish to a topic with **no subscriber**, so today an alarm would fire into a void. `tools/deployed-check.mjs` now fails until an address is subscribed, so the gap cannot be invisible |
+| the customer's escalation contact, and the hours during a filing window | the client's payroll owner | a filing deadline does not respect a support rota |
+| the escalation ladder's L2 rota, when there is more than one person | the product owner | today the ladder is one person deep |
+| **a daily database snapshot, or an account off the free tier** | the product owner | the PITR window is **one day**, not seven, because RDS refuses more on the free tier. The database can be rebuilt to any point in the last 24 hours and not one second before that. Two ways to close it: set `db_backup_retention_days = 7` (a one-line change, needs the account upgraded), or take a daily snapshot and keep a fortnight of them (a scheduled task and a small retention policy). `docs/RPO-RTO.md` has the detail |
+| the four runbooks rehearsed by somebody who did not write them | the product owner | `docs/RUNBOOKS.md` exists and is written against real commands, but a runbook that has only been read is not a runbook |
