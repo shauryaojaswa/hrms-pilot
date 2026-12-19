@@ -7,74 +7,64 @@ import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
 import { PeriodContext, periodValue } from './PeriodContext';
 
+/**
+ * The pages that make up the product's public reading surface.
+ *
+ * Matched exactly, never by prefix: `/privacy` is the public notice while
+ * `/privacy/console` is the tenant's own console and belongs inside the
+ * signed-in shell. Prefix matching let the console inherit the notice's
+ * public status and render with no navigation at all.
+ */
 const PUBLIC = ['/login', '/about', '/contact', '/privacy'];
 
 export interface AppShellProps {
   children: React.ReactNode;
-  /**
-   * Whether to draw the signed-in chrome (sidebar, top bar, period switcher).
-   *
-   * The server decides this from the session cookie, because the cookie is
-   * HttpOnly and no client component can read it. When there is no session the
-   * page must still render its own content - a reader with no JavaScript, or
-   * an agent, has to see the real page rather than a "Loading" placeholder.
-   */
-  chrome?: boolean;
 }
 
-export function AppShell({ children, chrome = true }: AppShellProps) {
+/**
+ * The signed-in shell: sidebar, top bar, period switcher.
+ *
+ * Whether to draw the chrome is decided HERE, on the client, from the path the
+ * browser is on - not from a header set at the edge. Deciding it on the server
+ * meant a reader with no JavaScript saw a "Loading" placeholder instead of the
+ * page, and the shell could vanish entirely on a client-side navigation,
+ * because a client-side route change fetches the payload without the header
+ * that decision depended on.
+ *
+ * The children are always rendered, including during SSR. That is the point:
+ * the page's own content must reach a reader that never runs a script.
+ */
+export function AppShell({ children }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const [ready, setReady] = useState(!chrome);
   const [period, setPeriod] = useState(() => {
     const n = new Date();
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
   });
 
+  const isPublic = PUBLIC.some((p) => pathname === p);
+
+  // The gate is a CLIENT concern: it only exists to send a browser that has no
+  // identity back to the sign-in page. It must never suppress what the server
+  // rendered, or a reader with no JavaScript sees nothing at all.
   useEffect(() => {
-    if (!chrome) {
-      setReady(true);
-      return;
-    }
-    if (PUBLIC.some((p) => pathname === p || pathname?.startsWith(p + '/'))) {
-      setReady(true);
-      return;
-    }
-    if (!isAuthenticated()) {
-      router.replace('/login');
-      return;
-    }
-    setReady(true);
-  }, [pathname, router, chrome]);
+    if (isPublic) return;
+    if (!isAuthenticated()) router.replace('/login');
+  }, [isPublic, pathname, router]);
 
   const dev = getDevContext();
   const tenantName = dev ? dev.tenantId : 'Tenant';
   const userName = dev ? dev.userId : AUTH_MODE === 'jwt' ? 'Signed in' : 'User';
 
-  if (!chrome) {
-    // Public reading surface: no sidebar, no top bar - just the page, wrapped
-    // in the providers so a shared component that wants a toast or the period
-    // context still works.
-    return (
-      <ToastProvider>
-        <PeriodContext.Provider value={periodValue(period, setPeriod)}>
-          <div className="min-h-screen">
-            <main className="flex-1" id="main">{children}</main>
-          </div>
-        </PeriodContext.Provider>
-      </ToastProvider>
-    );
-  }
+  const wrapped = (
+    <ToastProvider>
+      <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+        {children}
+      </PeriodContext.Provider>
+    </ToastProvider>
+  );
 
-  if (!ready && !PUBLIC.some((p) => pathname === p)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-[var(--muted)]">Loading…</div>
-    );
-  }
-
-  if (PUBLIC.some((p) => pathname === p)) {
-    return <>{children}</>;
-  }
+  if (isPublic) return wrapped;
 
   return (
     <ToastProvider>

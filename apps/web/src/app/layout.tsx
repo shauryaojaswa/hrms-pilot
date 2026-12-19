@@ -117,9 +117,12 @@ const jsonLd = (SITE: string) => ({
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // The session cookie is HttpOnly, so no client component can see it. The
-  // decision about what to draw - and whether the page is readable at all -
-  // has to be made here, where the cookie is visible.
-  const { pathname, hasSession, isPublicPath: publicPath, chrome } = await sessionState();
+  // only decision that MUST be made here is whether a route that belongs to
+  // the product is being read without a session: that reader gets an
+  // explanation instead of an empty shell. Everything else - whether to draw
+  // the signed-in chrome - is the client's business, because a client-side
+  // navigation has no headers to decide it with.
+  const { pathname, hasSession, isPublicPath: publicPath } = await sessionState();
   const SITE = await siteUrl();
 
   // A route that belongs to the product, reached without a session, must say
@@ -134,9 +137,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd(SITE)) }}
         />
-        <AppShell chrome={chrome}>
-          {needsSession ? <SessionRequired pathname={pathname} /> : children}
-        </AppShell>
+        <AppShell>{needsSession ? <SessionRequired pathname={pathname} /> : children}</AppShell>
       </body>
     </html>
   );

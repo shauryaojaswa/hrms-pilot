@@ -37,13 +37,15 @@ export interface SessionState {
   pathname: string;
   hasSession: boolean;
   isPublicPath: boolean;
-  /** Whether to draw the signed-in chrome around the page. */
-  chrome: boolean;
 }
 
 export async function sessionState(): Promise<SessionState> {
   const jar = await cookies();
   const hdrs = await headers();
+  // The middleware echoes the request path here. A request that never went
+  // through it - a client-side route change fetches the RSC payload directly -
+  // simply has no header, so this falls back to the root and the decisions
+  // below stay conservative.
   const pathname = hdrs.get('x-pathname') ?? '/';
   const hasSession = AUTH_MODE === 'dev' || Boolean(jar.get(SESSION_COOKIE));
   const publicPath = isPublicPath(pathname);
@@ -51,6 +53,5 @@ export async function sessionState(): Promise<SessionState> {
     pathname,
     hasSession,
     isPublicPath: publicPath,
-    chrome: hasSession && !publicPath,
   };
 }
