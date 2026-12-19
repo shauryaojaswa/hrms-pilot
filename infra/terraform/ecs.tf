@@ -547,6 +547,11 @@ resource "aws_ecs_task_definition" "db_tools" {
       # app URL (APP_DATABASE_URL) inside the container - never in the task def.
       secrets = [
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        # The app role's own direct URL (with the RDS root CA named, so the
+        # certificate is verified). It lives in the secret rather than in a
+        # command string because the URL contains `&`, which a shell would
+        # split on - and because a password belongs in a secret.
+        { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:APP_DATABASE_URL_DIRECT::" },
         { name = "DB_HOST", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_HOST::" },
         { name = "DB_PORT", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_PORT::" },
         { name = "DB_NAME", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_NAME::" },

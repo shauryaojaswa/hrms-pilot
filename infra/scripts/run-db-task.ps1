@@ -9,17 +9,23 @@
   hrms-<env>-db-tools task definition, the private subnets and the PgBouncer
   security group (the only security group the database accepts).
 
-  The task definition already carries DATABASE_URL (the owner's direct URL) and
-  DB_HOST / DB_PORT / DB_NAME / DB_PASSWORD (the app role's password). Use
-  `-Command` for anything else; for the RLS proof build the app role's direct
-  URL inside the container from those variables.
+  The task definition already carries every connection string the scripts
+  need:
+
+    DATABASE_URL     the owner (master) role, straight to RDS
+    APP_DATABASE_URL the app role, straight to RDS, with the RDS root CA
+                     named so the certificate is VERIFIED, not merely encrypted
+
+  So a command is just the command: no URL is built in a shell, and no
+  password travels through a command line.
 
 .EXAMPLE
   .\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/migrate.mjs'
 
 .EXAMPLE
-  # The app role's direct URL, then the isolation proof.
-  .\infra\scripts\run-db-task.ps1 -Command 'export APP_DATABASE_URL="postgresql://hrms_app:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/verify-rls.mjs'
+  # The app role's bootstrap, then the isolation proof.
+  .\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/ensure-app-role.mjs'
+  .\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/verify-rls.mjs'
 #>
 [CmdletBinding()]
 param(

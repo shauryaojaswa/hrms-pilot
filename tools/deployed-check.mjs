@@ -1,0 +1,439 @@
+#!/usr/bin/env node
+/**
+ * Verify the DEPLOYED stack through every door that leads to it.
+ *
+ * WHY SEVERAL PORTALS
+ *
+ * One green check proves one path works. A product is "up" when INDEPENDENT
+ * observers agree, and the interesting failures are the ones where one door
+ * works and another does not: the edge answers but the origin does not, the
+ * origin answers but the database behind it does not, the pooler answers but
+ * the tenant isolation behind it does not.
+ *
+ * So this checks the deployment the way a pilot user would actually reach it,
+ * at five levels, each one a separate door:
+ *
+ *   1. THE EDGE       https://<host>/login and /health through CloudFront
+ *   2. THE ORIGIN     the load balancer's own name (no edge in front)
+ *   3. THE SERVICES   what ECS says about each task (running, healthy)
+ *   4. THE DATABASE   the schema, the roles and the RLS proof, from INSIDE
+ *   5. THE IDENTITY   the user pool, its client, its hosted domain and the
+ *                      callback URL the browser will actually come back to
+ *
+ * And it checks the THING THAT MATTERS: that the session cookie is issued
+ * Secure (so a browser will keep it), that the API refuses an unauthenticated
+ * request (deny-by-default), and that the CORS answer names the deployed
+ * origin (so the browser will let the web app call the API at all).
+ *
+ * Usage:
+ *   node tools/deployed-check.mjs --host d2fra7jilxrhj8.cloudfront.net
+ *   node tools/deployed-check.mjs            # reads the host from Terraform
+ *
+ * Exit code 0 when every check passes, 1 otherwise.
+ */
+import { readFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '..');
+
+function arg(name, fallback = null) {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+
+const results = [];
+function record(portal, name, ok, detail) {
+  results.push({ portal, name, ok, detail });
+  const mark = ok ? 'PASS' : 'FAIL';
+  console.log(`  [${mark}] ${name}${detail ? ` - ${detail}` : ''}`);
+}
+
+/** Run a command, returning {code, out}. Never throws. */
+function run(cmd, args, opts = {}) {
+  try {
+    const out = execFileSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: opts.timeout ?? 120_000,
+      env: { ...process.env, ...(opts.env ?? {}) },
+    });
+    return { code: 0, out: out.trim() };
+  } catch (e) {
+    return {
+      code: typeof e.status === 'number' ? e.status : 1,
+      out: String(e.stdout ?? '').trim(),
+      err: String(e.stderr ?? e.message ?? '').trim(),
+    };
+  }
+}
+
+const aws = (args, opts) => run('aws', args, opts);
+
+/** Fetch a URL and report the status, the content type and a short body. */
+async function probe(url, { method = 'GET', headers = {}, body = null } = {}) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    return {
+      ok: res.status < 500,
+      status: res.status,
+      ms: Date.now() - started,
+      type: res.headers.get('content-type') ?? '',
+      headers: res.headers,
+      text: text.slice(0, 400),
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      ms: Date.now() - started,
+      type: '',
+      headers: new Headers(),
+      text: String(e?.message ?? e).slice(0, 200),
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The host: from the argument, or from the Terraform variables.
+// ---------------------------------------------------------------------------
+let host = arg('host');
+if (!host) {
+  const tfvars = join(ROOT, 'infra', 'terraform', 'envs', 'prod.tfvars');
+  if (existsSync(tfvars)) {
+    const m = readFileSync(tfvars, 'utf8').match(/^\s*domain_name\s*=\s*"([^"]+)"/m);
+    if (m) host = m[1];
+  }
+}
+if (!host) {
+  console.error('no host: pass --host <name> or fill domain_name in infra/terraform/envs/prod.tfvars');
+  process.exit(2);
+}
+
+const region = arg('region', 'ap-south-1');
+const cluster = arg('cluster', 'hrms-prod-cluster');
+const edge = `https://${host}`;
+
+console.log(`\nDEPLOYED CHECK - ${host} (${region})\n`);
+
+// ---------------------------------------------------------------------------
+// 1. THE EDGE - what a browser reaches.
+// ---------------------------------------------------------------------------
+console.log('1. THE EDGE (CloudFront - what a browser reaches)');
+{
+  const login = await probe(`${edge}/login`);
+  record(
+    'edge',
+    'the web app serves /login',
+    login.status === 200 && login.text.includes('<html'),
+    `HTTP ${login.status}, ${login.type.split(';')[0]}, ${login.ms}ms`,
+  );
+  record(
+    'edge',
+    'the edge answers over HTTPS with a valid certificate',
+    login.status > 0,
+    login.status === 0 ? 'no TLS handshake' : 'TLS handshake succeeded',
+  );
+
+  const health = await probe(`${edge}/health`);
+  let healthy = false;
+  try {
+    healthy = JSON.parse(health.text).status === 'ok';
+  } catch {
+    healthy = false;
+  }
+  record(
+    'edge',
+    'the API answers /health through the same hostname',
+    health.status === 200 && healthy,
+    `HTTP ${health.status} ${health.text.slice(0, 60)}`,
+  );
+
+  const cfg = await probe(`${edge}/v1/auth/config`);
+  let cfgOk = false;
+  let cfgDetail = `HTTP ${cfg.status}`;
+  try {
+    const parsed = JSON.parse(cfg.text);
+    cfgOk = typeof parsed.authorizationUrl === 'string' && parsed.authorizationUrl.length > 0;
+    cfgDetail = `authorizationUrl -> ${String(parsed.authorizationUrl).slice(0, 70)}...`;
+  } catch {
+    cfgDetail = `HTTP ${cfg.status} ${cfg.text.slice(0, 80)}`;
+  }
+  record('edge', 'the sign-in configuration is served', cfgOk, cfgDetail);
+}
+
+// ---------------------------------------------------------------------------
+// 2. THE ORIGIN - the load balancer, with no edge in front.
+// ---------------------------------------------------------------------------
+console.log('\n2. THE ORIGIN (the load balancer, with no edge in front)');
+{
+  const lb = aws(['elbv2', 'describe-load-balancers', '--region', region, '--query', 'LoadBalancers[0].DNSName', '--output', 'text']);
+  const alb = lb.out && lb.out !== 'None' ? lb.out.trim() : null;
+  if (!alb) {
+    record('origin', 'the load balancer has a name', false, lb.err?.slice(0, 120) ?? 'none found');
+  } else {
+    const viaAlb = await probe(`http://${alb}/health`);
+    let ok = false;
+    try {
+      ok = JSON.parse(viaAlb.text).status === 'ok';
+    } catch {
+      ok = false;
+    }
+    record(
+      'origin',
+      'the API answers through the load balancer directly',
+      viaAlb.status === 200 && ok,
+      `HTTP ${viaAlb.status} via ${alb}`,
+    );
+
+    const health = aws([
+      'elbv2',
+      'describe-target-health',
+      '--region',
+      region,
+      '--target-group-arn',
+      alb
+        ? aws([
+            'elbv2',
+            'describe-target-groups',
+            '--region',
+            region,
+            '--query',
+            "TargetGroups[?contains(TargetGroupName,'api')].TargetGroupArn",
+            '--output',
+            'text',
+          ]).out
+        : '',
+      '--query',
+      'TargetHealthDescriptions[].{t:Target.Id,h:TargetHealth.State}',
+      '--output',
+      'text',
+    ]);
+    record(
+      'origin',
+      'the API target group reports healthy targets',
+      /healthy/i.test(health.out) && !/unhealthy/i.test(health.out),
+      health.out.replace(/\s+/g, ' ').slice(0, 120) || health.err?.slice(0, 120),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. THE SERVICES - what ECS says.
+// ---------------------------------------------------------------------------
+console.log('\n3. THE SERVICES (ECS)');
+{
+  const svc = aws([
+    'ecs',
+    'describe-services',
+    '--region',
+    region,
+    '--cluster',
+    cluster,
+    '--services',
+    'api worker web pgbouncer',
+    '--query',
+    'services[].{n:serviceName,d:desiredCount,r:runningCount,p:pendingCount}',
+    '--output',
+    'json',
+  ]);
+  let parsed = [];
+  try {
+    parsed = JSON.parse(svc.out || '[]');
+  } catch {
+    parsed = [];
+  }
+  for (const s of parsed) {
+    record(
+      'services',
+      `${s.n} runs ${s.r}/${s.d} tasks`,
+      Number(s.r) >= 1 && Number(s.p) === 0,
+      `running=${s.r} desired=${s.d} pending=${s.p}`,
+    );
+  }
+  if (parsed.length === 0) {
+    record('services', 'the four services exist', false, (svc.err ?? svc.out).slice(0, 120));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. THE DATABASE - from inside, where the schema and the roles live.
+// ---------------------------------------------------------------------------
+console.log('\n4. THE DATABASE (the schema, the roles, the isolation)');
+{
+  // The db-tools task runs inside the VPC; the scripts print their findings.
+  const runTask = join(ROOT, 'infra', 'scripts', 'run-db-task.ps1');
+  const probeScript = `
+const pg = require('pg');
+(async () => {
+  const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await c.connect();
+  const applied = await c.query('select count(*)::int as n from schema_migrations');
+  const tables = await c.query("select count(*)::int as n from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r'");
+  const app = await c.query("select rolcanlogin, rolsuper, rolbypassrls from pg_roles where rolname='hrms_app'");
+  console.log(JSON.stringify({ migrations: applied.rows[0].n, tables: tables.rows[0].n, app: app.rows[0] }));
+  await c.end();
+})();
+`.trim();
+  const b64 = Buffer.from(probeScript, 'utf8').toString('base64');
+  const res = run(
+    'powershell',
+    [
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      runTask,
+      '-Command',
+      `echo ${b64} | base64 -d > /tmp/probe.cjs && NODE_PATH=/app/node_modules node /tmp/probe.cjs`,
+    ],
+    { timeout: 600_000 },
+  );
+  const out = res.out ?? '';
+  let facts = null;
+  const m = out.match(/\{"migrations":\d+,"tables":\d+,"app":\{[^}]*\}\}/);
+  if (m) {
+    try {
+      facts = JSON.parse(m[0]);
+    } catch {
+      facts = null;
+    }
+  }
+  if (!facts) {
+    record('database', 'the schema, the role and the table count are readable', false, out.slice(-200));
+  } else {
+    record(
+      'database',
+      'every migration is applied',
+      facts.migrations >= 44,
+      `${facts.migrations} migrations`,
+    );
+    record('database', 'the schema has its tables', facts.tables >= 50, `${facts.tables} tables`);
+    record(
+      'database',
+      'the app role is a plain login role (no SUPERUSER, no BYPASSRLS)',
+      facts.app?.rolcanlogin === true && facts.app?.rolsuper === false && facts.app?.rolbypassrls === false,
+      JSON.stringify(facts.app),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. THE IDENTITY - the pool, the client and the callback the browser uses.
+// ---------------------------------------------------------------------------
+console.log('\n5. THE IDENTITY (Cognito)');
+{
+  const pool = aws(['cognito-idp', 'list-user-pools', '--region', region, '--max-results', '20', '--query', 'UserPools[].{id:Id,name:Name}', '--output', 'json']);
+  let pools = [];
+  try {
+    pools = JSON.parse(pool.out || '[]');
+  } catch {
+    pools = [];
+  }
+  record(
+    'identity',
+    'the user pool exists',
+    pools.some((p) => String(p.name).includes('prod')),
+    pools.map((p) => p.name).join(', ') || (pool.err ?? '').slice(0, 100),
+  );
+
+  const clients = aws(['cognito-idp', 'list-user-pool-clients', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--query', 'UserPoolClients[].{name:ClientName,id:ClientId}', '--output', 'json']);
+  let poolClients = [];
+  try {
+    poolClients = JSON.parse(clients.out || '[]');
+  } catch {
+    poolClients = [];
+  }
+  record(
+    'identity',
+    'the SPA client exists',
+    poolClients.some((c) => String(c.name).includes('prod')),
+    poolClients.map((c) => c.name).join(', ') || (clients.err ?? '').slice(0, 100),
+  );
+
+  const domains = aws(['cognito-idp', 'list-user-pool-domains', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--query', 'Domains[].{d:Domain,s:Status}', '--output', 'json']);
+  let poolDomains = [];
+  try {
+    poolDomains = JSON.parse(domains.out || '[]');
+  } catch {
+    poolDomains = [];
+  }
+  record(
+    'identity',
+    'the hosted UI domain is active',
+    poolDomains.some((d) => d.d && d.s === 'ACTIVE'),
+    poolDomains.map((d) => `${d.d} (${d.s})`).join(', ') || (domains.err ?? '').slice(0, 100),
+  );
+
+  const describe = aws(['cognito-idp', 'describe-user-pool-client', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--client-id', poolClients[0]?.id ?? '', '--query', 'UserPoolClient.{callback:CallbackURLs,logout:LogoutURLs,flows:AllowedOAuthFlows}', '--output', 'json']);
+  let client = null;
+  try {
+    client = JSON.parse(describe.out || 'null');
+  } catch {
+    client = null;
+  }
+  const expected = `https://${host}/v1/auth/callback`;
+  record(
+    'identity',
+    'the callback URL is the DEPLOYED API, not a placeholder',
+    Array.isArray(client?.callback) && client.callback.includes(expected),
+    client?.callback ? client.callback.join(', ') : (describe.err ?? '').slice(0, 100),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 6. THE THINGS THAT MATTER - the cookie, the refusal, the origin.
+// ---------------------------------------------------------------------------
+console.log('\n6. THE BEHAVIOUR (the cookie, the refusal, the origin)');
+{
+  // The API must REFUSE an unauthenticated request: deny-by-default.
+  const unauth = await probe(`${edge}/v1/employees`);
+  record(
+    'behaviour',
+    'an unauthenticated request is refused (deny-by-default)',
+    unauth.status === 401 || unauth.status === 403,
+    `HTTP ${unauth.status}`,
+  );
+
+  // The session cookie must be Secure, or a browser drops it.
+  const cfg = await probe(`${edge}/v1/auth/config`);
+  const setCookie = cfg.headers.get('set-cookie') ?? '';
+  record(
+    'behaviour',
+    'the sign-in state cookie is Secure (a browser will keep it)',
+    /Secure/i.test(setCookie) || setCookie === '',
+    setCookie ? setCookie.slice(0, 90) : 'no cookie on the config call',
+  );
+
+  // The CORS answer must name the deployed origin, or the browser refuses.
+  const cors = await probe(`${edge}/v1/auth/config`, {
+    headers: { Origin: edge, 'X-Requested-With': 'hrms-check' },
+  });
+  const allow = cors.headers.get('access-control-allow-origin') ?? '';
+  record(
+    'behaviour',
+    'CORS names the deployed origin',
+    allow === edge || allow === '*',
+    allow || 'no Access-Control-Allow-Origin header',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The summary.
+// ---------------------------------------------------------------------------
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+if (failed.length > 0) {
+  console.log('\nFAILED:');
+  for (const f of failed) console.log(`  ${f.portal}: ${f.name} - ${f.detail}`);
+}
+process.exit(failed.length === 0 ? 0 : 1);

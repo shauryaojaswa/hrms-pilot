@@ -89,6 +89,19 @@ resource "aws_secretsmanager_secret_version" "database_url" {
     DB_PASSWORD    = random_password.db_app.result
     PGBOUNCER_HOST = local.pgbouncer_host
     PGBOUNCER_PORT = local.pgbouncer_port
+
+    # The app role's DIRECT url to the database (not through the pooler), with
+    # the RDS root CA named so the certificate is VERIFIED rather than merely
+    # encrypted. The one-off database tasks need it: the isolation proof
+    # connects as the app role, and the app-role bootstrap sets the role's
+    # password.
+    #
+    # It is a secret rather than a shell command on purpose: the URL contains
+    # `&`, and a command string that reaches a shell loses its quoting on the
+    # way (Windows PowerShell 5.1 does not escape the inner double quotes of
+    # a native argument), so `?sslmode=verify-full&sslrootcert=...` would be
+    # split at the `&` and the second half would run as a command.
+    APP_DATABASE_URL_DIRECT = "postgresql://${var.db_app_username}:${random_password.db_app.result}@${aws_db_instance.main.address}:5432/${var.db_name}?sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ap-south-1-bundle.pem"
   })
 }
 
