@@ -222,15 +222,30 @@ this repository (there is no remote), so the pilot's first deploy comes from her
 
 ```powershell
 # The isolation proof against the DEPLOYED database (121 checks, 0 failures).
-.\infra\scripts\run-db-task.ps1 -Command 'export APP_DATABASE_URL="postgresql://hrms_app:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/verify-rls.mjs'
+# The connection strings come from the task definition - a command is just a
+# command, and no password travels through a command line.
+.\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/verify-rls.mjs'
+
+# The restore drill on RDS: snapshot, restore to a NEW instance, prove the
+# copy is row-for-row identical and still tenant-isolated, then delete both.
+.\infra\scripts\restore-drill-rds.ps1
+
+# The whole deployment, through five independent doors.
+node tools/deployed-check.mjs
 ```
 
+`tools/deployed-check.mjs` is the one that says whether a pilot user could
+actually use the product: the edge, the origin, the services, the database
+and the identity, and then the three behaviours that decide it - the session
+cookie is `Secure`, an unauthenticated request is refused, and CORS names
+the deployed origin.
+
 The restore drill on RDS is a snapshot restored to a **new** instance (the
-scratch-database drill in `db/scripts/restore-drill.mjs` uses `docker exec` and
-is the local one): take a snapshot, restore it to a `db.t4g.micro` in the same
-subnet group and security group, run the isolation proof against the restored
-instance with the restored master credentials, compare row counts, delete the
-restored instance and its snapshot. The measured result is in
+scratch-database drill in `db/scripts/restore-drill.mjs` uses `docker exec`
+and is the local one): take a snapshot, restore it to a `db.t4g.micro` in the
+same subnet group and security group, run the isolation proof against the
+restored instance with the restored master credentials, compare row counts,
+delete the restored instance and its snapshot. The measured result is in
 `docs/RPO-RTO.md`.
 
 ## 9. The sign-in

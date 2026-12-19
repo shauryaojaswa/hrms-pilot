@@ -389,7 +389,10 @@ The runbook is `infra/DEPLOY.md`. What is deployed and what is still missing:
 | The alarm email | **not set**: the account contact carries no email, so the eight alarms have no subscriber. Set `alarm_email` and apply again. |
 | The RDS restore drill on RDS | pending (`infra/scripts/restore-drill-rds.ps1`) |
 
-### Three things the deployment found that nothing else could
+### Seven things the deployment found that nothing else could
+
+Every one of these was invisible until a real task ran on real
+infrastructure, and every one is now fixed and committed.
 
 1. **`pg` 8.23 verifies the certificate chain even for `sslmode=require`.**
    RDS is signed by Amazon's own root CA, which is not in Node's trust store,
@@ -418,6 +421,43 @@ The runbook is `infra/DEPLOY.md`. What is deployed and what is still missing:
    because that ENI belongs to RDS. A second group is added to
    `vpc_security_group_ids` in place, and the first group keeps its true
    description: it really does only let PgBouncer in.
+4. **A 64-character password is not a 32-byte key.** The encryption key came
+   from `random_password` (64 random CHARACTERS) and the API accepts only
+   base64 or hex, so the deployed API refused to start. `random_id` with
+   `byte_length = 32` gives 32 random BYTES, and `.hex` renders them as the
+   64 hex characters the API accepts.
+5. **PostgreSQL 16 will not let a non-superuser alter a role's superuser
+   attribute.** The RDS master has CREATEROLE and is NOT a superuser, so
+   `ALTER ROLE hrms_app ... NOSUPERUSER` was refused ("permission denied to
+   alter role"). The attribute was already correct (the migration creates the
+   role with it), so the ALTER now grants LOGIN and sets the password only -
+   and the security attributes are VERIFIED afterwards, failing the bootstrap
+   if they are ever wrong.
+6. **`pg` sends a pool-level `statement_timeout` as a STARTUP PARAMETER, and
+   PgBouncer refuses it** (`08P01 unsupported startup parameter`). The
+   readiness probe set it on its pool, so every probe connection failed and
+   the load balancer marked the task unhealthy - while every real request
+   worked, because the request pool does not set it. The timeout is now
+   applied per query, where the pooler passes it through. Measured in the
+   VPC: a connect to the pooler takes 186 ms.
+7. **`NODE_ENV` was the environment NAME (`prod`), not `production`** - so
+   the API's fail-closed contract did not engage in production, and the
+   session cookie was issued WITHOUT `Secure`, which a browser refuses to
+   keep. Every deployed environment is now `production`; only a laptop is
+   `development`.
+
+### The deployed stack, verified through five doors
+
+`node tools/deployed-check.mjs` checks the deployment the way a pilot user
+reaches it - the edge, the origin, the services, the database and the
+identity - and then the three behaviours that decide whether the product can
+be used at all. **20 of 20 checks pass** (19 Dec 2026, commit `2ae3d98`):
+the web app serves over TLS through CloudFront, the API answers `/health`
+through the same hostname and directly through the load balancer, the API
+target is HEALTHY, all four ECS services run 1/1, 44 migrations are applied
+to 68 tables, the app role is a plain login role, the hosted UI is live, the
+callback URL is this deployment, an unauthenticated request is refused with
+401, the session cookie carries `Secure`, and CORS names the deployed origin.
 
 ### The account is on the FREE TIER
 
@@ -433,8 +473,15 @@ The C: drive reached 0 bytes free, which killed Docker Desktop mid-build
 (`EROFS`) and took the local stack with it. Reclaimed: the Terraform plugin
 cache moved to `E:\hrms-tfdata` (with a junction so no script needs an
 environment variable), the OpenCode scratch files moved to `E:\opencode-temp`,
-and 9.3 GB of Docker build cache pruned. **Check the free space before the
-next build.**
+Docker's WSL disk image moved to `E:\DockerData`, and 9.3 GB of Docker build
+cache pruned. **Check the free space before the next build.**
+
+### The code is on GitHub
+
+`https://github.com/shauryaojaswa/hrms-pilot` (public), with the CI and
+deploy workflows. Pushing a workflow file needs the `workflow` scope on the
+token, which the `gh` CLI's OAuth token does not carry by default:
+`gh auth refresh -h github.com -s workflow`.
 
 ## 8. Files worth knowing
 
