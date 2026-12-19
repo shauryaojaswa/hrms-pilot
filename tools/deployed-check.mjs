@@ -90,7 +90,11 @@ async function probe(url, { method = 'GET', headers = {}, body = null } = {}) {
       ms: Date.now() - started,
       type: res.headers.get('content-type') ?? '',
       headers: res.headers,
-      text: text.slice(0, 400),
+      // The FULL body: it is parsed below, and a body truncated for display
+      // is not valid JSON - so the check that matters most was failing
+      // because of how the result was printed.
+      text,
+      preview: text.slice(0, 400),
     };
   } catch (e) {
     return {
@@ -156,7 +160,7 @@ console.log('1. THE EDGE (CloudFront - what a browser reaches)');
     'edge',
     'the API answers /health through the same hostname',
     health.status === 200 && healthy,
-    `HTTP ${health.status} ${health.text.slice(0, 60)}`,
+    `HTTP ${health.status} ${health.preview.slice(0, 60)}`,
   );
 
   const cfg = await probe(`${edge}/v1/auth/config`);
@@ -170,7 +174,7 @@ console.log('1. THE EDGE (CloudFront - what a browser reaches)');
       String(parsed.redirectUri ?? '').startsWith(`https://${host}/`);
     cfgDetail = `authorizationUrl -> ${String(parsed.authorizationUrl).slice(0, 70)}...`;
   } catch {
-    cfgDetail = `HTTP ${cfg.status} ${cfg.text.slice(0, 80)}`;
+    cfgDetail = `HTTP ${cfg.status} ${cfg.preview.slice(0, 80)}`;
   }
   record('edge', 'the sign-in configuration names THIS deployment', cfgOk, cfgDetail);
 }
@@ -188,7 +192,7 @@ console.log('\n2. THE ORIGIN (the load balancer, with no edge in front)');
     const viaAlb = await probe(`http://${alb}/health`);
     let ok = false;
     try {
-      ok = JSON.parse(viaAlb.text).status === 'ok';
+      ok = JSON.parse(viaAlb.preview).status === 'ok';
     } catch {
       ok = false;
     }
@@ -245,7 +249,13 @@ console.log('\n3. THE SERVICES (ECS)');
     cluster,
     // The CLI wants ONE comma-separated argument, not four.
     '--services',
-    'api,worker,web,pgbouncer',
+    // FOUR separate arguments: the CLI's list shorthand is
+    // `--services api worker web pgbouncer`, and both a space-separated
+    // string and a comma-separated one are rejected as a service NAME.
+    'api',
+    'worker',
+    'web',
+    'pgbouncer',
     '--query',
     'services[].{n:serviceName,d:desiredCount,r:runningCount,p:pendingCount}',
     '--output',
@@ -364,37 +374,37 @@ console.log('\n5. THE IDENTITY (Cognito)');
     poolClients.map((c) => c.name).join(', ') || (clients.err ?? '').slice(0, 100),
   );
 
-  // There is no `list-user-pool-domains` in the CLI; the domain is described
-  // by its prefix, which Terraform derives from the account id.
-  const prefix = `hrms-prod-${pools[0]?.id ? '' : ''}`.trim();
-  void prefix;
-  const domainPrefix = `hrms-prod`;
-  const domains = aws([
-    'cognito-idp',
-    'describe-user-pool-domain',
-    '--region',
-    region,
-    '--user-pool-id',
-    pools[0]?.id ?? '',
-    '--domain-prefix',
-    domainPrefix,
-    '--query',
-    'DomainDescription.{d:Domain,s:Status}',
-    '--output',
-    'json',
-  ]);
-  let poolDomain = null;
+  // The hosted UI, checked THE WAY A BROWSER REACHES IT: the authorisation
+  // URL the API hands out must redirect to Cognito's sign-in page.
+  //
+  // The CLI's own `describe-user-pool-domain` wants a `--domain` flag that
+  // this CLI version does not accept, so asking it would test the CLI rather
+  // than the deployment. The redirect proves what a user actually gets.
+  const cfg = await probe(`${edge}/v1/auth/config`);
+  let authUrl = '';
   try {
-    poolDomain = JSON.parse(domains.out || 'null');
+    authUrl = JSON.parse(cfg.text).authorizationUrl ?? '';
   } catch {
-    poolDomain = null;
+    authUrl = '';
   }
-  record(
-    'identity',
-    'the hosted UI domain is active',
-    poolDomain?.d && poolDomain?.s === 'ACTIVE',
-    poolDomain ? `${poolDomain.d} (${poolDomain.s})` : (domains.err ?? domains.out).slice(0, 110),
-  );
+  let hostedUi = 'no authorizationUrl';
+  if (authUrl) {
+    try {
+      const res = await fetch(authUrl, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+      const location = res.headers.get('location') ?? '';
+      hostedUi = `HTTP ${res.status}${location ? ` -> ${location.slice(0, 70)}` : ''}`;
+      record(
+        'identity',
+        'the hosted UI domain is live (the sign-in URL redirects to Cognito)',
+        res.status === 302 && /amazoncognito\.com/.test(location),
+        hostedUi,
+      );
+    } catch (e) {
+      record('identity', 'the hosted UI domain is live (the sign-in URL redirects to Cognito)', false, String(e?.message ?? e).slice(0, 90));
+    }
+  } else {
+    record('identity', 'the hosted UI domain is live (the sign-in URL redirects to Cognito)', false, hostedUi);
+  }
 
   const describe = aws(['cognito-idp', 'describe-user-pool-client', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--client-id', poolClients[0]?.id ?? '', '--query', 'UserPoolClient.{callback:CallbackURLs,logout:LogoutURLs,flows:AllowedOAuthFlows}', '--output', 'json']);
   let client = null;
