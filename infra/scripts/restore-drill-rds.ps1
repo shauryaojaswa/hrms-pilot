@@ -95,16 +95,31 @@ try {
   # 3. Same rows as live ---------------------------------------------------
   $t2 = Get-Date
   $compare = Join-Path $PSScriptRoot 'run-db-task.ps1'
+  # The URL carries `sslmode=verify-full&sslrootcert=...`, not `sslmode=require`.
+  # `pg` 8.23 verifies the certificate chain even for `require`, and RDS is
+  # signed by Amazon's own root CA which is not in Node's trust store - so the
+  # old `sslmode=require` failed with SELF_SIGNED_CERT_IN_CHAIN before a single
+  # row was read. The bundle is in the image (see certs/README.md). The `&` is
+  # safe here: this string travels as JSON into `sh -c`, where it sits inside
+  # double quotes and is not a background operator.
+  $tls = 'sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ap-south-1-bundle.pem'
   & $compare -Region $Region -EnvironmentOverride @{ DB_HOST = $restoredHost } `
-    -Command 'export RESTORED_DATABASE_URL="postgresql://${DB_USERNAME}:${MASTER_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/compare-restore.mjs'
-  if ($LASTEXITCODE -ne 0) { throw 'restored row counts differ from the live database' }
+    -Command "export RESTORED_DATABASE_URL=`"postgresql://`${DB_USERNAME}:`${MASTER_PASSWORD}@`${DB_HOST}:`${DB_PORT}/`${DB_NAME}?${tls}`"; node db/scripts/compare-restore.mjs"
+  # Name the check that failed, and why it might have failed: a drill that
+  # reports "row counts differ" when the connection never succeeded teaches
+  # the wrong thing.
+  if ($LASTEXITCODE -ne 0) {
+    throw 'the row comparison did not pass. If the log above shows SELF_SIGNED_CERT_IN_CHAIN or a connection error, the restored instance was unreachable and the rows were never compared.'
+  }
   Write-Host ("  row comparison passed after {0:n0}s" -f ((Get-Date) - $t2).TotalSeconds)
 
   # 4. Isolation proof against the RESTORED instance -----------------------
   $t3 = Get-Date
   & $compare -Region $Region -EnvironmentOverride @{ DB_HOST = $restoredHost } `
-    -Command 'export DATABASE_URL="postgresql://${DB_USERNAME}:${MASTER_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; export APP_DATABASE_URL="postgresql://hrms_app:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/verify-rls.mjs'
-  if ($LASTEXITCODE -ne 0) { throw 'the isolation proof failed on the restored instance' }
+    -Command "export DATABASE_URL=`"postgresql://`${DB_USERNAME}:`${MASTER_PASSWORD}@`${DB_HOST}:`${DB_PORT}/`${DB_NAME}?${tls}`"; export APP_DATABASE_URL=`"postgresql://hrms_app:`${DB_PASSWORD}@`${DB_HOST}:`${DB_PORT}/`${DB_NAME}?${tls}`"; node db/scripts/verify-rls.mjs"
+  if ($LASTEXITCODE -ne 0) {
+    throw 'the isolation proof did not pass on the restored instance. If the log shows a TLS or connection error, the proof never ran - that is a failed drill, not a failed proof.'
+  }
   Write-Host ("  isolation proof passed after {0:n0}s" -f ((Get-Date) - $t3).TotalSeconds)
 
   $checksOk = $true

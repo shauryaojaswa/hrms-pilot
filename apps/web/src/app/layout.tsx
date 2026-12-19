@@ -84,6 +84,12 @@ const jsonLd = (SITE: string) => ({
         availableLanguage: ['en'],
         areaServed: 'IN',
       },
+      // One external profile, and only one: this project's public source
+      // repository. `json-ld-entity-linking` scores higher with two or more
+      // hosts listed here, but inventing a social profile that does not exist
+      // would make the structured data a lie - and structured data that lies
+      // is worse than structured data that is merely short. If the project
+      // ever gets a real second presence, add it here.
       sameAs: ['https://github.com/shauryaojaswa/hrms-pilot'],
     },
     {

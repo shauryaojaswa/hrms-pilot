@@ -464,6 +464,156 @@ console.log('\n6. THE BEHAVIOUR (the cookie, the refusal, the origin)');
 }
 
 // ---------------------------------------------------------------------------
+// 7. THE AGENT-FACING SURFACE (what a reader with no JavaScript gets).
+//
+// These are the things an agent, a crawler or a script depends on. They are
+// checked here because nothing else does: the browser journeys all run
+// JavaScript, so a regression that empties the server-rendered text or breaks
+// the Markdown answers would pass every other suite silently.
+// ---------------------------------------------------------------------------
+console.log('\n7. THE AGENT-FACING SURFACE');
+{
+  // The entry page must carry real text without any JavaScript. A shell that
+  // renders "Loading" on the server is worth nothing to a reader that does
+  // not run scripts - which is what an agent is.
+  const home = await probe(`${edge}/`);
+  const text = home.text
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  record(
+    'agent',
+    'the entry page has real text without JavaScript',
+    home.status === 200 && text.length > 500,
+    `HTTP ${home.status}, ${text.length} characters`,
+  );
+  record(
+    'agent',
+    'the entry page has a top-level heading',
+    /<h1[\s>]/i.test(home.text),
+    /<h1[\s>]/i.test(home.text) ? '<h1> present' : 'no <h1> in the server HTML',
+  );
+
+  // A client that asks for Markdown gets Markdown - the same page as prose.
+  const md = await probe(`${edge}/`, { headers: { accept: 'text/markdown' } });
+  record(
+    'agent',
+    'the entry page answers a Markdown request with Markdown',
+    md.status === 200 && /text\/markdown/i.test(md.type),
+    `HTTP ${md.status}, ${md.type || 'no content-type'}`,
+  );
+  record(
+    'agent',
+    'the Markdown answer says Vary: Accept (a cache cannot swap them)',
+    /accept/i.test(md.headers.get('vary') ?? ''),
+    md.headers.get('vary') || 'no Vary header',
+  );
+
+  // A 404 explains itself in Markdown to a client that asked for Markdown.
+  const missing = await probe(`${edge}/zzz-deployed-check-missing`, {
+    headers: { accept: 'text/markdown' },
+  });
+  record(
+    'agent',
+    'a missing address answers Markdown with a Markdown explanation',
+    missing.status === 404 &&
+      /text\/markdown/i.test(missing.type) &&
+      missing.text.trim().length >= 20,
+    `HTTP ${missing.status}, ${missing.type || 'no content-type'}, ${missing.text.trim().length} chars`,
+  );
+  // ...and still serves an HTML error page to a browser.
+  const missingHtml = await probe(`${edge}/zzz-deployed-check-missing`);
+  record(
+    'agent',
+    'a missing address still answers a browser with HTML',
+    missingHtml.status === 404 && /text\/html/i.test(missingHtml.type),
+    `HTTP ${missingHtml.status}, ${missingHtml.type || 'no content-type'}`,
+  );
+
+  // The discovery documents an agent reads first.
+  for (const [path, wanted] of [
+    ['/llms.txt', /text\/plain|text\/markdown/i],
+    ['/agents.md', /text\/plain|text\/markdown/i],
+    ['/index.md', /text\/plain|text\/markdown/i],
+    ['/robots.txt', /text\/plain/i],
+    ['/sitemap.xml', /xml/i],
+  ]) {
+    const r = await probe(`${edge}${path}`);
+    record(
+      'agent',
+      `${path} is published`,
+      r.status === 200 && wanted.test(r.type) && r.text.trim().length > 0,
+      `HTTP ${r.status}, ${r.type || 'no content-type'}, ${r.text.trim().length} chars`,
+    );
+  }
+
+  // The ARD catalogue has to be valid JSON with entries whose identifiers are
+  // anchored to the host that served them, or a registry rejects them.
+  const ard = await probe(`${edge}/.well-known/ard.json`);
+  let ardEntries = [];
+  let ardProblem = ard.status === 200 ? 'not JSON' : `HTTP ${ard.status}`;
+  if (ard.status === 200) {
+    try {
+      const parsed = JSON.parse(ard.text);
+      ardEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+      ardProblem = `${ardEntries.length} entries`;
+    } catch (e) {
+      ardProblem = `not JSON: ${String(e?.message ?? e).slice(0, 60)}`;
+    }
+  }
+  record('agent', 'the ARD catalogue is published and parses', ardEntries.length > 0, ardProblem);
+  const publisher = host.toLowerCase().replace(/:\d+$/, '');
+  const anchored = ardEntries.filter((e) =>
+    new RegExp(`^urn:air:${publisher.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`, 'i').test(
+      e.identifier ?? '',
+    ),
+  );
+  record(
+    'agent',
+    'every ARD identifier is anchored to this host',
+    ardEntries.length > 0 && anchored.length === ardEntries.length,
+    `${anchored.length}/${ardEntries.length} anchored to ${publisher}`,
+  );
+
+  // The trust pages: a reader deciding whether to trust this product reads
+  // these three, and each has to say something.
+  for (const page of ['/about', '/contact', '/privacy']) {
+    const r = await probe(`${edge}${page}`);
+    const t = r.text
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    record(
+      'agent',
+      `${page} has real content without JavaScript`,
+      r.status === 200 && t.length >= 500,
+      `HTTP ${r.status}, ${t.length} characters`,
+    );
+  }
+
+  // A product route reached without a session must EXPLAIN itself, not render
+  // an empty shell - that is the difference between "here is what this is" and
+  // "Loading".
+  for (const route of ['/payroll', '/employees', '/audit']) {
+    const r = await probe(`${edge}${route}`);
+    const t = r.text
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    record(
+      'agent',
+      `${route} explains itself without a session`,
+      r.status === 200 && t.length >= 500,
+      `HTTP ${r.status}, ${t.length} characters`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The summary.
 // ---------------------------------------------------------------------------
 const failed = results.filter((r) => !r.ok);
