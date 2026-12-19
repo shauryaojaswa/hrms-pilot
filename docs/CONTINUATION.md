@@ -585,6 +585,45 @@ and the API answers 401. What is known, and what has been ruled out:
   comparison in `resolveFromCookie` is the bug. **This was not run - the AWS session had expired,
   and re-authenticating needs the root-user console sign-in.**
 
+### Resuming the three AWS-dependent steps
+
+The `aws login` session on this machine expired and the AWS CLI needs the **root user's**
+console sign-in to get a new one (the account has multi-session disabled, so a console session
+does not carry over). Run this in a terminal:
+
+```sh
+aws login      # opens the browser; sign in as the root user
+```
+
+Then, in one pass:
+
+```sh
+# 1. Deploy the two API fixes (the probe timeout that never worked, and the
+#    no_session error code).
+.\infra\scripts\push-images.ps1 -ApiBaseUrl 'https://d2fra7jilxrhj8.cloudfront.net'
+#    -> put the printed tag in infra/terraform/envs/prod.tfvars, then:
+terraform -chdir=infra/terraform apply -auto-approve '-var-file=envs/prod.tfvars'
+
+# 2. The RDS restore drill, to an actual pass. It snapshots, restores to a NEW
+#    instance, compares row for row, re-runs the isolation proof on the copy,
+#    and deletes both.
+.\infra\scripts\restore-drill-rds.ps1
+
+# 3. The session-cookie bisection. It reads the session secret, takes a live
+#    session row, mints the cookie exactly the way the API mints it, and asks
+#    the DEPLOYED API who it is - without ever printing the secret. The same
+#    run also proves a failed payroll run can record that it failed.
+.\tools\session-probe\run.ps1
+
+# 4. Prove it all again.
+node tools\deployed-check.mjs
+npx --yes agentrail-cli@0.3.1 check https://d2fra7jilxrhj8.cloudfront.net
+```
+
+**Note on the quoted `-var-file=...`:** Windows PowerShell 5.1 splits an unquoted
+`-flag=value` argument at the `=`, and Terraform then reads `envs/prod` as a plan file. The
+quotes are required.
+
 ### What is not claimed
 
 The pilot is deployed, monitored in every way that does not need a human, and exercised by 26
