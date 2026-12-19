@@ -1,0 +1,1394 @@
+[
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 22,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 22,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 95,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 96,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 99,
+    "rule_name": "disallowed-unique-constraint",
+    "message": "adding a `unique` constraint requires an `access exclusive` lock which blocks reads and writes to the table while the index is built"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 141,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 168,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 197,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 199,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 208,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0001_platform.sql",
+    "line": 214,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 9,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 9,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 22,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 41,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 53,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 65,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 98,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 99,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 123,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 149,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 164,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0002_workforce.sql",
+    "line": 188,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 4,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 4,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 35,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 36,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 48,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 49,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 50,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 51,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 52,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 54,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 70,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 101,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 114,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 115,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0003_attendance.sql",
+    "line": 124,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 6,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 6,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 23,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 27,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 43,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 44,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 76,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 99,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 123,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 128,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 129,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0004_payroll.sql",
+    "line": 184,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0005_payroll_lines_signed_informational.sql",
+    "line": 7,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0005_payroll_lines_signed_informational.sql",
+    "line": 7,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0005_payroll_lines_signed_informational.sql",
+    "line": 7,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0005_payroll_lines_signed_informational.sql",
+    "line": 8,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0006_attendance_day_status_vocabulary.sql",
+    "line": 7,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0006_attendance_day_status_vocabulary.sql",
+    "line": 7,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0006_attendance_day_status_vocabulary.sql",
+    "line": 7,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0006_attendance_day_status_vocabulary.sql",
+    "line": 8,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0007_rule_pack_notes.sql",
+    "line": 4,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0007_rule_pack_notes.sql",
+    "line": 4,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 15,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 15,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 20,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 21,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 136,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 144,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0008_worker_and_outbox_hardening.sql",
+    "line": 148,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0009_tds_declarations.sql",
+    "line": 12,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0009_tds_declarations.sql",
+    "line": 12,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0009_tds_declarations.sql",
+    "line": 23,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0009_tds_declarations.sql",
+    "line": 45,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0009_tds_declarations.sql",
+    "line": 48,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 14,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 14,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 43,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 44,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 69,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 70,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 92,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 94,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0010_disbursement_and_notifications.sql",
+    "line": 96,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0011_payroll_statements_result.sql",
+    "line": 9,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0011_payroll_statements_result.sql",
+    "line": 9,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0012_legal_entity_esi_code.sql",
+    "line": 3,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0012_legal_entity_esi_code.sql",
+    "line": 3,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0013_employees_list_index.sql",
+    "line": 5,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0013_employees_list_index.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `share` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0013_employees_list_index.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0014_payroll_run_manifest_and_gates.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0014_payroll_run_manifest_and_gates.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0014_payroll_run_manifest_and_gates.sql",
+    "line": 20,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0014_payroll_run_manifest_and_gates.sql",
+    "line": 37,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0014_payroll_run_manifest_and_gates.sql",
+    "line": 41,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0015_payment_obligations.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0015_payment_obligations.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0015_payment_obligations.sql",
+    "line": 22,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0015_payment_obligations.sql",
+    "line": 22,
+    "rule_name": "adding-foreign-key-constraint",
+    "message": "adding a foreign key constraint requires a table scan and a `share row exclusive` lock on both tables, which blocks writes to each table"
+  },
+  {
+    "file": "db\\migrations\\0015_payment_obligations.sql",
+    "line": 25,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0016_payroll_run_superseded_status.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0016_payroll_run_superseded_status.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0016_payroll_run_superseded_status.sql",
+    "line": 1,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0016_payroll_run_superseded_status.sql",
+    "line": 3,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0020_attendance_lock_enforced.sql",
+    "line": 8,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0020_attendance_lock_enforced.sql",
+    "line": 8,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0021_attendance_lock_strict.sql",
+    "line": 8,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0021_attendance_lock_strict.sql",
+    "line": 8,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0022_identity_sessions.sql",
+    "line": 20,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0022_identity_sessions.sql",
+    "line": 20,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0022_identity_sessions.sql",
+    "line": 43,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0022_identity_sessions.sql",
+    "line": 44,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0022_identity_sessions.sql",
+    "line": 71,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0023_reconciliation.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0023_reconciliation.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0023_reconciliation.sql",
+    "line": 16,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0023_reconciliation.sql",
+    "line": 37,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0024_salary_revisions.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0024_salary_revisions.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0024_salary_revisions.sql",
+    "line": 20,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 2,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 2,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 2,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 3,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 4,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 9,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0026_worker_payroll_runs.sql",
+    "line": 11,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0027_midmonth_exit.sql",
+    "line": 7,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0027_midmonth_exit.sql",
+    "line": 7,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0027_midmonth_exit.sql",
+    "line": 7,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0027_midmonth_exit.sql",
+    "line": 9,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0028_compliance_calendar.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0028_compliance_calendar.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0028_compliance_calendar.sql",
+    "line": 47,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0028_compliance_calendar.sql",
+    "line": 50,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0028_compliance_calendar.sql",
+    "line": 52,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0029_reclaim_expired_leases.sql",
+    "line": 14,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0029_reclaim_expired_leases.sql",
+    "line": 14,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 6,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 7,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 21,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 34,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0030_loans.sql",
+    "line": 35,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0031_reimbursements.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0031_reimbursements.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 8,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 23,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 31,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 44,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0032_privacy.sql",
+    "line": 60,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 2,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 2,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 9,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 10,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 33,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0033_leave.sql",
+    "line": 34,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 3,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 3,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 7,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 9,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 22,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0034_device_ingestion.sql",
+    "line": 28,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 1,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 3,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 17,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 27,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 37,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 38,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 47,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0035_release.sql",
+    "line": 51,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0036_employee_email.sql",
+    "line": 11,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0036_employee_email.sql",
+    "line": 11,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 14,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 15,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 27,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 28,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 42,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 46,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0037_regularization.sql",
+    "line": 49,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0038_encrypt_identifiers.sql",
+    "line": 6,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0038_encrypt_identifiers.sql",
+    "line": 6,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0038_encrypt_identifiers.sql",
+    "line": 87,
+    "rule_name": "ban-drop-function",
+    "message": "dropping a function may break existing clients"
+  },
+  {
+    "file": "db\\migrations\\0039_shift_rosters.sql",
+    "line": 8,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0039_shift_rosters.sql",
+    "line": 8,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0039_shift_rosters.sql",
+    "line": 16,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0039_shift_rosters.sql",
+    "line": 26,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0039_shift_rosters.sql",
+    "line": 27,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0040_access_scope.sql",
+    "line": 4,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0040_access_scope.sql",
+    "line": 4,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0040_access_scope.sql",
+    "line": 5,
+    "rule_name": "adding-foreign-key-constraint",
+    "message": "adding a foreign key constraint requires a table scan and a `share row exclusive` lock on both tables, which blocks writes to each table"
+  },
+  {
+    "file": "db\\migrations\\0040_access_scope.sql",
+    "line": 7,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0040_access_scope.sql",
+    "line": 11,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0041_bonus_gratuity.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0041_bonus_gratuity.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0041_bonus_gratuity.sql",
+    "line": 1,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0041_bonus_gratuity.sql",
+    "line": 3,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0042_validation_reports.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0042_validation_reports.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0042_validation_reports.sql",
+    "line": 11,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0042_validation_reports.sql",
+    "line": 12,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0043_payroll_run_variance.sql",
+    "line": 7,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0043_payroll_run_variance.sql",
+    "line": 7,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0043_payroll_run_variance.sql",
+    "line": 26,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0043_payroll_run_variance.sql",
+    "line": 27,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0044_audit_search_index.sql",
+    "line": 5,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0044_audit_search_index.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `share` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0044_audit_search_index.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0044_audit_search_index.sql",
+    "line": 8,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0045_idempotency_keys.sql",
+    "line": 1,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0045_idempotency_keys.sql",
+    "line": 1,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0045_idempotency_keys.sql",
+    "line": 6,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0045_idempotency_keys.sql",
+    "line": 12,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0046_rate_limits.sql",
+    "line": 5,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0046_rate_limits.sql",
+    "line": 5,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0046_rate_limits.sql",
+    "line": 10,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db\\migrations\\0046_rate_limits.sql",
+    "line": 14,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0047_manager_scope.sql",
+    "line": 3,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0047_manager_scope.sql",
+    "line": 3,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0047_manager_scope.sql",
+    "line": 17,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0047_onboarding_templates.sql",
+    "line": 3,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0047_onboarding_templates.sql",
+    "line": 3,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0047_onboarding_templates.sql",
+    "line": 14,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db\\migrations\\0048_payroll_run_failed_status.sql",
+    "line": 28,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0048_payroll_run_failed_status.sql",
+    "line": 28,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
+  },
+  {
+    "file": "db\\migrations\\0048_payroll_run_failed_status.sql",
+    "line": 28,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0048_payroll_run_failed_status.sql",
+    "line": 30,
+    "rule_name": "constraint-missing-not-valid",
+    "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  }
+]

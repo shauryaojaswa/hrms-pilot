@@ -29,6 +29,91 @@ jobs:
       - name: Tests
         run: npx vitest run apps/api/test/unit
 
+  # The payroll engine is a pure function over money, and money is bigint
+  # paise. A property test is a statement about EVERY input rather than one
+  # hand-picked case: the paise rounding, the loss-of-pay factor, the
+  # overtime rate, the PF / ESI / TDS thresholds and the totals all have to
+  # hold for the cases fast-check generates. When one of them breaks,
+  # fast-check SHRINKS the input to the smallest one that still breaks it.
+  property-tests:
+    name: Property tests (fast-check)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Property tests
+        run: npm run test:property:fastcheck
+
+  # squawk lints the SQL migrations for lock-taking DDL. On a live RDS
+  # Postgres a plain CREATE INDEX takes a SHARE lock and blocks writes for
+  # the length of the migration; on payroll_lines that is a payroll outage.
+  # The existing backlog is baselined (never rewritten — an applied migration
+  # is immutable), and the gate fails on any NEW finding.
+  migrations:
+    name: Migration lint (squawk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint the migrations
+        run: npm run db:lint
+
+  # Two static gates. Semgrep forbids the tenancy escape hatches — withPlatform()
+  # outside platform administration, and setting app.tenant_id by hand instead
+  # of going through DatabaseService.withTenant(). Gitleaks looks for a
+  # credential in the history or in the index.
+  static-gates:
+    name: Tenancy + secret gates (semgrep + gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # gitleaks scans the committed history: a shallow clone would hide
+          # everything but the last commit.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install semgrep
+        run: pip install semgrep==1.190.0
+
+      - name: Tenancy gate
+        run: npm run lint:tenancy
+
+      - name: Install gitleaks
+        run: npm run secrets:install
+
+      - name: Secret gate
+        run: npm run lint:secrets
+
   web:
     name: Web typecheck + build
     runs-on: ubuntu-latest
@@ -187,11 +272,6 @@ jobs:
     name: Dependency scan
     runs-on: ubuntu-latest
     steps:
-  dependencies:
-    name: Dependency scan
-    runs-on: ubuntu-latest
-    steps:
-    steps:
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -299,7 +379,7 @@ jobs:
     name: Deploy (OIDC) - build & push all images
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [verify, web, db-verify, containers, terraform]
+    needs: [verify, web, db-verify, containers, terraform, property-tests, migrations, static-gates]
     permissions:
       id-token: write
       contents: read

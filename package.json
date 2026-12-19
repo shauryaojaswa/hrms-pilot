@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:golden": "vitest run packages/payroll-engine/test/golden",
     "test:property": "vitest run packages/payroll-engine/test/property",
+    "test:property:fastcheck": "vitest run packages/payroll-engine/test/property packages/money/test/money.property.test.ts",
     "typecheck": "tsc -b --pretty",
     "typecheck:web": "tsc -p apps/web/tsconfig.json --noEmit",
     "typecheck:all": "npm run typecheck && npm run typecheck:web && npm run typecheck:e2e",
@@ -23,11 +24,18 @@
     "db:verify": "node db/scripts/verify-rls.mjs",
     "db:seed:demo": "node db/scripts/seed-demo.mjs",
     "db:seed:demo:reset": "node db/scripts/seed-demo.mjs --reset",
+    "db:lint": "node tools/testing/squawk-lint.mjs",
+    "db:lint:baseline": "node tools/testing/squawk-lint.mjs --write-baseline",
+    "lint:tenancy": "node tools/testing/semgrep-lint.mjs",
+    "lint:secrets": "node tools/testing/gitleaks-scan.mjs",
+    "secrets:install": "node tools/testing/install-gitleaks.mjs",
     "typecheck:e2e": "tsc -p apps/web/tsconfig.e2e.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "fast-check": "^5.0.1",
     "pg": "^8.23.1",
+    "squawk-cli": "^2.75.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },

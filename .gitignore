@@ -53,3 +53,8 @@ apps/web/e2e/.build.lock
 # The learner's own course material: it lives on this machine, not in the
 # repository. Updated in place as the build moves; never committed.
 learn/
+
+# The gitleaks binary installed by `npm run secrets:install`. It is a release
+# artefact, not source: the pinned version lives in
+# tools/testing/install-gitleaks.mjs.
+tools/testing/.bin/

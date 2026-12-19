@@ -1,0 +1,26 @@
+# Gitleaks configuration for the HRMS repository.
+#
+# The default ruleset is used unchanged; this file only says what is NOT a
+# secret in THIS repository, and each exclusion says why.
+#
+# The gate is `npm run lint:secrets`:
+#   • gitleaks git  — the committed history, against a baseline of the findings
+#                     that are already in it (tools/testing/gitleaks/baseline.json).
+#   • gitleaks git --staged — what is about to be committed.
+#
+# A NEW secret in any commit, or in the index, fails the build.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Next.js build output. The webpack and Next.js manifests carry generated keys (previewModeSigningKey, encryption.key) that are build artefacts, not credentials. They were committed once, by accident, and the .next directory is gitignored now."
+paths = [
+  '''(^|/)apps/web/\.next(/|$)''',
+]
+
+[[allowlists]]
+description = "A form field name, not a key. apps/web/src/app/employees/_components/validation.ts lists the TDS claim fields; 'section80CCD1B' is the section 80CCD(1B) claim."
+regexTarget = "secret"
+regexes = [
+  '''^section80CCD1B$''',
+]

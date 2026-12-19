@@ -1,0 +1,190 @@
+# Semgrep rules: the multi-tenancy escape hatches.
+#
+# This repository has ONE blessed path to the database:
+#
+#   DatabaseService.withTenant(tenantId, fn)
+#     → opens a transaction on the APP pool
+#     → issues SELECT set_config('app.tenant_id', '<uuid>', true)
+#     → Postgres' row-level security decides what the query can see
+#
+# There is no way to reach the app pool without a tenant context, and the
+# context is transaction-local, so a pooled connection can never carry one
+# request's tenant into the next request's query.
+#
+# Two things break that guarantee:
+#
+#   1. withPlatform() — the OWNER pool. It bypasses RLS entirely. It is
+#      legitimate for platform administration (provisioning a tenant, seeding
+#      global rule-packs) and illegitimate everywhere else, because an owner
+#      query cannot see a tenant boundary.
+#
+#   2. Setting the tenant context BY HAND. A hand-set context is a context
+#      that was not validated, not transaction-local, and not checked against
+#      the caller's identity. Worse, a session-scoped set_config(..., false)
+#      LEAKS: the setting outlives the transaction and the next request on
+#      that pooled connection inherits the previous request's tenant.
+#
+# These rules make both mistakes a build failure instead of a code review
+# question. ERROR rules are the gate; WARNING rules are reported but do not
+# fail the build.
+#
+# Run with: npm run lint:tenancy
+#
+# Two implementation notes, both learned the hard way:
+#
+#   • `pattern-regex` is used at the rule level (a lone `pattern-regex` inside
+#     a `patterns:` list does not match) and the YAML block scalars use `|-`
+#     so the trailing newline is stripped — a regex that ends in a newline
+#     matches nothing.
+#
+#   • The SQL rules are scoped with `pattern-inside` a STRING LITERAL. The
+#     tenant context can only be set from SQL text, and scoping to a string
+#     means a mention of set_config in a COMMENT (the module header of
+#     packages/payroll-runner/src/persist.ts explains that the CALLER owns the
+#     transaction) is documentation, not a call.
+---
+rules:
+  # ───────────────────────── The gate ─────────────────────────
+
+  - id: hrms-tenancy-platform-access-outside-admin
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      withPlatform() runs on the OWNER pool, which bypasses row-level security.
+      Outside platform administration this is a cross-tenant read waiting to
+      happen. Use withTenant() with the caller's tenant id.
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: HIGH
+    pattern: $DB.withPlatform(...)
+    paths:
+      exclude:
+        # The definition itself.
+        - apps/api/src/db/database.service.ts
+        # Platform administration is the one sanctioned caller.
+        - apps/api/src/admin/**
+
+  - id: hrms-tenancy-manual-tenant-context
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      The tenant context is owned by DatabaseService.withTenant(). Setting
+      app.tenant_id by hand means the context was not validated as a uuid, was
+      not tied to the caller's identity, and was not proved to be
+      transaction-local. Use withTenant().
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern-inside: "'...'"
+          - pattern-inside: '"..."'
+          - pattern-inside: "`...`"
+      - pattern-regex: |-
+          set_config\(\s*'app\.tenant_id'
+    paths:
+      exclude:
+        # The blessed implementation.
+        - apps/api/src/db/database.service.ts
+        # The worker is a separate process with its own pool and its own
+        # transaction-scoped tenant context (WorkerDatabase.withTenant). It
+        # sets the context transaction-locally, exactly as the API does.
+        - apps/worker/src/main.ts
+        # Tests and tools set the context deliberately to PROVE the isolation.
+        - '**/test/**'
+        - '**/*.test.ts'
+        - db/scripts/**
+        - tests/**
+
+  - id: hrms-tenancy-session-scoped-tenant-context
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      set_config('app.tenant_id', ..., false) sets the context for the whole
+      SESSION, not the transaction. On a pooled connection the setting outlives
+      the transaction and the next request inherits this tenant. The third
+      argument must be true (transaction-local).
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern-inside: "'...'"
+          - pattern-inside: '"..."'
+          - pattern-inside: "`...`"
+      - pattern-regex: |-
+          set_config\(\s*'app\.tenant_id'\s*,[^;]{0,400}?,\s*false\s*\)
+    paths:
+      exclude:
+        - '**/test/**'
+        - '**/*.test.ts'
+
+  - id: hrms-tenancy-raw-set-tenant-context
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      SET / SET LOCAL app.tenant_id writes the tenant context directly. The
+      context belongs to DatabaseService.withTenant(), which validates the
+      tenant id and makes the setting transaction-local.
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern-inside: "'...'"
+          - pattern-inside: '"..."'
+          - pattern-inside: "`...`"
+      - pattern-regex: |-
+          (?i)\bset\s+(local\s+)?app\.tenant_id\b
+    paths:
+      exclude:
+        - '**/test/**'
+        - '**/*.test.ts'
+
+  # ───────────────────────── Reported, not fatal ─────────────────────────
+
+  - id: hrms-tenancy-direct-pool-outside-database-service
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A connection pool created outside DatabaseService is a pool that can be
+      used without a tenant context. The rate-limit counters are platform state
+      and are deliberately read with the owner role; every other module should
+      go through DatabaseService.
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: MEDIUM
+    pattern: new pg.Pool(...)
+    paths:
+      exclude:
+        - apps/api/src/db/database.service.ts
+        - apps/worker/src/main.ts
+        - '**/test/**'
+        - '**/*.test.ts'
+
+  - id: hrms-tenancy-identity-context-outside-session
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      withIdentity() / withTenantIdentity() set an identity context that
+      deliberately has NO tenant context. That is correct for the session
+      store and suspicious everywhere else.
+    metadata:
+      category: correctness
+      technology: [postgres, row-level-security]
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $DB.withIdentity(...)
+      - pattern: $DB.withTenantIdentity(...)
+    paths:
+      exclude:
+        - apps/api/src/db/database.service.ts
+        # The session store IS the identity context.
+        - apps/api/src/session/**
+        - '**/test/**'
+        - '**/*.test.ts'

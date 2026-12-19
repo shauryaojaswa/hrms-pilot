@@ -1,0 +1,28 @@
+# Squawk configuration for the HRMS migrations.
+#
+# Read automatically when squawk is run from the repository root; the lint
+# script also passes it explicitly with --config so the behaviour never
+# depends on the working directory.
+#
+# `assume_in_transaction` is deliberately LEFT AT ITS DEFAULT (false).
+#
+# db/scripts/migrate.mjs does wrap each migration file in a transaction, and
+# with `assume_in_transaction = true` squawk would stop reporting
+# `require-concurrent-index-creation` — because CREATE INDEX CONCURRENTLY
+# cannot run inside a transaction block. That would silence exactly the
+# finding that matters most: 82 plain CREATE INDEX statements in this
+# repository take a SHARE lock on a live table and block INSERT/UPDATE/DELETE
+# for the length of the migration. The finding is real whether or not the
+# advice ("use CONCURRENTLY") can be followed inside the same transaction — a
+# non-concurrent index has to move to its own migration, outside one.
+#
+# `excluded_rules = ["prefer-robust-stmts"]`
+#   This rule says "missing `if not exists`" and "missing transaction". The
+#   migration runner applies every file inside a transaction and records a
+#   checksum in schema_migrations, so a half-applied file can never be
+#   re-applied and never needs to be. The advice does not apply here.
+#
+# Nothing else is excluded. The existing backlog is BASELINED (see
+# tools/testing/squawk/baseline.json), not silenced: a NEW migration that
+# takes a lock on a live table fails the gate.
+excluded_rules = ["prefer-robust-stmts"]
