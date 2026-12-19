@@ -152,15 +152,33 @@ either fails the build.
 ### The one finding that is already in the history
 
 The baseline is not empty, and that is worth saying out loud: on **18
-December 2026** (commit `4e72eb56`) an `HRMS_IDENTIFIER_ENCRYPTION_KEY` was
-committed to `.github/workflows/ci.yml` and removed again later. It is a real
-key, and it is still in the history of every clone of this repository.
+December 2026** (commit `4e72eb5`) an `HRMS_IDENTIFIER_ENCRYPTION_KEY` was
+committed to `.github/workflows/ci.yml` and removed again later. It cannot be
+removed without rewriting every commit after it, so it is baselined rather
+than deleted.
 
-It cannot be removed without rewriting every commit after it, so it is
-baselined — and it has to be **rotated** instead. The local
-`infra/docker-compose.local.env` already carries a different value, so the
-local stack is rotated; whether the deployed environment was rotated at the
-same time is a question for whoever holds the deploy credentials.
+**It is not a real credential.** The value is the base64 of the ASCII string
+`ciphertextifier-key-not-used-in-production` - 39 bytes, which is not even the
+32-byte key the application requires. It is a self-describing placeholder
+wired into a CI smoke test so the container would start. The gate caught it,
+which is what the gate is for: a real key would have looked exactly the same
+and been treated the same way.
+
+This was checked against the live deployment rather than assumed - no deployed
+secret in AWS Secrets Manager contains the placeholder, so nothing has to be
+rotated. The check is reproducible:
+
+```sh
+aws secretsmanager list-secrets --query 'SecretList[].Name' --output text \
+  | tr '\t' '\n' | grep -E 'session|database|identifier' \
+  | xargs -I{} aws secretsmanager get-secret-value --secret-id {} \
+      --query 'SecretString' --output text \
+  | grep -c 'ciphertextifier-key-not-used-in-production'   # 0
+```
+
+The placeholder stays baselined because the point of the gate is to fail on
+the NEXT secret, and the gate cannot tell a placeholder from a key. Deleting
+the finding would teach it to ignore this shape.
 
 ---
 

@@ -13,11 +13,12 @@
  *   • gitleaks git --staged — what is about to be committed.
  *
  * A NEW secret in any commit, or in the index, fails the run. The baseline
- * exists because this repository's history already contains one: an
- * identifier-encryption key that was committed on 18 December 2026 and
- * removed later. History cannot be rewritten without rewriting every commit
- * after it, so the finding is baselined and ROTATED instead — and it is
- * reported here so the rotation is a decision someone actually made.
+ * exists because this repository's history already contains one thing that
+ * LOOKS like a key: an `HRMS_IDENTIFIER_ENCRYPTION_KEY` committed on 18
+ * December 2026 and removed later. It is a self-describing placeholder
+ * (`ciphertextifier-key-not-used-in-production`), not a credential - but the
+ * gate cannot tell a placeholder from a key and should not try. It stays
+ * baselined so that the NEXT finding fails the run.
  *
  * Usage:
  *   node tools/testing/gitleaks-scan.mjs
