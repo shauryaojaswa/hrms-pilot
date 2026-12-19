@@ -167,7 +167,7 @@ export default function ReconciliationPage() {
             ))}
           </tbody>
         </Table>
-        {diffs.length === 0 && <p className="text-sm text-gray-500 mt-2">No differences.</p>}
+        {diffs.length === 0 && <p className="text-sm text-[var(--muted)] mt-2">No differences.</p>}
       </Card>
     </div>
   );

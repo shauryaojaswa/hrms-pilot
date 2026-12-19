@@ -67,7 +67,7 @@ export default function CompliancePage() {
   return (
     <div className="p-4 space-y-4">
       <h1 className="text-xl font-semibold">Compliance calendar</h1>
-      <p className="text-sm text-gray-500">File formats are unverified against the portals; this records what the operator declares.</p>
+      <p className="text-sm text-[var(--muted)]">File formats are unverified against the portals; this records what the operator declares.</p>
       {error && <ErrorBanner message={error} />}
       {loading ? <Skeleton className="h-12" /> : items.length === 0 ? (
         <EmptyState title="No obligations due" description="Run payroll for the period first." />

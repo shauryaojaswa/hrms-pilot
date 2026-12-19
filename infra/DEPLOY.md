@@ -179,6 +179,29 @@ Cognito's hosted domain is a Terraform output. The OAuth callback must be the
 exchanges the authorisation code for tokens and creates the session; it then
 redirects the browser to the web app's `/auth/callback`.
 
+### The identity provider's settings
+
+The API reads these (see `apps/api/src/auth/cognito-verifier.ts` and
+`apps/api/src/session/session.service.ts`):
+
+| Variable | What it is |
+|---|---|
+| `COGNITO_USER_POOL_ID` | the pool id; the region is taken from its prefix |
+| `COGNITO_CLIENT_ID` | the SPA app client (public, no secret, PKCE) |
+| `COGNITO_DOMAIN` | the hosted UI's base URL - the **browser** opens `<domain>/oauth2/authorize` |
+| `COGNITO_ISSUER` | the `iss` claim the token must carry, and what the API compares it against |
+| `COGNITO_JWKS_URL` | where the API fetches the signing keys. Defaults to `<issuer>/.well-known/jwks.json` |
+| `COGNITO_TOKEN_URL` | where the API exchanges the code. Defaults to `<domain>/oauth2/token` |
+| `COGNITO_REDIRECT_URI` | the callback. Defaults to `<API_PUBLIC_URL>/v1/auth/callback` |
+
+**Why the last two are separate:** behind a load balancer the browser and the
+API reach the provider by different names, and the ISSUER is only ever
+compared as a string. In the deployed shape all three are the provider's own
+address and the defaults are right; in the local stack (ADR-018) the browser
+uses `localhost` and the API uses the service name inside the network. One
+issuer, two addresses - and the check that proves it (`tools/production-signin-check.mjs`)
+runs the whole flow in a browser.
+
 ---
 
 ## If something goes wrong

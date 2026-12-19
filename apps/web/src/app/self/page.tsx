@@ -86,10 +86,10 @@ export default function SelfPage() {
         <h2 className="font-medium mb-2">Who I am</h2>
         {employee ? (
           <div className="space-y-1 text-sm">
-            <div><span className="text-gray-500">Employee code:</span> {employee.employeeCode}</div>
-            <div><span className="text-gray-500">Name:</span> {employee.fullName}</div>
-            <div><span className="text-gray-500">Date of joining:</span> {employee.dateOfJoining}</div>
-            <div><span className="text-gray-500">Status:</span> <Badge>{employee.status}</Badge></div>
+            <div><span className="text-[var(--muted)]">Employee code:</span> {employee.employeeCode}</div>
+            <div><span className="text-[var(--muted)]">Name:</span> {employee.fullName}</div>
+            <div><span className="text-[var(--muted)]">Date of joining:</span> {employee.dateOfJoining}</div>
+            <div><span className="text-[var(--muted)]">Status:</span> <Badge>{employee.status}</Badge></div>
           </div>
         ) : <EmptyState title="No employee record" />}
       </Card>
@@ -123,7 +123,7 @@ export default function SelfPage() {
         {attendance ? (
           <div className="text-sm space-y-1">
             {Object.entries(attendance?.summary ?? attendance).map(([k, v]) => (
-              <div key={k}><span className="text-gray-500">{k}:</span> {String(v)}</div>
+              <div key={k}><span className="text-[var(--muted)]">{k}:</span> {String(v)}</div>
             ))}
           </div>
         ) : <EmptyState title="No attendance data" />}
@@ -134,7 +134,7 @@ export default function SelfPage() {
         {leave ? (
           <div className="text-sm space-y-1">
             {Object.entries(leave).map(([k, v]) => (
-              <div key={k}><span className="text-gray-500">{k}:</span> {String(v)}</div>
+              <div key={k}><span className="text-[var(--muted)]">{k}:</span> {String(v)}</div>
             ))}
           </div>
         ) : <EmptyState title="No leave data" />}
@@ -156,7 +156,7 @@ export default function SelfPage() {
         {tds ? (
           <div className="text-sm space-y-1">
             {Object.entries(tds).map(([k, v]) => (
-              <div key={k}><span className="text-gray-500">{k}:</span> {String(v)}</div>
+              <div key={k}><span className="text-[var(--muted)]">{k}:</span> {String(v)}</div>
             ))}
           </div>
         ) : <EmptyState title="No TDS declaration on file" />}

@@ -126,7 +126,7 @@ export default function AdminPage() {
   return (
     <div>
       <h1 className="text-xl font-semibold">Tenant administration</h1>
-      <p className="mt-1 text-sm text-gray-500">
+      <p className="mt-1 text-sm text-[var(--muted)]">
         Bind an external identity (the identity provider creates the account; here you record the binding, the roles and the scope). A user with hr.write and no employee or entity scope is unrestricted - that is what a tenant administrator is in this product, which has no dedicated tenant-admin role.
       </p>
 
@@ -183,7 +183,7 @@ export default function AdminPage() {
 
       <div className="mt-8">
         <h2 className="text-lg font-semibold">Feature flags</h2>
-        <p className="text-sm text-gray-500">Per-tenant switches. A flag nobody understands is a switch nobody dares to touch - each one is described below.</p>
+        <p className="text-sm text-[var(--muted)]">Per-tenant switches. A flag nobody understands is a switch nobody dares to touch - each one is described below.</p>
         <div className="card p-0 mt-3">
           <Table>
             <THead>

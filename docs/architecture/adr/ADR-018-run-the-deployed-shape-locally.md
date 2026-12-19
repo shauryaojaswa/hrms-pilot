@@ -42,6 +42,14 @@ certificate), and the identity provider is a local stand-in. Everything else - t
 production environment contract, the app role through the pooler, the worker as its
 own container, the production auth mode - is the deployed shape.
 
+**The one thing the local stack does NOT do is terminate TLS**, and it does not
+need to: the URLs are `http://`, but the session cookie is still marked **Secure**
+(production mode always marks it), and a browser enforces that on `localhost` -
+which is a trustworthy origin - so the browser DROPS it if the stack ever sends it
+over a connection that is not secure. The Secure-cookie behaviour is therefore
+exercised, not bypassed. The deployed stack terminates TLS at the load balancer,
+and the browser's rule is the same there.
+
 `infra/scripts/init-local-stack.ps1` is the one-time setup: the local secrets (in a
 gitignored file, because the repository holds no key), the images, a migrated and
 seeded database, and the stand-in.
