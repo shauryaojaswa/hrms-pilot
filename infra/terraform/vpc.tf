@@ -337,7 +337,7 @@ resource "aws_security_group" "pgbouncer" {
 
 resource "aws_security_group" "rds" {
   name        = "${local.name_prefix}-rds-sg"
-  description = "PostgreSQL 17: PgBouncer for the app role, the api tasks for the owner pool"
+  description = "PostgreSQL 17: only PgBouncer may connect"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -348,18 +348,41 @@ resource "aws_security_group" "rds" {
     security_groups = [aws_security_group.pgbouncer.id]
   }
 
-  # The api tasks talk to the database DIRECTLY for two things, and both need
-  # the owner role rather than the tenant role:
-  #
-  #   * the owner pool (platform operations: provisioning a tenant, seeding
-  #     global rule-packs) - it bypasses RLS by design;
-  #   * the rate-limit buckets (a pre-identity table with no tenant context,
-  #     so the app role cannot see it).
-  #
-  # Without this rule the deployed API could not open its owner pool at all:
-  # the database accepted the PgBouncer group and nothing else. The api group
-  # itself accepts traffic ONLY from the load balancer, so this does not
-  # open the database to the internet.
+  tags = {
+    Name = "${local.name_prefix}-rds-sg"
+  }
+}
+
+# A SECOND group on the database, for the api tasks.
+#
+# The api tasks talk to the database DIRECTLY for two things, and both need
+# the owner role rather than the tenant role:
+#
+#   * the owner pool (platform operations: provisioning a tenant, seeding
+#     global rule-packs) - it bypasses RLS by design;
+#   * the rate-limit buckets (a pre-identity table with no tenant context, so
+#     the app role cannot see it).
+#
+# Without this the deployed API could not open its owner pool at all: the
+# database accepted the PgBouncer group and nothing else. The api group
+# itself accepts traffic ONLY from the load balancer, so this does not open
+# the database to the internet.
+#
+# WHY A SECOND GROUP AND NOT A RULE ON THE FIRST
+#
+# A security group's `description` cannot be changed in place - EC2 has no
+# API for it - so editing it makes Terraform REPLACE the group, and replacing
+# a group that an RDS instance is attached to means detaching the instance's
+# network interface, which AWS refuses ("AuthFailure ... DetachNetworkInterface").
+# The instance's ENI belongs to RDS.
+#
+# A second group is added to `vpc_security_group_ids` IN PLACE, and the first
+# group keeps its true description: it really does only let PgBouncer in.
+resource "aws_security_group" "rds_api" {
+  name        = "${local.name_prefix}-rds-api-sg"
+  description = "PostgreSQL 17: the api tasks owner pool and rate limits"
+  vpc_id      = aws_vpc.main.id
+
   ingress {
     description     = "PostgreSQL from the api tasks (owner pool and rate limits)"
     from_port       = 5432
@@ -369,7 +392,7 @@ resource "aws_security_group" "rds" {
   }
 
   tags = {
-    Name = "${local.name_prefix}-rds-sg"
+    Name = "${local.name_prefix}-rds-api-sg"
   }
 }
 

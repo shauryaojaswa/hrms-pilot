@@ -95,8 +95,11 @@ resource "aws_db_instance" "main" {
   storage_encrypted     = true
   kms_key_id            = aws_kms_key.rds.arn
 
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = [aws_security_group.rds.id]
+  db_subnet_group_name = aws_db_subnet_group.main.name
+  # TWO groups: the pooler's (the app role) and the api tasks' (the owner
+  # pool and the rate-limit buckets). Adding a group to an RDS instance is an
+  # in-place change - unlike the groups' own descriptions.
+  vpc_security_group_ids = [aws_security_group.rds.id, aws_security_group.rds_api.id]
   parameter_group_name   = aws_db_parameter_group.main.name
 
   multi_az            = var.rds_multi_az

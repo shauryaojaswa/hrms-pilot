@@ -28,6 +28,22 @@ try {
   // a password with a quote in it cannot break the statement.
   await client.query(`SELECT set_config('hrms.role_name', $1, false)`, [role]);
   await client.query(`SELECT set_config('hrms.role_password', $1, false)`, [password]);
+
+  // CREATE and ALTER are not symmetric here.
+  //
+  // PostgreSQL 16 allows a role with CREATEROLE to CREATE a role with
+  // NOSUPERUSER - but it does NOT allow it to ALTER an existing role's
+  // superuser attribute: only a superuser may do that. The RDS master
+  // (hrms_admin) has CREATEROLE and is NOT a superuser, so the deployed
+  // `ALTER ROLE ... NOSUPERUSER` failed with:
+  //
+  //   ERROR: permission denied to alter role
+  //
+  // The attribute is already correct (the migration creates the role with
+  // NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE), so the ALTER only needs
+  // to grant LOGIN and set the password - and the security attributes are
+  // VERIFIED afterwards rather than assumed. A role that somehow ended up
+  // with the wrong attributes is a fail-closed error, not a warning.
   const { rows } = await client.query(`
     DO $do$
     BEGIN
@@ -37,17 +53,40 @@ try {
           current_setting('hrms.role_name'), current_setting('hrms.role_password'));
       ELSE
         EXECUTE format(
-          'ALTER ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE',
+          'ALTER ROLE %I LOGIN PASSWORD %L',
           current_setting('hrms.role_name'), current_setting('hrms.role_password'));
       END IF;
     END
     $do$
   `);
   void rows;
-  const check = await client.query('SELECT rolcanlogin, rolbypassrls, rolsuper FROM pg_roles WHERE rolname = $1', [role]);
+
+  const check = await client.query(
+    `SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole
+       FROM pg_roles WHERE rolname = $1`,
+    [role],
+  );
   const r = check.rows[0];
+  if (!r) throw new Error(`the app role "${role}" does not exist`);
+
+  // Fail closed: an app role that could bypass RLS, create roles or create
+  // databases would defeat every guarantee the database layer makes.
+  const wrong: string[] = [];
+  if (!r.rolcanlogin) wrong.push('NOLOGIN');
+  if (r.rolsuper) wrong.push('SUPERUSER');
+  if (r.rolbypassrls) wrong.push('BYPASSRLS');
+  if (r.rolcreatedb) wrong.push('CREATEDB');
+  if (r.rolcreaterole) wrong.push('CREATEROLE');
+  if (wrong.length > 0) {
+    throw new Error(
+      `the app role "${role}" has the wrong attributes (${wrong.join(', ')}). ` +
+        'It must be a plain login role: the least-privilege guarantee is broken.',
+    );
+  }
+
   console.log(
-    `app role "${role}": login=${r?.rolcanlogin} super=${r?.rolsuper} bypassrls=${r?.rolbypassrls}`,
+    `app role "${role}": login=${r.rolcanlogin} super=${r.rolsuper} ` +
+      `bypassrls=${r.rolbypassrls} createdb=${r.rolcreatedb} createrole=${r.rolcreaterole}`,
   );
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

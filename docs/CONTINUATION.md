@@ -408,8 +408,16 @@ The runbook is `infra/DEPLOY.md`. What is deployed and what is still missing:
 3. **The database accepted only the PgBouncer group.** The API's owner pool
    and the rate-limit buckets connect straight to RDS (the app role cannot see
    them), so the deployed API could not open its owner pool at all. The
-   database now accepts the api group as well - and the api group itself
-   accepts traffic only from the load balancer.
+   database now carries a second group for the api tasks - and the api group
+   itself accepts traffic only from the load balancer.
+
+   The second group exists because a security group's `description` cannot be
+   changed in place: EC2 has no API for it, so editing it makes Terraform
+   REPLACE the group, and replacing a group an RDS instance is attached to
+   means detaching the instance's network interface - which AWS refuses,
+   because that ENI belongs to RDS. A second group is added to
+   `vpc_security_group_ids` in place, and the first group keeps its true
+   description: it really does only let PgBouncer in.
 
 ### The account is on the FREE TIER
 

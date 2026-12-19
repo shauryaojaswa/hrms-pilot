@@ -157,6 +157,15 @@ and prints its log + exit code.
 The order matters: the migration creates `hrms_app` as **NOLOGIN** and grants
 it the schema; the role gets LOGIN only after the grants exist.
 
+**The connection to RDS is verified, not merely encrypted.** `pg` 8.23 checks
+the server's certificate chain even for `sslmode=require`, and RDS is signed
+by Amazon's own root CA - which is not in Node's trust store. The ap-south-1
+bundle therefore lives in `certs/`, is copied into every image that talks to
+the database, and is named by the connection string
+(`sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ap-south-1-bundle.pem`).
+Without it the deployed migration task fails with
+`SELF_SIGNED_CERT_IN_CHAIN`. See `certs/README.md`.
+
 ```powershell
 # 0. Build and push the db-tools image (its tag goes in db_tools_image_tag).
 .\infra\scripts\push-db-tools.ps1
