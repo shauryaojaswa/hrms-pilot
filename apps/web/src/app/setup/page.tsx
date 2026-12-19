@@ -166,7 +166,10 @@ export default function SetupPage() {
                     ? `${state.count} record${state.count === 1 ? '' : 's'}`
                     : state?.detail ?? ''}
                 </span>
-                <span className="text-[var(--accent)] opacity-70 transition group-hover:opacity-100">Open →</span>
+                {/* No opacity here: a translucent accent text on the card
+                    background drops under the 4.5:1 AA floor (axe reported it
+                    on 8 cards). The hover cue is the underline instead. */}
+                <span className="text-[var(--accent)] transition group-hover:underline">Open →</span>
               </div>
             </Link>
           );

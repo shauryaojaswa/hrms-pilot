@@ -18,9 +18,16 @@ locals {
     ManagedBy   = "terraform"
   }
 
-  app_origin            = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
-  api_public_base_url   = var.api_public_base_url != "" ? var.api_public_base_url : "${local.https_enabled ? "https" : "http"}://api.${var.domain_name}"
-  https_enabled         = var.certificate_arn != ""
+  app_origin    = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
+  https_enabled = var.certificate_arn != ""
+  # When CloudFront is in front of the ALB (use_cloudfront), the browser reaches
+  # the app over HTTPS on CloudFront's own hostname even though the ALB itself
+  # only has an HTTP listener. Everything the browser is sent to must say https.
+  public_scheme = (local.https_enabled || var.use_cloudfront) ? "https" : "http"
+  # With a certificate the API lives on api.<domain>; without one (the
+  # CloudFront test host) the API and the web share the one hostname, and the
+  # ALB splits them by path instead of by host.
+  api_public_base_url   = var.api_public_base_url != "" ? var.api_public_base_url : (var.use_cloudfront ? "https://${var.domain_name}" : "${local.https_enabled ? "https" : "http"}://api.${var.domain_name}")
   cognito_domain_prefix = var.cognito_domain_prefix != "" ? var.cognito_domain_prefix : "hrms-${var.environment}-${data.aws_caller_identity.current.account_id}"
 
   # PgBouncer is registered in Cloud Map, so the app never needs a task IP.
@@ -46,8 +53,8 @@ resource "aws_sns_topic_subscription" "alarm_email" {
 # check blocks warn instead of failing, so dev can still run HTTP-only.
 check "https_in_prod" {
   assert {
-    condition     = !local.is_prod || local.https_enabled
-    error_message = "Prod should set certificate_arn: without it the ALB only has an HTTP listener."
+    condition     = !local.is_prod || local.https_enabled || var.use_cloudfront
+    error_message = "Prod should set certificate_arn (or put CloudFront in front with use_cloudfront): without either the ALB only has an HTTP listener."
   }
 }
 

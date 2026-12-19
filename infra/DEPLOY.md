@@ -33,8 +33,16 @@ grant to it.
 | The images | three, all building: `api`, `worker`, `web` |
 | The deploy role | a **separate** role from the image-push role, scoped to a GitHub environment with a required reviewer |
 
-**What is missing (it needs an AWS account):** the account itself, the domain,
-and the ACM certificate.
+**What is missing (it needs an AWS account):** the domain and the ACM
+certificate - only for a client-facing deployment. A TEST deployment needs
+neither: `use_cloudfront = true` puts CloudFront's own free HTTPS hostname in
+front of the load balancer (see "The CloudFront test host" below).
+
+**The first pilot deployment (19 Dec 2026):** account 932432120879,
+`ap-south-1`, `use_cloudfront = true`, the minimum-cost shape of ADR-013 (one
+`db.t4g.micro`, one NAT gateway, the worker on Spot, no paid interface
+endpoints). The hostname is `d2fra7jilxrhj8.cloudfront.net`; the API and the
+web app share it and the ALB splits them by path.
 
 ---
 
@@ -109,28 +117,65 @@ terraform apply prod.tfplan
 a Cognito user pool and a set of IAM roles; the plan is the only place you see
 what it is about to do.
 
-## 6. The application role (once)
+**A `terraform apply` without `-auto-approve` on a pipeline fails at the
+approval prompt** ("error asking for approval: EOF"), because there is no
+terminal to answer it. Use `-auto-approve` for a non-interactive apply, and
+keep reading the plan.
 
-The migration creates the `hrms_app` role as `NOLOGIN`, because a role that can
-log in before its grants exist is a role with the wrong grants. After the first
-apply:
-
-```powershell
-$direct = (aws secretsmanager get-secret-value --secret-id (terraform output -raw database_direct_url_secret_arn) `
-  --query SecretString --output text | ConvertFrom-Json).DIRECT_DATABASE_URL
-$appPw  = (aws secretsmanager get-secret-value --secret-id (terraform output -raw database_url_secret_arn) `
-  --query SecretString --output text | ConvertFrom-Json).DB_PASSWORD
-psql $direct -c "CREATE ROLE hrms_app LOGIN PASSWORD '$appPw';"
-```
-
-Then the migrations, as the migration owner:
+**A first apply is usually two applies.** The repositories, the load balancer
+and the distribution have to exist before the images can be pushed and the
+services can start:
 
 ```powershell
-node db/scripts/migrate.mjs
-node db/scripts/verify-rls.mjs      # must answer: 121 checks, 0 failures
+# stage 1: the repositories, the ALB and CloudFront (the distribution's
+# hostname is assigned here, so the full apply can use it)
+terraform apply -var-file=envs/prod.tfvars -auto-approve `
+  -target=aws_ecr_repository.api -target=aws_ecr_repository.web `
+  -target=aws_cloudfront_distribution.app -target=aws_internet_gateway.main `
+  -target=aws_route_table.public -target=aws_route.public_internet `
+  -target=aws_route_table_association.public
+
+# stage 2: everything else
+terraform apply -var-file=envs/prod.tfvars -auto-approve
 ```
 
-## 7. The first image
+The internet gateway and the public route table are in the target list for a
+reason: the ALB's subnets need them, and a targeted apply that creates a
+subnet without its gateway creates the subnet in a state the load balancer
+rejects (`InvalidSubnet: VPC ... has no internet gateway attached`).
+
+## 6. The application role and the migrations (once)
+
+The database is in isolated subnets with **no public endpoint**, so nothing
+here runs from a laptop. `db/Dockerfile` builds a small db-tools image (the
+`db/scripts` + `pg`); Terraform creates the `hrms-<env>-db-tools` task
+definition with the private subnets, the PgBouncer security group (the only
+group the database accepts) and the database secrets; and
+`infra/scripts/run-db-task.ps1` runs one command in it as a one-off ECS task
+and prints its log + exit code.
+
+The order matters: the migration creates `hrms_app` as **NOLOGIN** and grants
+it the schema; the role gets LOGIN only after the grants exist.
+
+```powershell
+# 0. Build and push the db-tools image (its tag goes in db_tools_image_tag).
+.\infra\scripts\push-db-tools.ps1
+
+# 1. The migrations, as the owner (master) role.
+.\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/migrate.mjs'
+
+# 2. LOGIN + password for hrms_app. Its password is the DB_PASSWORD secret that
+#    PgBouncer and the API already use, so it is never copied by hand.
+.\infra\scripts\run-db-task.ps1 -Command 'export APP_DATABASE_URL="postgresql://hrms_app:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/ensure-app-role.mjs'
+
+# 3. Optional: a demo tenant to explore the UI with (prints its tenant id).
+.\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/seed-demo.mjs'
+```
+
+The API and worker tasks crash-loop until step 2 finishes - they cannot connect
+as `hrms_app` before it can log in - and ECS brings them up on its next retry.
+
+## 7. The first images
 
 **The ordering matters, and it is the one thing a first deploy gets wrong.** The ECR
 repositories are created *by Terraform*, and the ECS services need the image to already exist
@@ -144,13 +189,17 @@ terraform apply -target=aws_ecr_repository.api -target=aws_ecr_repository.web
 
 # 2. Build and push the images (the api/worker image and the web image).
 cd ../..
-.\infra\scripts\push-images.ps1
+.\infra\scripts\push-images.ps1 -ApiBaseUrl https://api.<domain>
 #    -> prints the image_tag to put in envs/prod.tfvars
 
 # 3. Everything else.
 cd infra/terraform
 terraform apply -var-file=envs/prod.tfvars
 ```
+
+`-ApiBaseUrl` is required because Next.js bakes `NEXT_PUBLIC_*` values into the
+bundle at **build** time: a web image built without it carries `dev` sign-in and
+`localhost` as the API. The script also passes `NEXT_PUBLIC_AUTH_MODE=jwt`.
 
 The script reads the registry and the repository prefix from the Terraform state, logs in to ECR
 with the credentials you already configured, builds both images, pushes them and prints the tag.
@@ -163,14 +212,17 @@ this repository (there is no remote), so the pilot's first deploy comes from her
 ## 8. Prove it before you trust it
 
 ```powershell
-# The isolation proof against the DEPLOYED database, not a laptop's.
-$env:DATABASE_URL = <the direct URL>
-$env:APP_DATABASE_URL = <the pooled URL>
-node db/scripts/verify-rls.mjs
-
-# The restore drill, on the deployed instance.
-node db/scripts/restore-drill.mjs
+# The isolation proof against the DEPLOYED database (121 checks, 0 failures).
+.\infra\scripts\run-db-task.ps1 -Command 'export APP_DATABASE_URL="postgresql://hrms_app:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}?sslmode=require"; node db/scripts/verify-rls.mjs'
 ```
+
+The restore drill on RDS is a snapshot restored to a **new** instance (the
+scratch-database drill in `db/scripts/restore-drill.mjs` uses `docker exec` and
+is the local one): take a snapshot, restore it to a `db.t4g.micro` in the same
+subnet group and security group, run the isolation proof against the restored
+instance with the restored master credentials, compare row counts, delete the
+restored instance and its snapshot. The measured result is in
+`docs/RPO-RTO.md`.
 
 ## 9. The sign-in
 
@@ -201,6 +253,65 @@ address and the defaults are right; in the local stack (ADR-018) the browser
 uses `localhost` and the API uses the service name inside the network. One
 issuer, two addresses - and the check that proves it (`tools/production-signin-check.mjs`)
 runs the whole flow in a browser.
+
+### A real user needs the two claims
+
+The API takes the tenant and the roles **only** from the verified token:
+`custom:tenant_id` (a tenant UUID) and `custom:roles` (comma-separated role
+names, see `docs/FEATURE-MATRIX.md` / the RBAC roles). The pool declares both
+as custom attributes (`cognito.tf`); a user without them signs in and every
+request is refused. There is no self-service signup/invite screen yet, so the
+first user is created with the CLI and pointed at a tenant from
+`seed-demo.mjs` (or an onboarded client):
+
+```powershell
+.\infra\scripts\create-test-user.ps1 -TenantId <tenant-uuid> -Email pilot-admin@example.com
+```
+
+The script sets the two claims on the same call it creates the user (a user
+without a tenant is a user who signs in and is refused by every request), and
+writes a generated password to a file only the operator can read - a password
+in a terminal is a password in a screenshot, a shell history and a scrollback.
+
+### The CloudFront test host (no client domain yet)
+
+The session cookie is marked `Secure` in production, and a browser drops a
+Secure cookie over plain HTTP - so testing the sign-in needs an HTTPS hostname.
+Before a client domain exists, `use_cloudfront = true` puts CloudFront's own
+free `*.cloudfront.net` hostname (default certificate) in front of the ALB:
+
+* the **one** hostname serves both web and API; the ALB splits them by path
+  (`/v1/*` and `/health*` to the API, everything else to the web app) and the
+  cookie is host-only (`COOKIE_DOMAIN` empty);
+* the WAF is attached to the ALB and the ALB's own name stays reachable
+  without it - acceptable for a test, not for client payroll data;
+* the API sees CloudFront's edge IP in `X-Forwarded-For`, so the sign-in rate
+  limit buckets by edge, not by person (again: test only).
+
+The hostname is assigned at creation, so it takes two applies:
+
+```powershell
+# stage 1: repositories + ALB + CloudFront (see the model in cloudfront.tf)
+terraform apply -var-file=envs/prod.tfvars `
+  -target=aws_ecr_repository.api -target=aws_ecr_repository.web `
+  -target=aws_cloudfront_distribution.app -target=aws_internet_gateway.main `
+  -target=aws_route_table.public -target=aws_route.public_internet `
+  -target=aws_route_table_association.public
+$host_ = terraform output -raw cloudfront_domain_name
+
+# build the web bundle with that hostname baked in, push, and set in tfvars:
+#   domain_name = api_public_base_url = app_origin = "https://$host_"
+#   use_cloudfront = true, certificate_arn = ""
+.\infra\scripts\push-images.ps1 -ApiBaseUrl "https://$host_"
+
+# stage 2: everything else, now with the real hostname (Cognito callback,
+# COGNITO_DOMAIN, CORS and the API's public URL all take it).
+terraform apply -var-file=envs/prod.tfvars
+```
+
+When a client's domain exists: `use_cloudfront = false`, a real
+`certificate_arn`, `domain_name` = the client domain, and the web/API split is
+by host (`<domain>` web, `api.<domain>` API) with the WAF on the ALB.
 
 ---
 

@@ -126,6 +126,51 @@ resource "aws_lb_listener_rule" "web_http" {
   }
 }
 
+# When the app is reached on a single CloudFront hostname (use_cloudfront),
+# the web app and the API share that hostname - there is no api.<domain> to
+# split on - so the split is by path: the API owns /v1/* and /health*, and the
+# web app owns everything else. CloudFront sets the Host header to the origin
+# name, so these rules must not depend on the Host.
+locals {
+  cloudfront_listener_arn = local.https_enabled ? aws_lb_listener.https[0].arn : aws_lb_listener.http_forward[0].arn
+}
+
+resource "aws_lb_listener_rule" "cloudfront_api_paths" {
+  count = var.use_cloudfront ? 1 : 0
+
+  listener_arn = local.cloudfront_listener_arn
+  priority     = 10
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.api.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/v1/*", "/health", "/health/*"]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "cloudfront_web" {
+  count = var.use_cloudfront ? 1 : 0
+
+  listener_arn = local.cloudfront_listener_arn
+  priority     = 20
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.web.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/*"]
+    }
+  }
+}
+
 resource "aws_lb_listener" "https" {
   count = local.https_enabled ? 1 : 0
 

@@ -88,8 +88,19 @@ resource "aws_secretsmanager_secret" "database_direct_url" {
 resource "aws_secretsmanager_secret_version" "database_direct_url" {
   secret_id = aws_secretsmanager_secret.database_direct_url.id
 
+  # The direct URL carries the RDS root CA.
+  #
+  # `pg` 8.23 verifies the server's certificate chain even for
+  # `sslmode=require`, and RDS is signed by Amazon's own root CA - which is
+  # not in Node's trust store. Without `sslrootcert` the deployed migration
+  # task failed with SELF_SIGNED_CERT_IN_CHAIN (the wire was encrypted; the
+  # verification had nowhere to find the root). The bundle is copied into
+  # the images at this path - see certs/README.md.
+  #
+  # The hostname is the RDS endpoint, and the RDS certificate carries it, so
+  # `verify-full` (chain AND identity) is used rather than `require`.
   secret_string = jsonencode({
-    DIRECT_DATABASE_URL = "postgresql://${var.db_master_username}:${random_password.db_master.result}@${aws_db_instance.main.address}:5432/${var.db_name}?sslmode=require"
+    DIRECT_DATABASE_URL = "postgresql://${var.db_master_username}:${random_password.db_master.result}@${aws_db_instance.main.address}:5432/${var.db_name}?sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ap-south-1-bundle.pem"
     DB_HOST             = aws_db_instance.main.address
     DB_PORT             = 5432
     DB_NAME             = var.db_name

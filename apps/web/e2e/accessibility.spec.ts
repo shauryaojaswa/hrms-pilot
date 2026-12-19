@@ -59,11 +59,17 @@ test.describe('the highest-use screens', () => {
         (v) => v.impact === 'serious' || v.impact === 'critical',
       );
       for (const violation of bad) {
+        // The details, not just the count: a violation report that says
+        // "8 node(s): span" sends the reader hunting; the failing markup and
+        // the expected ratio send them straight to the line.
         findings.push(
           `${screen.name} (${screen.path}): ${violation.id} [${violation.impact}] - ${violation.help} ` +
             `(${violation.nodes.length} node(s): ${violation.nodes
               .slice(0, 2)
-              .map((n) => n.target.join(' '))
+              .map(
+                (n) =>
+                  `${n.target.join(' ')} :: ${n.html} :: ${(n.failureSummary ?? '').split('\n').join(' ')}`,
+              )
               .join('; ')})`,
         );
       }

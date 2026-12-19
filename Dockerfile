@@ -120,6 +120,14 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
 
+# The Amazon RDS root CA for this region.
+#
+# `pg` 8.23 verifies the server's certificate chain even for
+# `sslmode=require`, and RDS is signed by Amazon's own root - which is not in
+# Node's trust store. Without this file the connection to the deployed
+# database fails with SELF_SIGNED_CERT_IN_CHAIN. See certs/README.md.
+COPY certs/rds-ap-south-1-bundle.pem /etc/ssl/certs/rds-ap-south-1-bundle.pem
+
 # The app role needs no privileges: run as the image's built-in non-root user.
 USER node
 

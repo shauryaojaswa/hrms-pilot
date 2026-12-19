@@ -100,6 +100,12 @@ variable "image_tag" {
   }
 }
 
+variable "db_tools_image_tag" {
+  description = "Tag of the db-tools image in the API repository (db/scripts: migrations, app-role bootstrap, RLS proof, demo seed). It runs as a one-off ECS task inside the VPC because RDS has no public endpoint. Empty falls back to image_tag."
+  type        = string
+  default     = ""
+}
+
 variable "api_container_port" {
   description = "Port the NestJS API listens on inside the container; used by the ALB target group too."
   type        = number
@@ -232,9 +238,14 @@ variable "rds_multi_az" {
 }
 
 variable "db_backup_retention_days" {
-  description = "Automated backup retention (PITR window) in days. 7 is the pilot minimum; 30 once the pilot is live."
+  description = "Automated backup retention (PITR window) in days. 7 is the pilot minimum; 30 once the pilot is live. NOTE: a FREE-TIER AWS account refuses more than 1 day (FreeTierRestrictionError), so a free-tier pilot uses 1 - which still gives a PITR window, but a short one. Raise it as soon as the account is upgraded."
   type        = number
   default     = 7
+
+  validation {
+    condition     = var.db_backup_retention_days >= 1 && var.db_backup_retention_days <= 35
+    error_message = "db_backup_retention_days must be between 1 and 35 (0 disables PITR entirely)."
+  }
 }
 
 variable "enable_interface_endpoints" {
@@ -285,6 +296,12 @@ variable "log_retention_days" {
     condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
     error_message = "log_retention_days must be a value supported by CloudWatch Logs (e.g. 30, 90, 365)."
   }
+}
+
+variable "use_cloudfront" {
+  description = "Put a free CloudFront HTTPS hostname in front of the load balancer. Off by default: in production the app is served on the client's own domain, and the WAF stays on the ALB."
+  type        = bool
+  default     = false
 }
 
 variable "alarm_email" {

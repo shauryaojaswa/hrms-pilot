@@ -74,6 +74,17 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # answer on its private address, which is what the load balancer targets.
 ENV HOSTNAME=0.0.0.0
 
+# ... but ECS/Fargate INJECTS its own HOSTNAME into the container (the task's
+# private DNS name), overriding the ENV above: the deployed web container
+# bound to ip-10-0-51-192... and its own health check, which asks
+# 127.0.0.1, could not reach it - so every web task was killed as UNHEALTHY
+# while serving perfectly well to the load balancer.
+#
+# Setting it in the START COMMAND is the only place that cannot be overridden
+# from outside the container: the shell assigns it and then execs node, so
+# `process.env.HOSTNAME` is 0.0.0.0 no matter what the platform injected.
+ENV HOSTNAME=0.0.0.0
+
 # The next user is not root: a container that does not need root is a
 # container that cannot be root.
 RUN addgroup -S -g 1001 hrms && adduser -S -u 1001 -G hrms hrms
@@ -91,4 +102,14 @@ EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:3001/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["node", "apps/web/server.js"]
+# The bind address is set HERE, in the command, and not only in the ENV above:
+# ECS/Fargate injects its own HOSTNAME (the task's private DNS name) into the
+# container, and the Next.js standalone server binds `process.env.HOSTNAME` -
+# so the deployed web task bound to ip-10-0-51-192... and its own health
+# check, which asks 127.0.0.1, could not reach it. Every web task was killed
+# as UNHEALTHY while serving the load balancer perfectly well.
+#
+# A shell assignment cannot be overridden from outside the container: the
+# shell sets it and then execs node, so `process.env.HOSTNAME` is 0.0.0.0
+# whatever the platform injected.
+CMD ["sh", "-c", "HOSTNAME=0.0.0.0 exec node apps/web/server.js"]

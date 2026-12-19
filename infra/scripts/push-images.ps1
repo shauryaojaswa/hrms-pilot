@@ -30,12 +30,23 @@ param(
   [string]$Region = 'ap-south-1',
   [string]$Prefix = '',
   [string]$Registry = '',
-  [string]$Tag = ''
+  [string]$Tag = '',
+  # NEXT_PUBLIC_* values are baked into the Next.js bundle at BUILD time. A web
+  # image built without these carries `dev` auth and localhost as the API - the
+  # first production-shaped build would show the dev sign-in form and point the
+  # browser at its own laptop. So the public API URL is required, and the mode
+  # is `jwt` unless a caller says otherwise.
+  [string]$ApiBaseUrl = '',
+  [string]$WebAuthMode = 'jwt'
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Push-Location $repo
+
+if (-not $ApiBaseUrl) {
+  throw 'Pass -ApiBaseUrl (the public API URL the browser uses, e.g. https://api.example.com or the CloudFront hostname). It is baked into the web bundle at build time.'
+}
 
 try {
   if (-not $Tag) {
@@ -89,7 +100,12 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'the api image build failed' }
 
   Write-Host 'building the web image'
-  docker build -f apps/web/Dockerfile -t "hrms-web:$Tag" .
+  Write-Host "  NEXT_PUBLIC_API_BASE_URL = $ApiBaseUrl"
+  Write-Host "  NEXT_PUBLIC_AUTH_MODE    = $WebAuthMode"
+  docker build -f apps/web/Dockerfile `
+    --build-arg "NEXT_PUBLIC_API_BASE_URL=$ApiBaseUrl" `
+    --build-arg "NEXT_PUBLIC_AUTH_MODE=$WebAuthMode" `
+    -t "hrms-web:$Tag" .
   if ($LASTEXITCODE -ne 0) { throw 'the web image build failed' }
 
   Write-Host ''

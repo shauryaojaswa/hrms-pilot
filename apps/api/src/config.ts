@@ -32,6 +32,31 @@ function isProduction(env: NodeJS.ProcessEnv): boolean {
   return env.NODE_ENV === 'production' || env.DEPLOYMENT === 'production';
 }
 
+/** The host part of a URL, or '' when there is none. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Whether the web app and the API are the SAME host.
+ *
+ * It decides the session cookie's scope. On sibling hosts (the web app on
+ * `<domain>`, the API on `api.<domain>`) the cookie needs a shared parent
+ * domain, or the browser never sends it to the API. On ONE host - the
+ * CloudFront test deployment, where the ALB splits the paths - a host-only
+ * cookie is both correct and the only safe choice: a `Domain` attribute on a
+ * `*.cloudfront.net` name is a public-suffix problem waiting to happen.
+ */
+function sameHost(env: NodeJS.ProcessEnv): boolean {
+  const api = hostOf(env.API_PUBLIC_URL ?? '');
+  const web = hostOf(env.WEB_APP_URL ?? '');
+  return api.length > 0 && api === web;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const prod = isProduction(env);
 
@@ -62,7 +87,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // The key that encrypts the statutory identifiers at rest: without it the
     // API must not start, because the alternative is plain text.
     if (!env.HRMS_IDENTIFIER_ENCRYPTION_KEY) missing.push('HRMS_IDENTIFIER_ENCRYPTION_KEY');
-    if (!env.COOKIE_DOMAIN) missing.push('COOKIE_DOMAIN');
+    // The cookie's scope follows the deployment's shape. On sibling hosts the
+    // shared parent domain is REQUIRED - without it the web app never sees the
+    // session cookie. On one host the cookie must be host-only, so an empty
+    // value is correct there and a domain attribute would be wrong.
+    if (!sameHost(env) && !env.COOKIE_DOMAIN) missing.push('COOKIE_DOMAIN');
+    if (sameHost(env) && env.COOKIE_DOMAIN) {
+      throw new Error(
+        'COOKIE_DOMAIN must be empty when the web app and the API share one host: ' +
+          'a domain attribute on that host is a public-suffix hazard.',
+      );
+    }
     if (!env.S3_BUCKET) missing.push('S3_BUCKET (or equivalent S3 bucket var)');
     if (!env.AWS_REGION) missing.push('AWS_REGION');
     if (!env.CORS_ORIGINS) missing.push('CORS_ORIGINS');

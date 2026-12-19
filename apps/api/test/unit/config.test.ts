@@ -59,6 +59,30 @@ describe('loadConfig production fail-closed', () => {
     expect(() => loadConfig(without)).toThrow(/COOKIE_DOMAIN/);
   });
 
+  it('accepts an empty cookie domain when the API and the web app share a host', () => {
+    // The CloudFront test deployment: one hostname, the ALB splits the paths,
+    // and the cookie is host-only. An empty domain is correct there.
+    const shared = {
+      ...COMPLETE,
+      API_PUBLIC_URL: 'https://d2fra7jilxrhj8.cloudfront.net',
+      WEB_APP_URL: 'https://d2fra7jilxrhj8.cloudfront.net',
+      COOKIE_DOMAIN: '',
+    };
+    expect(() => loadConfig(shared)).not.toThrow();
+  });
+
+  it('refuses a cookie domain when the API and the web app share a host', () => {
+    // A Domain attribute on the shared host would leak the session cookie to
+    // every other *.cloudfront.net tenant of the edge.
+    const shared = {
+      ...COMPLETE,
+      API_PUBLIC_URL: 'https://d2fra7jilxrhj8.cloudfront.net',
+      WEB_APP_URL: 'https://d2fra7jilxrhj8.cloudfront.net',
+      COOKIE_DOMAIN: '.cloudfront.net',
+    };
+    expect(() => loadConfig(shared)).toThrow(/COOKIE_DOMAIN/);
+  });
+
   it('accepts fully configured production', () => {
     const cfg = loadConfig(COMPLETE);
     expect(cfg.authMode).toBe('jwt');

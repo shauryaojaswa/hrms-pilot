@@ -41,6 +41,35 @@ resource "aws_cognito_user_pool" "main" {
   admin_create_user_config {
     allow_admin_create_user_only = false
   }
+
+  # The API takes the tenant and the roles ONLY from the verified token's
+  # `custom:tenant_id` and `custom:roles` claims (tenant-claims.ts). Cognito
+  # can only issue a custom claim the pool declares, so without these two
+  # attributes a real user signs in with no tenant and every request is
+  # refused. Terraform names them without the `custom:` prefix; Cognito adds it.
+  schema {
+    name                     = "tenant_id"
+    attribute_data_type      = "String"
+    developer_only_attribute = false
+    mutable                  = true
+    required                 = false
+    string_attribute_constraints {
+      min_length = 0
+      max_length = 2048
+    }
+  }
+
+  schema {
+    name                     = "roles"
+    attribute_data_type      = "String"
+    developer_only_attribute = false
+    mutable                  = true
+    required                 = false
+    string_attribute_constraints {
+      min_length = 0
+      max_length = 2048
+    }
+  }
 }
 
 resource "aws_cognito_user_pool_domain" "main" {

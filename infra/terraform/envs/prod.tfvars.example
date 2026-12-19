@@ -13,11 +13,24 @@ domain_name     = "hrms.example.com"
 certificate_arn = "arn:aws:acm:ap-south-1:123456789012:certificate/22222222-2222-2222-2222-222222222222"
 app_origin      = "" # defaults to https://<domain_name>
 
-image_tag = "v1" # never "latest"; the image must already exist in ECR
+# A TEST deployment with no client domain yet: CloudFront's own free HTTPS
+# hostname in front of the load balancer, one hostname for the web app and the
+# API, the ALB splitting them by path, and a host-only session cookie. Set
+# this to false and set certificate_arn when the client's domain exists.
+use_cloudfront      = false
+api_public_base_url = "" # defaults to https://api.<domain_name> (or the CloudFront host)
+
+image_tag     = "v1" # never "latest"; the image must already exist in ECR
+web_image_tag = "v1" # the web image's own tag
+db_tools_image_tag = "" # the db-tools image's tag (migrations/proofs inside the VPC)
 
 # ── Database: single-AZ micro with 7-day PITR ────────────────────────────────
 # A standby replica roughly doubles the database bill, and one client of 200
 # employees needs far less than db.t4g.micro provides.
+#
+# NOTE: a FREE-TIER AWS account refuses more than ONE day of backup retention
+# (FreeTierRestrictionError), so a free-tier pilot must set 1 here and raise
+# it once the account is upgraded.
 rds_instance_class        = "db.t4g.micro"
 rds_allocated_storage     = 20
 rds_max_allocated_storage = 100

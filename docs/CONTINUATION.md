@@ -366,28 +366,67 @@ under 2 s, while a control tenant request demonstrably does queue.
 5. **ESI wage base**: the engine follows the statute (s.2(88) wages); the ESIC portal still reads
    gross. Flagged for the SME — the number changes if the inspector expects the portal's reading.
 
-## 7. AWS (blocked on you)
+## 7. AWS — the pilot deployment (19 Dec 2026)
 
-No AWS CLI and no credentials on this machine. To unblock:
+**The account exists and the stack is deployed.** Account `932432120879`,
+region `ap-south-1` (fixed for DPDP residency), Terraform state in S3
+(`hrms-prod-tfstate`) with a DynamoDB lock table. The first deployment is a
+**test** one: `use_cloudfront = true`, so the app is served on CloudFront's own
+free HTTPS hostname `d2fra7jilxrhj8.cloudfront.net` with no domain to buy and
+no certificate to issue. The API and the web app share that hostname and the
+ALB splits them by path (`/v1/*` and `/health*` to the API, everything else to
+the web app); the session cookie is host-only.
 
-```powershell
-msiexec /i https://awscli.amazonaws.com/AWSCLIV2.msi   # or winget install Amazon.AWSCLI
-aws configure   # access key, secret, region ap-south-1, output json
-```
+The runbook is `infra/DEPLOY.md`. What is deployed and what is still missing:
 
-or set `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. Then:
+| | |
+|---|---|
+| VPC, ALB, WAF, NAT, RDS (`db.t4g.micro`), Cognito, ECR, ECS (api/worker/web/pgbouncer), CloudFront, S3, KMS, SNS | created |
+| The remote state and the lock table | created (`infra/scripts/bootstrap-backend.ps1`) |
+| The images | pushed to ECR; the repositories are IMMUTABLE, so every build needs a new tag |
+| The migrations and the isolation proof | run as a one-off ECS task inside the VPC (`infra/scripts/run-db-task.ps1`) - the database has no public endpoint |
+| The first real user | `infra/scripts/create-test-user.ps1` - there is no self-service signup screen yet |
+| The alarm email | **not set**: the account contact carries no email, so the eight alarms have no subscriber. Set `alarm_email` and apply again. |
+| The RDS restore drill on RDS | pending (`infra/scripts/restore-drill-rds.ps1`) |
 
-```powershell
-cd infra/terraform
-terraform init
-terraform plan -var-file=envs/prod.tfvars     # fill domain_name + certificate_arn first
-terraform apply -var-file=envs/prod.tfvars
-```
+### Three things the deployment found that nothing else could
 
-Required tfvars before apply: `environment`, `domain_name`, `certificate_arn` (ACM in
-ap-south-1), `image_tag` (the image must exist in ECR). The sign-in path also needs the Cognito
-hosted UI domain (Terraform derives it), and the API needs `COGNITO_REDIRECT_URI` (the API's own
-callback) to match the app client. Details: `infra/README.md`.
+1. **`pg` 8.23 verifies the certificate chain even for `sslmode=require`.**
+   RDS is signed by Amazon's own root CA, which is not in Node's trust store,
+   so the deployed migration task failed with `SELF_SIGNED_CERT_IN_CHAIN`. The
+   wire was encrypted; the VERIFICATION had nowhere to find the root. The fix
+   is the RDS CA bundle in `certs/`, copied into the images and named by the
+   connection string (`sslmode=verify-full&sslrootcert=...`). The deployed
+   certificate's CN and SAN are the RDS endpoint and its issuer chains to the
+   ap-south-1 root in that bundle - measured from inside the VPC.
+2. **Fargate injects its own `HOSTNAME`**, so the Next.js standalone server
+   bound to the task's private DNS name instead of `0.0.0.0` - and the
+   container's own health check, which asks `127.0.0.1`, could not reach it.
+   Every web task was killed as UNHEALTHY while serving the load balancer
+   perfectly well. The bind address is now set in the START COMMAND, which
+   nothing outside the container can override.
+3. **The database accepted only the PgBouncer group.** The API's owner pool
+   and the rate-limit buckets connect straight to RDS (the app role cannot see
+   them), so the deployed API could not open its owner pool at all. The
+   database now accepts the api group as well - and the api group itself
+   accepts traffic only from the load balancer.
+
+### The account is on the FREE TIER
+
+RDS refuses more than **one day** of automated backup retention on a free-tier
+account (`FreeTierRestrictionError`), so `db_backup_retention_days = 1` until
+the account is upgraded. The PITR window is therefore one day, not seven -
+which is short for payroll data and is a real risk to raise with the account
+owner.
+
+### This machine ran out of disk
+
+The C: drive reached 0 bytes free, which killed Docker Desktop mid-build
+(`EROFS`) and took the local stack with it. Reclaimed: the Terraform plugin
+cache moved to `E:\hrms-tfdata` (with a junction so no script needs an
+environment variable), the OpenCode scratch files moved to `E:\opencode-temp`,
+and 9.3 GB of Docker build cache pruned. **Check the free space before the
+next build.**
 
 ## 8. Files worth knowing
 

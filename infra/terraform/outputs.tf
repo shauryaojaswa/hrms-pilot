@@ -67,3 +67,48 @@ output "api_log_group_name" {
   description = "CloudWatch log group for the API container."
   value       = aws_cloudwatch_log_group.api.name
 }
+
+output "cloudfront_domain_name" {
+  description = "The free HTTPS hostname, when use_cloudfront is on. Empty otherwise."
+  value       = var.use_cloudfront ? aws_cloudfront_distribution.app[0].domain_name : ""
+}
+
+output "ecs_cluster_name" {
+  description = "ECS cluster name (for run-task and service checks)."
+  value       = aws_ecs_cluster.main.name
+}
+
+output "private_subnet_ids" {
+  description = "Private subnets for one-off tasks (db tools)."
+  value       = aws_subnet.private[*].id
+}
+
+output "pgbouncer_security_group_id" {
+  description = "The security group the database accepts connections from (attach it to the db-tools one-off task)."
+  value       = aws_security_group.pgbouncer.id
+}
+
+output "db_tools_task_definition_arn" {
+  description = "One-off database tools task definition (migrations, app-role bootstrap, RLS proof, demo seed)."
+  value       = aws_ecs_task_definition.db_tools.arn
+}
+
+output "rds_instance_identifier" {
+  description = "The live database's instance identifier (for snapshots and the restore drill)."
+  value       = aws_db_instance.main.identifier
+}
+
+output "db_subnet_group_name" {
+  description = "Subnet group a restored instance joins (the restore drill restores into it)."
+  value       = aws_db_subnet_group.main.name
+}
+
+output "rds_security_group_id" {
+  description = "The database's security group (a restored instance gets it; only PgBouncer may connect)."
+  value       = aws_security_group.rds.id
+}
+
+output "db_parameter_group_name" {
+  description = "The parameter group (force_ssl) a restored instance should use."
+  value       = aws_db_parameter_group.main.name
+}

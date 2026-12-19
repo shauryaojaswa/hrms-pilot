@@ -337,7 +337,7 @@ resource "aws_security_group" "pgbouncer" {
 
 resource "aws_security_group" "rds" {
   name        = "${local.name_prefix}-rds-sg"
-  description = "PostgreSQL 17: only PgBouncer may connect"
+  description = "PostgreSQL 17: PgBouncer for the app role, the api tasks for the owner pool"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -346,6 +346,26 @@ resource "aws_security_group" "rds" {
     to_port         = 5432
     protocol        = "tcp"
     security_groups = [aws_security_group.pgbouncer.id]
+  }
+
+  # The api tasks talk to the database DIRECTLY for two things, and both need
+  # the owner role rather than the tenant role:
+  #
+  #   * the owner pool (platform operations: provisioning a tenant, seeding
+  #     global rule-packs) - it bypasses RLS by design;
+  #   * the rate-limit buckets (a pre-identity table with no tenant context,
+  #     so the app role cannot see it).
+  #
+  # Without this rule the deployed API could not open its owner pool at all:
+  # the database accepted the PgBouncer group and nothing else. The api group
+  # itself accepts traffic ONLY from the load balancer, so this does not
+  # open the database to the internet.
+  ingress {
+    description     = "PostgreSQL from the api tasks (owner pool and rate limits)"
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
+    security_groups = [aws_security_group.api.id]
   }
 
   tags = {

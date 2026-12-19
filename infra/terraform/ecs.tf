@@ -168,10 +168,10 @@ resource "aws_ecs_task_definition" "api" {
         { name = "COGNITO_DOMAIN", value = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.aws_region}.amazoncognito.com" },
         { name = "COGNITO_REDIRECT_URI", value = "${local.api_public_base_url}/v1/auth/callback" },
         { name = "API_PUBLIC_URL", value = local.api_public_base_url },
-        { name = "WEB_APP_URL", value = "${local.https_enabled ? "https" : "http"}://${var.domain_name}" },
+        { name = "WEB_APP_URL", value = "${local.public_scheme}://${var.domain_name}" },
         # The web app and the API live on sibling hosts, so the session cookie
         # is issued for their shared parent domain.
-        { name = "COOKIE_DOMAIN", value = ".${var.domain_name}" },
+        { name = "COOKIE_DOMAIN", value = var.use_cloudfront ? "" : ".${var.domain_name}" },
         # The web app is the browser origin that calls this API. It defaults to
         # the app's own origin, because an empty CORS list means the browser
         # cannot call the API at all - and the API refuses to start without it.
@@ -511,4 +511,62 @@ resource "aws_cloudwatch_metric_alarm" "api_memory" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# ---------------------------------------------------------------------------
+# The one-off database task.
+#
+# RDS has no public endpoint and the API image carries no db scripts, so the
+# migrations, the app-role bootstrap, the RLS proof and the demo seed run as a
+# one-off task INSIDE the private VPC: same subnets as the app, the PgBouncer
+# security group (the only one the database accepts), the API's execution role
+# for ECR pull + the database secrets + logs. It is never started as a
+# service; the runbook runs it with aws ecs run-task and a command override.
+# ---------------------------------------------------------------------------
+resource "aws_ecs_task_definition" "db_tools" {
+  family                   = "${local.name_prefix}-db-tools"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "db-tools"
+      image     = "${aws_ecr_repository.api.repository_url}:${var.db_tools_image_tag != "" ? var.db_tools_image_tag : var.image_tag}"
+      essential = true
+
+      environment = [
+        { name = "NODE_ENV", value = "production" },
+        { name = "PGSSLMODE", value = "require" },
+      ]
+
+      # Owner URL (master) for migrations and the RLS proof's owner connection;
+      # the app role's password and the host/db so the task can build the DIRECT
+      # app URL (APP_DATABASE_URL) inside the container - never in the task def.
+      secrets = [
+        { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
+        { name = "DB_HOST", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_HOST::" },
+        { name = "DB_PORT", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_PORT::" },
+        { name = "DB_NAME", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_NAME::" },
+        { name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DB_PASSWORD::" },
+        # The master credentials, so the restore drill can build an owner URL
+        # for a RESTORED instance (whose host is passed as a run-task override).
+        { name = "DB_USERNAME", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_USERNAME::" },
+        { name = "MASTER_PASSWORD", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_PASSWORD::" },
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.api.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "db-tools"
+        }
+      }
+    }
+  ])
+
+  tags = local.tags
 }

@@ -33,7 +33,7 @@ if (-not $StateBucket) { $StateBucket = "$Project-$Environment-tfstate" }
 if (-not $LockTable) { $LockTable = "$Project-$Environment-tfstate-locks" }
 if (-not $StateKey) { $StateKey = "$Project/$Environment/terraform.tfstate" }
 
-$outDir = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'terraform'
+$outDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'terraform'
 
 Write-Host "region      : $Region"
 Write-Host "state bucket: $StateBucket"
@@ -41,8 +41,11 @@ Write-Host "lock table  : $LockTable"
 Write-Host "state key   : $StateKey"
 
 # --- the bucket: versioned, encrypted, closed to the public -----------------
+$eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 aws s3api head-bucket --bucket $StateBucket --region $Region *> $null
-if ($LASTEXITCODE -eq 0) {
+$stateBucketExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $eap
+if ($stateBucketExists) {
   Write-Host 'the state bucket already exists'
 }
 else {
@@ -71,8 +74,11 @@ aws s3api put-ownership-controls --bucket $StateBucket --region $Region `
   --ownership-controls '{"Rules":[{"ObjectOwnership":"BucketOwnerEnforced"}]}'
 
 # --- the lock table: without it two applies can lose one of the two ---------
+$eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 aws dynamodb describe-table --table-name $LockTable --region $Region *> $null
-if ($LASTEXITCODE -eq 0) {
+$lockTableExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $eap
+if ($lockTableExists) {
   Write-Host 'the lock table already exists'
 }
 else {
@@ -81,8 +87,20 @@ else {
     --attribute-definitions AttributeName=LockID,AttributeType=S `
     --key-schema AttributeName=LockID,KeyType=HASH `
     --billing-mode PAY_PER_REQUEST `
-    --point-in-time-recovery-specification '{"PointInTimeRecoveryEnabled":true}' `
     --tags 'Key=managed-by,Value=bootstrap-backend'
+  # PITR is not a create-table option; it is turned on afterwards. A brand-new
+  # table answers ContinuousBackupsUnavailableException for a few seconds while
+  # AWS switches backups on, so retry briefly.
+  for ($attempt = 1; $attempt -le 8; $attempt++) {
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    aws dynamodb update-continuous-backups --table-name $LockTable --region $Region `
+      --point-in-time-recovery-specification PointInTimeRecoveryEnabled=true *> $null
+    $pitr = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $eap
+    if ($pitr) { break }
+    Start-Sleep -Seconds 5
+  }
+  if (-not $pitr) { Write-Host 'warning: could not enable point-in-time recovery on the lock table yet; re-run this script to finish it' }
 }
 
 # --- the backend file: written, never committed -----------------------------
