@@ -156,7 +156,7 @@ resource "aws_ecs_task_definition" "api" {
       ]
 
       environment = [
-        { name = "NODE_ENV", value = var.environment },
+        { name = "NODE_ENV", value = local.node_env },
         { name = "PORT", value = tostring(var.api_container_port) },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
@@ -227,7 +227,7 @@ resource "aws_ecs_task_definition" "worker" {
       command   = var.worker_command
 
       environment = [
-        { name = "NODE_ENV", value = var.environment },
+        { name = "NODE_ENV", value = local.node_env },
         { name = "WORKER_MODE", value = "true" },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },

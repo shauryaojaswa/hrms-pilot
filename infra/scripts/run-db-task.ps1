@@ -36,7 +36,10 @@ param(
   # Variables the container sees as if they were set in the task definition
   # (run-task environment override). Used by the restore drill to point DB_HOST
   # at the restored instance.
-  [hashtable]$EnvironmentOverride = @{}
+  [hashtable]$EnvironmentOverride = @{},
+  # Extra security groups for the task, so a one-off task can reach the same
+  # hosts the application reaches (the api group, which the pooler accepts).
+  [string[]]$AdditionalSecurityGroupId = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,7 +83,7 @@ $input_ = @{
   networkConfiguration = @{
     awsvpcConfiguration = @{
       subnets        = $subnets
-      securityGroups = @($sg)
+      securityGroups = @($sg) + @($AdditionalSecurityGroupId | Where-Object { $_ })
       assignPublicIp = 'DISABLED'
     }
   }

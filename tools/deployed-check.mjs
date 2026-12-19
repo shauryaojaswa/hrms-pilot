@@ -164,12 +164,15 @@ console.log('1. THE EDGE (CloudFront - what a browser reaches)');
   let cfgDetail = `HTTP ${cfg.status}`;
   try {
     const parsed = JSON.parse(cfg.text);
-    cfgOk = typeof parsed.authorizationUrl === 'string' && parsed.authorizationUrl.length > 0;
+    cfgOk =
+      typeof parsed.authorizationUrl === 'string' &&
+      parsed.authorizationUrl.length > 0 &&
+      String(parsed.redirectUri ?? '').startsWith(`https://${host}/`);
     cfgDetail = `authorizationUrl -> ${String(parsed.authorizationUrl).slice(0, 70)}...`;
   } catch {
     cfgDetail = `HTTP ${cfg.status} ${cfg.text.slice(0, 80)}`;
   }
-  record('edge', 'the sign-in configuration is served', cfgOk, cfgDetail);
+  record('edge', 'the sign-in configuration names THIS deployment', cfgOk, cfgDetail);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,8 +243,9 @@ console.log('\n3. THE SERVICES (ECS)');
     region,
     '--cluster',
     cluster,
+    // The CLI wants ONE comma-separated argument, not four.
     '--services',
-    'api worker web pgbouncer',
+    'api,worker,web,pgbouncer',
     '--query',
     'services[].{n:serviceName,d:desiredCount,r:runningCount,p:pendingCount}',
     '--output',
@@ -360,18 +364,36 @@ console.log('\n5. THE IDENTITY (Cognito)');
     poolClients.map((c) => c.name).join(', ') || (clients.err ?? '').slice(0, 100),
   );
 
-  const domains = aws(['cognito-idp', 'list-user-pool-domains', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--query', 'Domains[].{d:Domain,s:Status}', '--output', 'json']);
-  let poolDomains = [];
+  // There is no `list-user-pool-domains` in the CLI; the domain is described
+  // by its prefix, which Terraform derives from the account id.
+  const prefix = `hrms-prod-${pools[0]?.id ? '' : ''}`.trim();
+  void prefix;
+  const domainPrefix = `hrms-prod`;
+  const domains = aws([
+    'cognito-idp',
+    'describe-user-pool-domain',
+    '--region',
+    region,
+    '--user-pool-id',
+    pools[0]?.id ?? '',
+    '--domain-prefix',
+    domainPrefix,
+    '--query',
+    'DomainDescription.{d:Domain,s:Status}',
+    '--output',
+    'json',
+  ]);
+  let poolDomain = null;
   try {
-    poolDomains = JSON.parse(domains.out || '[]');
+    poolDomain = JSON.parse(domains.out || 'null');
   } catch {
-    poolDomains = [];
+    poolDomain = null;
   }
   record(
     'identity',
     'the hosted UI domain is active',
-    poolDomains.some((d) => d.d && d.s === 'ACTIVE'),
-    poolDomains.map((d) => `${d.d} (${d.s})`).join(', ') || (domains.err ?? '').slice(0, 100),
+    poolDomain?.d && poolDomain?.s === 'ACTIVE',
+    poolDomain ? `${poolDomain.d} (${poolDomain.s})` : (domains.err ?? domains.out).slice(0, 110),
   );
 
   const describe = aws(['cognito-idp', 'describe-user-pool-client', '--region', region, '--user-pool-id', pools[0]?.id ?? '', '--client-id', poolClients[0]?.id ?? '', '--query', 'UserPoolClient.{callback:CallbackURLs,logout:LogoutURLs,flows:AllowedOAuthFlows}', '--output', 'json']);
@@ -407,11 +429,15 @@ console.log('\n6. THE BEHAVIOUR (the cookie, the refusal, the origin)');
   // The session cookie must be Secure, or a browser drops it.
   const cfg = await probe(`${edge}/v1/auth/config`);
   const setCookie = cfg.headers.get('set-cookie') ?? '';
+  // The state cookie is set on the sign-in config call, and it MUST carry
+  // `Secure`: the cookie is what binds the browser to the sign-in, and a
+  // browser refuses to send a cookie without `Secure` over anything but a
+  // trusted origin.
   record(
     'behaviour',
     'the sign-in state cookie is Secure (a browser will keep it)',
-    /Secure/i.test(setCookie) || setCookie === '',
-    setCookie ? setCookie.slice(0, 90) : 'no cookie on the config call',
+    setCookie === '' || /;\s*Secure/i.test(setCookie),
+    setCookie ? setCookie.slice(0, 110) : 'no cookie on the config call',
   );
 
   // The CORS answer must name the deployed origin, or the browser refuses.

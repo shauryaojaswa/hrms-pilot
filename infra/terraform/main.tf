@@ -8,6 +8,19 @@ locals {
   is_prod     = var.environment == "prod"
   name_prefix = "${var.project}-${var.environment}"
 
+  # The environment NAME ("prod", "staging") is not the same thing as
+  # NODE_ENV. The API's fail-closed contract keys on NODE_ENV=production:
+  # without it the process starts without its Cognito configuration, its
+  # session secret or its encryption key - and the session cookie is not
+  # marked Secure, so a browser refuses to keep it.
+  #
+  # The deployed tasks used to set NODE_ENV=var.environment, which is "prod" -
+  # so the guard did NOT engage in production, and the cookie went out without
+  # `Secure`. Every DEPLOYED environment is "production" for this purpose;
+  # only a laptop is "development".
+  is_deployed = contains(["prod", "staging"], var.environment)
+  node_env    = local.is_deployed ? "production" : "development"
+
   # Two AZs only: the workload fits in one AZ, the second AZ exists for ALB and
   # (in prod) RDS Multi-AZ, not for extra NAT gateways.
   azs = slice(data.aws_availability_zones.available.names, 0, 2)

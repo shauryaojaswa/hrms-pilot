@@ -56,7 +56,11 @@ $generated = $false
 if (-not $Password) {
   $alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*'
   $bytes = New-Object 'System.Byte[]' 24
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  # `RandomNumberGenerator.Fill` is .NET Core; Windows PowerShell 5.1 runs on
+  # .NET Framework, where it does not exist. `Create()` returns a
+  # RandomNumberGenerator whose `GetBytes` fills the array.
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
   $Password = -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
   $generated = $true
 }
@@ -72,27 +76,64 @@ Write-Host "user      : $Username"
 Write-Host "tenant    : $TenantId"
 Write-Host "roles     : $Roles"
 
+# The attributes go in through a FILE, not through the command line.
+#
+# The roles claim is a comma-separated list ("hr.view,hr.write,..."), and the
+# CLI's shorthand `Name=custom:roles,Value=...` splits on commas: the roles
+# arrived as a LIST and the API refused them ("Invalid type for parameter
+# UserAttributes[3].Value ... type: <class 'list'>"). A JSON file has no
+# separator to get wrong.
+$attributesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("hrms-cognito-attrs-{0}.json" -f ([guid]::NewGuid().ToString('N')))
+$attributes = @(
+  @{ Name = 'email'; Value = $Email }
+  @{ Name = 'email_verified'; Value = 'true' }
+  @{ Name = 'custom:tenant_id'; Value = $TenantId }
+  @{ Name = 'custom:roles'; Value = $Roles }
+)
+[System.IO.File]::WriteAllText(
+  $attributesFile,
+  ($attributes | ConvertTo-Json -Depth 4),
+  (New-Object System.Text.UTF8Encoding($false))
+)
+
 # Create (or update) the user. The attributes are set on the same call, so a
 # user is never left in the pool without a tenant - which is a user who signs
 # in and is refused by every request.
-$existing = aws cognito-idp list-users --region $Region --user-pool-id $pool `
-  --filter "email = `"$Email`"" --query 'Users[].Username' --output text 2>$null | Out-String
+#
+# The lookup lists the pool and filters in PowerShell rather than asking
+# Cognito to filter: the CLI's `--filter` argument has to carry the value
+# through Windows' argument handling, and the quotes it needs are exactly the
+# ones that get mangled on the way ("Error while parsing filter").
+$existingUsers = aws cognito-idp list-users --region $Region --user-pool-id $pool `
+  --query 'Users[].{u:Username,attrs:Attributes}' --output json 2>$null | Out-String
+$existing = ''
+try {
+  $parsed = $existingUsers | ConvertFrom-Json
+  foreach ($u in @($parsed)) {
+    $emailAttr = @($u.attrs | Where-Object { $_.Name -eq 'email' })
+    if ($u.u -eq $Email -or ($emailAttr.Count -gt 0 -and $emailAttr[0].Value -eq $Email)) {
+      $existing = $u.u
+      break
+    }
+  }
+} catch {
+  $existing = ''
+}
 $created = $false
 if ($existing -and $existing.Trim() -and $existing.Trim() -ne 'None') {
   Write-Host 'the user already exists - updating its attributes and password'
   aws cognito-idp admin-update-user-attributes --region $Region --user-pool-id $pool --username $Username `
-    --user-attributes Name=email,Value=$Email Name=email_verified,Value=true `
-      Name=custom:tenant_id,Value=$TenantId Name=custom:roles,Value=$Roles | Out-Null
+    --user-attributes "file://$($attributesFile -replace '\\','/')" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'admin-update-user-attributes failed' }
 }
 else {
   aws cognito-idp admin-create-user --region $Region --user-pool-id $pool --username $Username `
-    --user-attributes Name=email,Value=$Email Name=email_verified,Value=true `
-      Name=custom:tenant_id,Value=$TenantId Name=custom:roles,Value=$Roles `
+    --user-attributes "file://$($attributesFile -replace '\\','/')" `
     --message-action SUPPRESS | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'admin-create-user failed' }
   $created = $true
 }
+Remove-Item $attributesFile -Force -ErrorAction SilentlyContinue
 
 aws cognito-idp admin-set-user-password --region $Region --user-pool-id $pool --username $Username `
   --password $Password --permanent | Out-Null

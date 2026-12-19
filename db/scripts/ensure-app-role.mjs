@@ -71,7 +71,7 @@ try {
 
   // Fail closed: an app role that could bypass RLS, create roles or create
   // databases would defeat every guarantee the database layer makes.
-  const wrong: string[] = [];
+  const wrong = [];
   if (!r.rolcanlogin) wrong.push('NOLOGIN');
   if (r.rolsuper) wrong.push('SUPERUSER');
   if (r.rolbypassrls) wrong.push('BYPASSRLS');

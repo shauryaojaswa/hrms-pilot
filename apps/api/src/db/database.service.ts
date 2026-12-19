@@ -55,7 +55,20 @@ export class DatabaseService implements OnModuleDestroy {
       // A probe that cannot get a connection in 2 s is not ready; waiting
       // behind the request queue would report the queue, not the database.
       connectionTimeoutMillis: 2000,
-      statement_timeout: 2000,
+      // NO `statement_timeout` HERE.
+      //
+      // `pg` sends `statement_timeout` as a STARTUP PARAMETER, and the
+      // pooler refuses it:
+      //
+      //   ERROR: unsupported startup parameter: statement_timeout (08P01)
+      //
+      // So every connection this pool opened failed, the readiness probe
+      // answered 503, the load balancer marked the task unhealthy, and the
+      // deployed API was never ready - while every real request worked,
+      // because the request pool does not set it.
+      //
+      // The timeout is applied per QUERY instead, where a pooler passes it
+      // through: see `ping()`.
     });
     // A pool with no 'error' listener is a process that dies on an idle
     // connection error: node emits the error on the pool, nobody handles it,
@@ -216,11 +229,17 @@ export class DatabaseService implements OnModuleDestroy {
   /**
    * Readiness probe — the app role may connect, but sees nothing without a
    * tenant. `SELECT 1` touches no table, so no tenant context is needed.
+   *
+   * The statement timeout is set PER QUERY, not on the pool: `pg` sends a
+   * pool-level `statement_timeout` as a startup parameter and the pooler
+   * refuses it (08P01), so the probe's connections all failed and the
+   * deployed API was never ready. A pooler passes a per-query timeout
+   * through.
    */
   async ping(): Promise<boolean> {
     const client = await this.probePool.connect();
     try {
-      await client.query('SELECT 1');
+      await client.query({ text: 'SELECT 1', statement_timeout: 2000 });
       return true;
     } finally {
       client.release();
