@@ -26,6 +26,13 @@
 --     platform role, which is not subject to these policies.
 --
 -- The policies are REPLACED, not edited: 0022 is applied and immutable.
+--
+-- Replacing a policy takes an ACCESS EXCLUSIVE lock on the table, so the
+-- lock and the statement are both bounded: a migration must not queue behind
+-- a long transaction.
+
+SET lock_timeout = '3s';
+SET statement_timeout = '30s';
 
 DROP POLICY IF EXISTS app_sessions_select ON app_sessions;
 CREATE POLICY app_sessions_select ON app_sessions

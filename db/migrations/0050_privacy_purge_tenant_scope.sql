@@ -19,6 +19,12 @@
 -- with NO tenant context at all is a broken caller — no legitimate path
 -- reaches the function without one — and it raises an error rather than
 -- quietly doing nothing.
+--
+-- The lock and the statement are both bounded: a migration must not queue
+-- behind a long transaction.
+
+SET lock_timeout = '3s';
+SET statement_timeout = '30s';
 
 CREATE OR REPLACE FUNCTION privacy_purge_employee_biometric(p_tenant uuid, p_employee uuid)
 RETURNS integer

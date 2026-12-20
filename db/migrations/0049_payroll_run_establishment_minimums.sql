@@ -17,6 +17,13 @@
 -- Expand only: the columns are additive and default to zero, so a run written
 -- before this migration still reads back (its establishment minimums are the
 -- ones it was computed with — zero — and nothing else changes).
+--
+-- The lock this takes on a live table is brief, but it is an ACCESS EXCLUSIVE
+-- one, so it must not queue behind a long transaction: the lock and the
+-- statement are both bounded.
+
+SET lock_timeout = '3s';
+SET statement_timeout = '30s';
 
 ALTER TABLE payroll_runs
   ADD COLUMN IF NOT EXISTS pf_admin_top_up_paisa bigint NOT NULL DEFAULT 0;
