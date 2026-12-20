@@ -18,6 +18,66 @@ import pg from 'pg';
 const OWNER_URL =
   process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const API_BASE = process.env.E2E_API_BASE ?? 'http://localhost:3000';
+const WEB_BASE = process.env.E2E_WEB_BASE ?? 'http://localhost:3001';
+
+/**
+ * Refuse to run the journeys against a bundle made for a different auth mode.
+ *
+ * `NEXT_PUBLIC_AUTH_MODE` is baked into the bundle at BUILD time, and the
+ * journeys sign in through the dev form (tenant/user/roles in localStorage).
+ * A bundle built for a deployment is `jwt`: its login page shows "Continue
+ * with your work account" and has no such field, so every journey times out
+ * at the default two minutes waiting for a field that is not rendered.
+ *
+ * That is what happened on 20 December - and it looked exactly like a product
+ * failure. It was a STALE SERVER: `reuseExistingServer` kept a web server
+ * from an earlier run, so the corrected build and the corrected environment
+ * were never applied, and 26 journeys died at 2.1 minutes each.
+ *
+ * The check is on the page the journeys actually fill, so it catches every
+ * way of arriving at the wrong bundle: a stale server, a deployment build, or
+ * a missing environment variable. A silent wrong test is worse than a loud
+ * refusal to run.
+ */
+async function assertTheSignInPageIsTheOneTheJourneysUse(): Promise<void> {
+  const deadline = Date.now() + 120_000;
+  let html = '';
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${WEB_BASE}/login`);
+      if (res.ok) {
+        html = await res.text();
+        break;
+      }
+    } catch {
+      /* the server is not up yet */
+    }
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+  if (!html) {
+    throw new Error(
+      `[global-setup] nothing answered on ${WEB_BASE}/login, so the journeys cannot run`,
+    );
+  }
+  // The dev sign-in form carries the tenant field. A `jwt` bundle replaces the
+  // whole form with a link to the hosted identity provider.
+  if (!/tenant/i.test(html)) {
+    throw new Error(
+      [
+        `[global-setup] the sign-in page on ${WEB_BASE} is NOT the dev sign-in form,`,
+        'so the journeys would time out waiting for a field that is never rendered.',
+        '',
+        'This bundle was built (or this server was started) with NEXT_PUBLIC_AUTH_MODE=jwt.',
+        'The mode is baked in at BUILD time, so:',
+        '  1. stop any web server left over from an earlier run (it is reused as-is),',
+        '  2. delete apps/web/.next so nothing stale is trusted,',
+        '  3. re-run: node apps/web/e2e/ensure-web.mjs builds for `dev` and marks the build.',
+        '',
+        'Refusing to run 26 journeys that can only fail.',
+      ].join('\n'),
+    );
+  }
+}
 
 /**
  * One run's scratch files, named after the run.
@@ -120,6 +180,7 @@ async function waitForWorker(timeoutMs = 45_000): Promise<void> {
 }
 
 export default async function globalSetup() {
+  await assertTheSignInPageIsTheOneTheJourneysUse();
   await waitForApi();
   const workerPid = startWorker();
   if (workerPid === null) {
