@@ -612,6 +612,15 @@ The probe is a repository tool now — `tools/session-probe/run.ps1`, running
 `db/scripts/probe-session.cjs` inside the db-tools image. It ships in the image because an ECS
 container override is capped at 8192 bytes and a base64 program does not fit in it.
 
+### Known gaps in the deployed stack
+
+| Gap | Why it matters | What it would take |
+|---|---|---|
+| **the load balancer writes no access log** | a request through the edge leaves no trace of the `Host`, the `Cookie` header or the client address. Chasing the session bug meant reasoning from the API's own log, which cannot show what the browser actually sent | ALB access logs to S3 with a short lifecycle, and a `Host`/`Cookie`-free way to query them. Cheap, and it would have answered the cookie question in one query instead of three |
+| the CloudWatch log group keeps **14 days** | a question asked in month five cannot be answered | a longer retention, or a monthly export to S3. The cost of 30 days of logs is small next to the cost of an unanswerable question |
+| **the account is on the free tier** | PITR is capped at one day, and the RDS root certificate had to be fetched by hand | upgrading the account; ADR-013 records the shape and the trigger |
+| the ALB runs a **single availability zone** | an AZ failure is a restore, not a failover | `rds_multi_az` is already a variable. The trigger is written down: two clients, or a month-end window overlapping maintenance |
+
 ### Resuming the three AWS-dependent steps
 
 The `aws login` session on this machine expired and the AWS CLI needs the **root user's**
