@@ -12,8 +12,13 @@
  *     byte-identical file.
  *   • The filename carries the pay period (YYYY-MM of the period start).
  */
+import writeXlsxFile from 'write-excel-file/node';
 import { rupees } from './export-money.js';
-import type { ExportEmployee, ExportFile, ExportRun } from './exports.types.js';
+import type { ExportEmployee, ExportFile, ExportRun, ExportWorkbook } from './exports.types.js';
+
+/** The content type of a real workbook. */
+export const XLSX_CONTENT_TYPE =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function sorted(employees: readonly ExportEmployee[]): ExportEmployee[] {
   return [...employees].sort((a, b) =>
@@ -128,13 +133,23 @@ export function buildEcrExport(run: ExportRun): ExportFile {
 export const ESI_HEADER =
   'IP Number,IP Name,No of Days,Monthly Wages,ESI Employee Contribution,ESI Employer Contribution';
 
+/** One ESI member, with the amounts in whole rupees as NUMBERS. */
+export interface EsiMember {
+  ipNumber: string;
+  ipName: string;
+  days: number;
+  wages: number;
+  employeeContribution: number;
+  employerContribution: number;
+}
+
 /**
- * ESIC monthly contribution file. Every amount is in WHOLE RUPEES.
- * Monthly wages come from the ESI segment trace (the pack's wage base), or the
- * statement gross when the trace is unavailable. Shares are what the engine
- * already rounded UP to the rupee.
+ * The ESI members of a run, and the totals.
+ *
+ * Both files - the CSV and the workbook - are built from THESE rows, so the
+ * two never disagree: the same employees, the same days, the same amounts.
  */
-export function buildEsiExport(run: ExportRun): ExportFile {
+export function esiMembers(run: ExportRun): { members: EsiMember[]; totals: EsiMember } {
   const rows = sorted(run.employees).filter((employee) =>
     hasLine(employee, 'ESI_EMPLOYEE', 'ESI_EMPLOYER'),
   );
@@ -143,7 +158,7 @@ export function buildEsiExport(run: ExportRun): ExportFile {
   let totEmployee = 0n;
   let totEmployer = 0n;
 
-  const lines = rows.map((employee) => {
+  const members: EsiMember[] = rows.map((employee) => {
     const wagesPaise =
       employee.esiWagesPaise === null ? BigInt(employee.grossPaise) : BigInt(employee.esiWagesPaise);
     const employeePaise = amount(employee, 'ESI_EMPLOYEE');
@@ -152,25 +167,102 @@ export function buildEsiExport(run: ExportRun): ExportFile {
     totWages += wagesPaise;
     totEmployee += employeePaise;
     totEmployer += employerPaise;
-    return csvRow([
-      employee.esicIpNumber ?? '',
-      employee.fullName,
-      String(employee.paidDays),
-      rupees(wagesPaise),
-      rupees(employeePaise),
-      rupees(employerPaise),
-    ]);
+    return {
+      ipNumber: employee.esicIpNumber ?? '',
+      ipName: employee.fullName,
+      days: employee.paidDays,
+      wages: Number(rupees(wagesPaise)),
+      employeeContribution: Number(rupees(employeePaise)),
+      employerContribution: Number(rupees(employerPaise)),
+    };
   });
 
+  return {
+    members,
+    totals: {
+      ipNumber: 'TOTAL',
+      ipName: '',
+      days: totDays,
+      wages: Number(rupees(totWages)),
+      employeeContribution: Number(rupees(totEmployee)),
+      employerContribution: Number(rupees(totEmployer)),
+    },
+  };
+}
+
+/**
+ * ESIC monthly contribution file. Every amount is in WHOLE RUPEES.
+ * Monthly wages come from the ESI segment trace (the pack's wage base), or the
+ * statement gross when the trace is unavailable. Shares are what the engine
+ * already rounded UP to the rupee.
+ */
+export function buildEsiExport(run: ExportRun): ExportFile {
+  const { members, totals } = esiMembers(run);
+  const lines = members.map((member) =>
+    csvRow([
+      member.ipNumber,
+      member.ipName,
+      String(member.days),
+      String(member.wages),
+      String(member.employeeContribution),
+      String(member.employerContribution),
+    ]),
+  );
   const footer = csvRow([
-    'TOTAL',
-    '',
-    String(totDays),
-    rupees(totWages),
-    rupees(totEmployee),
-    rupees(totEmployer),
+    totals.ipNumber,
+    totals.ipName,
+    String(totals.days),
+    String(totals.wages),
+    String(totals.employeeContribution),
+    String(totals.employerContribution),
   ]);
   return csvFile(`esi_${periodLabel(run)}.csv`, [ESI_HEADER, ...lines, footer]);
+}
+
+/**
+ * The same ESIC file as a real spreadsheet.
+ *
+ * The ESI file the portal is said to want is a spreadsheet with six columns,
+ * so the workbook carries them as COLUMNS - with the money in numeric cells,
+ * which is what a portal reads - and the same rows as the CSV.
+ *
+ * The layout is still marked UNVERIFIED: nobody has run this file against the
+ * portal, and the export says so in every response.
+ */
+export async function buildEsiSpreadsheet(run: ExportRun): Promise<ExportWorkbook> {
+  const { members, totals } = esiMembers(run);
+  const rows: Array<Array<string | number>> = [
+    [
+      'IP Number',
+      'IP Name',
+      'No of Days',
+      'Monthly Wages',
+      'ESI Employee Contribution',
+      'ESI Employer Contribution',
+    ],
+    ...members.map((member) => [
+      member.ipNumber,
+      member.ipName,
+      member.days,
+      member.wages,
+      member.employeeContribution,
+      member.employerContribution,
+    ]),
+    [
+      totals.ipNumber,
+      totals.ipName,
+      totals.days,
+      totals.wages,
+      totals.employeeContribution,
+      totals.employerContribution,
+    ],
+  ];
+  const content = await writeXlsxFile(rows, { sheet: 'ESI' }).toBuffer();
+  return {
+    filename: `esi_${periodLabel(run)}.xlsx`,
+    contentType: XLSX_CONTENT_TYPE,
+    content,
+  };
 }
 
 // ───────────────────────── Professional tax ─────────────────────────

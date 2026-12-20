@@ -36,6 +36,13 @@ async function bootstrap(): Promise<void> {
   app.use(express.json({ limit: '2mb' }));
   // Bulk import accepts a raw CSV file as the body; everything else is JSON.
   app.use(express.text({ type: ['text/csv', 'text/plain'], limit: '20mb' }));
+  // A real workbook arrives as bytes, not as text.
+  app.use(
+    express.raw({
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      limit: '20mb',
+    }),
+  );
   // The web app runs on its own origin, so the browser needs CORS — with the
   // origins named explicitly, never a wildcard: this API serves payroll data.
   const allowed = (process.env['CORS_ORIGINS'] ?? 'http://localhost:3001')

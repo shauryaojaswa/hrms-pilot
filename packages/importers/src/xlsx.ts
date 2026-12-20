@@ -1,0 +1,75 @@
+/**
+ * Real `.xlsx` workbooks.
+ *
+ * The importer used to read "CSV saved from Excel", which asks the HR team to
+ * re-save their file before they can hand it over - and re-saving is where
+ * quoting mistakes and rupee/paise mistakes enter. A real workbook is read
+ * here, with its typed cells, and turned into the SAME rows a CSV carries, so
+ * every column mapping, every conversion and every row-level error is
+ * identical for both.
+ *
+ * The reading is done by read-excel-file (MIT).
+ */
+import { readSheet } from 'read-excel-file/node';
+import { importRecords } from './excel.js';
+import type { ImportResult } from './types.js';
+
+/**
+ * A cell as the importer reads it.
+ *
+ * The importer works on strings, because that is what a CSV carries and what
+ * every column mapping expects. The conversion is exact:
+ *
+ *   • a date becomes 'YYYY-MM-DD' (the format every date column in this
+ *     product uses);
+ *   • a number becomes its shortest exact decimal form - an integer stays an
+ *     integer, so a rupee amount never becomes a float on the way in;
+ *   • a boolean becomes 'true'/'false';
+ *   • an empty cell becomes an empty string.
+ */
+export function cellToString(cell: unknown): string {
+  if (cell === null || cell === undefined) return '';
+  if (cell instanceof Date) {
+    const iso = cell.toISOString();
+    return iso.slice(0, 10);
+  }
+  if (typeof cell === 'boolean') return cell ? 'true' : 'false';
+  if (typeof cell === 'number') {
+    if (!Number.isFinite(cell)) return '';
+    // Number#toString is the shortest representation that round-trips, so an
+    // integer amount stays an integer and a paise amount keeps both decimals.
+    return String(cell);
+  }
+  return String(cell).trim();
+}
+
+/** The rows of a sheet: the header row and the records under it. */
+export function sheetToRecords(
+  rows: ReadonlyArray<ReadonlyArray<unknown>>,
+): Record<string, string>[] {
+  if (rows.length === 0) return [];
+  const headers = rows[0]!.map((header) => cellToString(header));
+  const records: Record<string, string>[] = [];
+  for (const row of rows.slice(1)) {
+    // A row that is entirely empty is not a record: a workbook usually ends
+    // with a few of them, and the CSV path drops them too.
+    if (row.every((cell) => cellToString(cell) === '')) continue;
+    const record: Record<string, string> = {};
+    headers.forEach((header, index) => {
+      record[header] = cellToString(row[index]);
+    });
+    records.push(record);
+  }
+  return records;
+}
+
+/**
+ * Read an employee file that is a real workbook.
+ *
+ * The result is the same shape the CSV importer returns, errors included: the
+ * row numbers are the rows of the SHEET (the header is row 1).
+ */
+export async function importXlsx(data: Buffer | ArrayBuffer | Uint8Array): Promise<ImportResult> {
+  const rows = await readSheet(data);
+  return importRecords(sheetToRecords(rows));
+}

@@ -2,4 +2,5 @@ export * from './types.js';
 export * from './csv.js';
 export { importGreytHR } from './greythr.js';
 export { importKeka } from './keka.js';
-export { importExcel } from './excel.js';
+export { importExcel, importRecords } from './excel.js';
+export { cellToString, importXlsx, sheetToRecords } from './xlsx.js';

@@ -12,7 +12,7 @@ import { BadRequestException, Injectable, Inject } from '@nestjs/common';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { validateIfsc } from '../common/ifsc.js';
 import type pg from 'pg';
-import { importExcel, importGreytHR, importKeka, type ImportResult } from '@hrms/importers';
+import { importExcel, importGreytHR, importKeka, importXlsx, type ImportResult } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import {
@@ -26,7 +26,13 @@ const IMPORTERS = {
   excel: importExcel,
 } as const;
 
-export type ImportSource = keyof typeof IMPORTERS;
+/**
+ * Where the rows come from.
+ *
+ * `xlsx` is a real workbook; the others are the CSV an incumbent's export
+ * produces.
+ */
+export type ImportSource = keyof typeof IMPORTERS | 'xlsx';
 
 /**
  * A CTC becomes a structure with a 50/50 basic/special-allowance split.
@@ -96,19 +102,46 @@ export class ImportersService {
   async import(
     context: TenantContext,
     source: ImportSource,
-    csv: string,
+    payload: string | Buffer,
     options: { defaultLocationId?: string; validFrom?: string } = {},
   ): Promise<{ imported: Record<string, number>; skipped: number; errors: { row: number; message: string }[] }> {
-    const importer = IMPORTERS[source];
-    if (!importer) {
-      throw new BadRequestException(`unknown importer "${source}" (greytHR | keka | excel)`);
-    }
-    if (typeof csv !== 'string' || csv.trim().length === 0) {
-      throw new BadRequestException('a CSV body is required');
+    let result: ImportResult;
+    if (source === 'xlsx') {
+      // A real workbook: the same rows, the same column mappings, the same
+      // row-level errors as the CSV importer.
+      if (!Buffer.isBuffer(payload)) {
+        throw new BadRequestException(
+          'an .xlsx body is required (send the workbook itself as the request body)',
+        );
+      }
+      try {
+        result = await importXlsx(payload);
+      } catch (error) {
+        throw new BadRequestException(
+          `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else {
+      const importer = IMPORTERS[source];
+      if (!importer) {
+        throw new BadRequestException(
+          `unknown importer "${source}" (greytHR | keka | excel | xlsx)`,
+        );
+      }
+      if (typeof payload !== 'string' || payload.trim().length === 0) {
+        throw new BadRequestException('a CSV body is required');
+      }
+      result = importer(payload);
     }
 
-    const result: ImportResult = importer(csv);
+    return this.write(context, result, options);
+  }
 
+  private async write(
+    context: TenantContext,
+    result: ImportResult,
+    options: { defaultLocationId?: string; validFrom?: string },
+  ): Promise<{ imported: Record<string, number>; skipped: number; errors: { row: number; message: string }[] }> {
     return this.db.withTenant(context.tenantId, async (client: pg.PoolClient) => {
       // A salary version belongs to a salary structure. A brand-new tenant has
       // none, so create a default one rather than silently inserting nothing.

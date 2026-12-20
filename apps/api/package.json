@@ -20,7 +20,8 @@
     "nodemailer": "^10.6.8",
     "pg": "^8.13.0",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1"
+    "rxjs": "^7.8.1",
+    "write-excel-file": "^4.1.21"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

@@ -20,6 +20,7 @@ import {
   buildEcrExport,
   buildEmployeeRegisterExport,
   buildEsiExport,
+  buildEsiSpreadsheet,
   buildLwfExport,
   buildPtExport,
 } from './export-builders.js';
@@ -29,6 +30,7 @@ import type {
   ExportPfWageBases,
   ExportRun,
   ExportTdsProjection,
+  ExportWorkbook,
 } from './exports.types.js';
 import { decryptIdentifier } from '../common/crypto.js';
 
@@ -65,6 +67,9 @@ type SnapshotRow = {
 
 export type ExportKind = 'ecr' | 'esi' | 'pt' | 'lwf' | '24q' | 'employee-register';
 
+/** The exports that are a real FILE rather than a JSON answer. */
+export type ExportFileKind = 'esi-xlsx';
+
 const BUILDERS: Record<ExportKind, (run: ExportRun) => ExportFile> = {
   ecr: buildEcrExport,
   esi: buildEsiExport,
@@ -72,6 +77,10 @@ const BUILDERS: Record<ExportKind, (run: ExportRun) => ExportFile> = {
   lwf: buildLwfExport,
   '24q': build24QExport,
   'employee-register': buildEmployeeRegisterExport,
+};
+
+const FILE_BUILDERS: Record<ExportFileKind, (run: ExportRun) => Promise<ExportWorkbook>> = {
+  'esi-xlsx': buildEsiSpreadsheet,
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -207,6 +216,30 @@ export class ExportsService {
     // Every statutory file says, in the response, that its layout has not been
     // validated against the portal. A file that looks official but has never
     // been checked is the most dangerous thing this product can hand a user.
+    return {
+      ...file,
+      verification: {
+        status: 'UNVERIFIED',
+        note:
+          'This layout has not been validated against the portal or the bank. ' +
+          'Check it with the portal before you file it.',
+      },
+    };
+  }
+
+  /**
+   * An export that is a real FILE - bytes, not text.
+   *
+   * The ESI file the portal is said to want is a spreadsheet, so it is one:
+   * a workbook with the money in numeric cells, the same rows as the CSV.
+   */
+  async buildFile(
+    context: TenantContext,
+    kind: ExportFileKind,
+    runId: string,
+  ): Promise<ExportWorkbook> {
+    const run = await this.loadRun(context, runId);
+    const file = await FILE_BUILDERS[kind](run);
     return {
       ...file,
       verification: {

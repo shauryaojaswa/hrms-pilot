@@ -7,6 +7,7 @@ import { Button } from './ui';
 const EXPORTS = [
   { key: 'ecr', label: 'ECR' },
   { key: 'esi', label: 'ESI' },
+  { key: 'esi.xlsx', label: 'ESI (Excel)' },
   { key: 'pt', label: 'PT' },
   { key: 'lwf', label: 'LWF' },
   { key: '24q', label: '24Q' },
@@ -20,6 +21,17 @@ export function ExportMenu({ runId }: { runId: string }) {
   const download = async (key: string) => {
     setBusy(key);
     try {
+      // The workbook is a FILE, not a JSON answer: it comes back as bytes.
+      if (key.endsWith('.xlsx')) {
+        const file = await api.download(`/v1/exports/${key}?runId=${runId}`);
+        const url = URL.createObjectURL(file.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        return;
+      }
       const res: any = await api.get(`/v1/exports/${key}?runId=${runId}`);
       const filename = res?.filename ?? `${key}.txt`;
       const contentType = res?.contentType ?? 'text/plain';

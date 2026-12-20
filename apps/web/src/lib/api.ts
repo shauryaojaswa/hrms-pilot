@@ -141,6 +141,37 @@ export const api = {
     }
     return body as T;
   },
+  /**
+   * Download a file the API returns as bytes.
+   *
+   * The statutory files that are workbooks are not JSON: they are the file
+   * itself, with its name in the content-disposition header.
+   */
+  download: async (path: string): Promise<{ blob: Blob; filename: string }> => {
+    const headers = new Headers();
+    authHeaders(headers);
+    const response = await fetch(`${API_BASE}${path}`, {
+      headers,
+      credentials: credentials(),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      let payload: { error?: string; message?: string; code?: string } | null = null;
+      try {
+        payload = text.length > 0 ? JSON.parse(text) : null;
+      } catch {
+        payload = null;
+      }
+      throw new ApiError(
+        response.status,
+        payload?.message ?? payload?.error ?? `download failed (${response.status})`,
+        payload?.code,
+      );
+    }
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'download';
+    return { blob: await response.blob(), filename };
+  },
 };
 
 export interface ListResponse<T> {

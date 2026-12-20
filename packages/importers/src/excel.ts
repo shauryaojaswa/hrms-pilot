@@ -65,6 +65,18 @@ function moneyColumn(
 export function importExcel(csv: string): ImportResult {
   const rows = parseCsv(csv);
   const { records } = toObjects(rows);
+  return importRecords(records);
+}
+
+/**
+ * The rows of an employee file, whatever carried them.
+ *
+ * A CSV saved from Excel and a real `.xlsx` workbook reach the same rows: the
+ * headers are the same, the values are the same strings, and the row numbers
+ * are the same (the header is row 1). Everything below this point - and every
+ * row-level error - is therefore identical for both.
+ */
+export function importRecords(records: Record<string, string>[]): ImportResult {
   const employeesMap = new Map<string, any>();
   const salaryVersions: any[] = [];
   const attendanceDays: any[] = [];

@@ -57,20 +57,36 @@ export interface ExportRun {
   employees: readonly ExportEmployee[];
 }
 
+/**
+ * Whether the layout has been validated against the portal.
+ *
+ * `UNVERIFIED` until somebody has checked the file with the portal: a file
+ * that looks official but has never been checked is the most dangerous thing
+ * this product can hand a user.
+ */
+export interface ExportVerification {
+  status: 'UNVERIFIED' | 'VERIFIED';
+  note: string;
+}
+
 /** The response of every `GET /v1/exports/*` route. */
 export interface ExportFile {
   filename: string;
   contentType: string;
+  /** The file body: the statutory files are text. */
   content: string;
-  /**
-   * Whether the layout has been validated against the portal.
-   *
-   * `UNVERIFIED` until somebody has checked the file with the portal: a file
-   * that looks official but has never been checked is the most dangerous thing
-   * this product can hand a user.
-   */
-  verification?: {
-    status: 'UNVERIFIED' | 'VERIFIED';
-    note: string;
-  };
+  verification?: ExportVerification;
+}
+
+/**
+ * An export that is a real FILE - bytes, not text.
+ *
+ * The ESI file the portal is said to want is a spreadsheet, so it is one.
+ */
+export interface ExportWorkbook {
+  filename: string;
+  contentType: string;
+  /** The workbook bytes. */
+  content: Buffer;
+  verification?: ExportVerification;
 }

@@ -1,4 +1,5 @@
-import { BadRequestException, Controller, Get, Inject, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Inject, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
 import { isUuid } from '../common/validation.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
@@ -47,6 +48,34 @@ export class ExportsController {
     @Query('runId') runId?: string,
   ): Promise<unknown> {
     return this.build(context, 'employee-register', runId);
+  }
+
+  /**
+   * The ESI file as a real workbook.
+   *
+   * The statutory files are answered as JSON, because that is what the web
+   * app downloads. A workbook is bytes, so it is returned as a file - with the
+   * same "this layout has not been validated against the portal" truth in its
+   * headers, because that truth must travel with the file.
+   */
+  @Get('esi.xlsx')
+  async esiWorkbook(
+    @Tenant() context: TenantContext,
+    @Query('runId') runId: string | undefined,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'payroll.export');
+    if (runId === undefined || !isUuid(runId)) {
+      throw new BadRequestException('runId must be a uuid');
+    }
+    const file = await this.exports.buildFile(context, 'esi-xlsx', runId);
+    response
+      .status(200)
+      .type(file.contentType)
+      .setHeader('content-disposition', `attachment; filename="${file.filename}"`)
+      .setHeader('x-hrms-verification', file.verification?.status ?? 'UNVERIFIED')
+      .setHeader('x-hrms-verification-note', file.verification?.note ?? '')
+      .send(file.content);
   }
 
   private async build(
