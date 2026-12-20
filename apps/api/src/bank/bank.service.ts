@@ -21,6 +21,7 @@ import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundEx
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { isUuid } from '../common/validation.js';
+import { validateIfsc } from '../common/ifsc.js';
 import { DatabaseService } from '../db/database.service.js';
 import { FEATURE, tenantHasFeature } from '../common/feature-flags.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -202,6 +203,23 @@ export class BankService {
       }
       if (lines.length === 0) {
         throw new BadRequestException('no positive net payments to disburse');
+      }
+
+      // The IFSC of every line is checked against the RBI-derived directory
+      // BEFORE the file is built. A bank rejects a file that carries a code
+      // naming no branch - after the payroll is locked and after the operator
+      // has uploaded the file. Refusing here names the employees to fix.
+      const unknownIfsc: string[] = [];
+      for (const line of lines) {
+        const check = validateIfsc(line.ifsc);
+        if (!check.ok) unknownIfsc.push(`${line.employeeCode} (${check.code})`);
+      }
+      if (unknownIfsc.length > 0) {
+        const shown = unknownIfsc.slice(0, 20).join(', ');
+        const more = unknownIfsc.length > 20 ? ` (+${unknownIfsc.length - 20} more)` : '';
+        throw new BadRequestException(
+          `the IFSC of ${shown}${more} is not a branch in the RBI IFSC directory`,
+        );
       }
 
       // The file body embeds the batch id (generic CSV does), so the id is

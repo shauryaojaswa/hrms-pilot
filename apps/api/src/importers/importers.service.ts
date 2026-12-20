@@ -10,6 +10,7 @@
  */
 import { BadRequestException, Injectable, Inject } from '@nestjs/common';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
+import { validateIfsc } from '../common/ifsc.js';
 import type pg from 'pg';
 import { importExcel, importGreytHR, importKeka, type ImportResult } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
@@ -286,7 +287,10 @@ export class ImportersService {
         const ifsc = String(ba.ifsc ?? '').trim().toUpperCase();
         if (holder.length === 0) { errors.push({ row: 0, message: `bank account for ${code}: accountHolder is required` }); continue; }
         if (!/^\d{6,25}$/.test(number)) { errors.push({ row: 0, message: `bank account for ${code}: accountNumber must be 6-25 digits` }); continue; }
-        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) { errors.push({ row: 0, message: `bank account for ${code}: ifsc must look like HDFC0001234` }); continue; }
+        // The shape first, then the directory: a row that names no real branch
+        // is reported on that row, and the rest of the file still imports.
+        const ifscCheck = validateIfsc(ifsc);
+        if (!ifscCheck.ok) { errors.push({ row: 0, message: `bank account for ${code}: ${ifscCheck.message}` }); continue; }
 
         const existing = await client.query<{ id: string }>(
           `SELECT id FROM employee_bank_accounts

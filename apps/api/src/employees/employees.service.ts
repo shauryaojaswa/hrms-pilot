@@ -5,6 +5,7 @@ import { writeAuditLog } from '../audit/audit-log.js';
 
 import { ValidationError, isUuid, isDateString } from '../common/validation.js';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
+import { validateIfsc } from '../common/ifsc.js';
 import { isPaiseString } from './employees.validation.js';
 
 import {
@@ -165,6 +166,10 @@ export class EmployeesService {
       // bank accounts
       if (Array.isArray(body.bankAccounts)) {
         for (const ba of body.bankAccounts) {
+          // A bank account created with the employee is validated like one
+          // added later: the shape first, then the RBI-derived directory.
+          const ifscCheck = validateIfsc(ba.ifsc);
+          if (!ifscCheck.ok) throw new BadRequestException(`bank account: ${ifscCheck.message}`);
           await c.query(
             `INSERT INTO employee_bank_accounts (tenant_id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -401,7 +406,11 @@ export class EmployeesService {
     const ifsc = String(body?.ifsc ?? '').trim().toUpperCase();
     if (holder.length === 0) throw new BadRequestException('accountHolder is required');
     if (!/^\d{6,25}$/.test(number)) throw new BadRequestException('accountNumber must be 6-25 digits');
-    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new BadRequestException('ifsc must look like HDFC0001234');
+    // The shape comes first, then the directory: a code that looks right but
+    // names no branch would be rejected by the bank AFTER the payroll is
+    // locked, so it is refused here, while it can still be corrected.
+    const ifscCheck = validateIfsc(ifsc);
+    if (!ifscCheck.ok) throw new BadRequestException(ifscCheck.message);
     return this.db.withTenant(tenantId, async (c) => {
       const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
       if (emp.rows.length === 0) throw new NotFoundException('employee not found');
