@@ -126,8 +126,9 @@ loops back to the login page".
 | Symptom | Cause | Action |
 |---|---|---|
 | 401 on every request | no session, or the session expired | normal - the API is deny-by-default. A signed-out browser gets 401 by design |
-| 401 with `no_session` | the browser had no cookie | see 1.7.1 |
-| 401 with `missing_header` | the caller sent no bearer token and no cookie | a browser never sends one; an API client must send `Authorization: Bearer` |
+| 401 `no_session` | the browser had no cookie | see 1.7.1. The message names the real problem: a browser holds no token, and the cookie is its only credential |
+| **503 `the session store is unavailable`** | **the database could not be reached** | **this is NOT a signed-out user. Retry. Do NOT send anyone to the sign-in page** - a store that cannot be reached is a server failure, and treating it as an authentication failure signs every user out at once (that is what happened on 19 December) |
+| 401 `missing_header` | an API client sent no `Authorization` header | a bearer client must send one; a browser never does |
 | 403 with a role name | the signed-in user's role is missing | a role change, not a fault: bind the role in the tenant admin screen |
 | 429 `rate_limit_exceeded` | the quota is spent | the `Retry-After` header says how long to wait. Do NOT retry in a loop |
 | 5xx with a request id | the server failed | the same request id is in the API log with the stack trace |
