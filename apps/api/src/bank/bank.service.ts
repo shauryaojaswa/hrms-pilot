@@ -48,6 +48,63 @@ export interface GenerateBankFileRequest {
   format: BankFormat;
 }
 
+/**
+ * THE answer for "this run and bank already has a live bank file".
+ *
+ * The same logical condition must not be answered two ways. Before this was
+ * one message, the check path said the file exists and the constraint path
+ * said `duplicate key value violates unique constraint
+ * "disbursement_lines_obligation_uq"` - a 409 that named an internal index
+ * and told the operator nothing about the payroll. Both paths now say this,
+ * and the status is 400 either way.
+ */
+const BANK_FILE_EXISTS = 'a bank file already exists for this run and bank';
+
+/**
+ * The answer for "an earlier payment instruction for this run still has
+ * unsettled lines".
+ *
+ * A different condition, and a different reason: the batch is gone but its
+ * PENDING lines still occupy the payment-obligation index, so a new file
+ * cannot be built for that run until the old one is resolved.
+ */
+const UNSETTLED_OBLIGATION =
+  'a payment instruction for this run still has unsettled lines - the earlier bank file must be resolved before a new one can be built';
+
+/**
+ * The live key of a payment instruction.
+ *
+ * One live instruction per (run, bank). The tenant is part of the unique
+ * index, so the key itself is the run and the bank.
+ */
+function liveKey(runId: string, bankCode: string): string {
+  return `${runId}:${bankCode}`;
+}
+
+/** Did the database refuse the write because it would be a duplicate? */
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: string }).code === '23505'
+  );
+}
+
+/**
+ * The reason a duplicate write was refused.
+ *
+ * Which constraint refused it decides the reason, and the constraint name
+ * never reaches the caller: the client is told what it cannot do and why.
+ */
+function duplicateReason(error: unknown): string {
+  const constraint =
+    typeof error === 'object' && error !== null
+      ? String((error as { constraint?: string }).constraint ?? '')
+      : '';
+  if (constraint === 'disbursement_lines_obligation_uq') return UNSETTLED_OBLIGATION;
+  return BANK_FILE_EXISTS;
+}
+
 export interface ConfirmBankFileRequest {
   bankReferences: { lineId: string; reference: string }[];
 }
@@ -125,8 +182,8 @@ export class BankService {
       // One live payment instruction per (run, bank). Two GENERATED files for
       // the same run could both be uploaded and pay everyone twice. A FAILED or
       // RECONCILED batch may be regenerated.
-      const existing = await client.query<{ id: string; status: string }>(
-        `SELECT id, status FROM disbursement_batches
+      const existing = await client.query<{ id: string }>(
+        `SELECT id FROM disbursement_batches
           WHERE tenant_id = $1 AND run_id = $2 AND bank_code = $3
             AND status IN ('GENERATED', 'SENT', 'CONFIRMED')
           LIMIT 1`,
@@ -134,9 +191,9 @@ export class BankService {
       );
       const live = existing.rows[0];
       if (live) {
-        throw new BadRequestException(
-          `a ${live.status} bank file already exists for this run and bank (${live.id})`,
-        );
+        // The SAME answer the constraint path gives: the reason, not the
+        // machinery.
+        throw new BadRequestException(BANK_FILE_EXISTS);
       }
 
       const entity = await client.query<{ name: string }>(
@@ -234,39 +291,54 @@ export class BankService {
         lines,
       });
 
-      await client.query(
-        `INSERT INTO disbursement_batches
-           (id, tenant_id, run_id, bank_code, format, status,
-            control_total_paisa, file_hash, file_content, created_by)
-         VALUES ($1, $2, $3, $4, $5, 'GENERATED', $6, $7, $8, $9)`,
-        [
-          batchId,
-          context.tenantId,
-          request.runId,
-          request.format,
-          request.format,
-          built.controlTotalPaisa.toString(),
-          built.fileHash,
-          built.content,
-          context.userId,
-        ],
-      );
-
-      for (const line of lines) {
+      try {
+        // The live key: the DATABASE refuses a second live payment instruction
+        // for the same run and bank (disbursement_batches_live_uq), so the
+        // check above is a fast path and not the only thing standing between
+        // two overlapping requests and two payment instructions.
         await client.query(
-          `INSERT INTO disbursement_lines
-             (tenant_id, batch_id, run_id, employee_id, account_number_masked, ifsc, amount_paisa, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')`,
+          `INSERT INTO disbursement_batches
+             (id, tenant_id, run_id, bank_code, format, status,
+              control_total_paisa, file_hash, file_content, created_by, live_key)
+           VALUES ($1, $2, $3, $4, $5, 'GENERATED', $6, $7, $8, $9, $10)`,
           [
-            context.tenantId,
             batchId,
+            context.tenantId,
             request.runId,
-            line.lineId,
-            maskAccountNumber(line.accountNumber),
-            line.ifsc,
-            line.amountPaisa.toString(),
+            request.format,
+            request.format,
+            built.controlTotalPaisa.toString(),
+            built.fileHash,
+            built.content,
+            context.userId,
+            liveKey(request.runId, request.format),
           ],
         );
+
+        for (const line of lines) {
+          await client.query(
+            `INSERT INTO disbursement_lines
+               (tenant_id, batch_id, run_id, employee_id, account_number_masked, ifsc, amount_paisa, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')`,
+            [
+              context.tenantId,
+              batchId,
+              request.runId,
+              line.lineId,
+              maskAccountNumber(line.accountNumber),
+              line.ifsc,
+              line.amountPaisa.toString(),
+            ],
+          );
+        }
+      } catch (error) {
+        // The database refused the write. Both refusals are the SAME answer to
+        // the caller - a 400 that says why - and neither of them may leak the
+        // name of an internal constraint.
+        if (isUniqueViolation(error)) {
+          throw new BadRequestException(duplicateReason(error));
+        }
+        throw error;
       }
 
       await this.audit(client, context, 'bank.file.generated', batchId, {

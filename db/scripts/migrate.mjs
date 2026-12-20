@@ -54,6 +54,41 @@ try {
       }
 
       process.stdout.write(`applying ${file} ... `);
+      // A migration that says `-- migrate:no-transaction` is applied on its
+      // own, OUTSIDE a transaction: `CREATE INDEX CONCURRENTLY` cannot run
+      // inside a transaction block, and a non-concurrent index takes a lock
+      // that blocks writes for the length of the build. That is the answer the
+      // squawk config asks for ("a non-concurrent index has to move to its own
+      // migration, outside one"), so the runner can do it.
+      //
+      // Such a file is split into pieces at its `-- migrate:split` markers and
+      // each piece is sent on its own: the runner sends a file as ONE
+      // multi-statement query, and Postgres runs such a query in a single
+      // implicit transaction - which is exactly what CREATE INDEX CONCURRENTLY
+      // refuses. The file is responsible for its own atomicity: it must be
+      // written so that re-running it is safe (IF NOT EXISTS, and a cleanup of
+      // anything an interrupted build may have left behind).
+      if (/--\s*migrate:no-transaction/.test(sql)) {
+        try {
+          const pieces = sql
+            .split(/^\s*--\s*migrate:split\s*$/m)
+            .map((piece) => piece.trim())
+            .filter((piece) => piece.length > 0);
+          for (const piece of pieces) {
+            await client.query(piece);
+          }
+          await client.query('INSERT INTO schema_migrations (id, checksum) VALUES ($1, $2)', [
+            file,
+            checksum,
+          ]);
+          count += 1;
+          console.log('ok');
+        } catch (error) {
+          console.log('FAILED');
+          throw error;
+        }
+        continue;
+      }
       await client.query('BEGIN');
       try {
         await client.query(sql);

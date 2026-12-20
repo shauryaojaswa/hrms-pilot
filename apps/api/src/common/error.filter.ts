@@ -42,7 +42,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const message =
       status === HttpStatus.INTERNAL_SERVER_ERROR
         ? 'internal error'
-        : error.message ?? 'request could not be processed';
+        : error.code === '23505'
+          ? // A unique violation is a CONFLICT and stays one - the caller must
+            // be able to tell "this conflicts with something that exists" from
+            // "the server is broken". But the database's own text names an
+            // internal constraint, and that is an implementation detail the
+            // client has no use for. The full error is still logged.
+            'the request conflicts with a record that already exists'
+          : error.message ?? 'request could not be processed';
     const body = {
       statusCode: status,
       error: message,
