@@ -108,6 +108,7 @@ public endpoint:
 | the app role can log in but is not a plain role | `.\infra\scripts\run-db-task.ps1 -Command 'node db/scripts/ensure-app-role.mjs'` |
 | a tenant sees another's rows | **stop.** This is a data-isolation failure. Take the API out of service, then call the product owner |
 | the database is out of CPU or storage | see the alarm table in `docs/SUPPORT-OWNERSHIP.md` |
+| the database is **unreachable** | every signed-in user gets `503 the session store is unavailable`. **That is a server failure, not a signed-out user** - retry, and do NOT send anyone to the sign-in page. Before this was fixed the outage was reported as a 401, and the web app's 401 handler sent every user through Cognito again: a database that was briefly down signed the whole product out (19 December, 08:52:56 - 08:53:21) |
 
 ### 1.6 The identity is broken
 
