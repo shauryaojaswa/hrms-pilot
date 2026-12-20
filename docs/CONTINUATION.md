@@ -122,15 +122,34 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **3,355 passing** (57 files) - `npm test` |
-| Type check | clean — `npm run typecheck` (API, worker, packages), `npm run typecheck:web`, `npm run typecheck:e2e` |
-| Tenant isolation | **121 checks / 0 failures** against live Postgres — `npm run db:verify` |
-| Containers | all three build — `docker build --build-arg APP=api .`, `APP=worker` and `-f apps/web/Dockerfile` |
-| Web app | **20 routes build** — `cd apps/web && npx next build` |
-| Browser journeys | **21 Playwright journeys green** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
-| Isolation proof | **two full suites at the same time: 21/21 each** - one database, one API, one web server; each run with its own tenants, users, worker and context file |
-| Query plans | **9 hot-path plans hold** (custom and generic) — `node tests/load/query-plans.mjs` |
-| Growth | no ADR-017 trigger crossed — `node tests/load/growth-projection.mjs` |
+| Tests | **638 passing (78 files)** - `npx vitest run` (the root `npm test`; there is one vitest config and no web test files) |
+| Type check | clean - `npm run typecheck` (API, worker, packages), `npm run typecheck:web`, `npm run typecheck:e2e` |
+| Tenant isolation | **123 checks / 0 failures** against live Postgres - `npm run db:verify`, and the same 123 pass on the DEPLOYED database |
+| Property tests | **48 tests / 5 files / 27,100 generated cases** - `npm run test:property:fastcheck` (fast-check, with shrinking) |
+| Migration lint | **232 known findings, 0 NEW** across 48 migrations - `npm run db:lint` (squawk, pinned to PG 17) |
+| Static analysis | **0 ERROR**, 1 documented warning - `npm run lint:tenancy` (Semgrep, 4 ERROR + 2 WARNING rules) |
+| Secret scanning | **no new secrets** in history or index - `npm run lint:secrets` (Gitleaks) |
+| Containers | api/worker, web and db-tools all build and push - `infra/scripts/push-images.ps1`, `push-db-tools.ps1` |
+| Web app | **20 routes build** - `cd apps/web && npx next build` |
+| Browser journeys | **26 Playwright journeys** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
+| Isolation proof | **two full suites at the same time** - one database, one API, one web server; each run with its own tenants, users, worker and context file. Verified at 21/21 each when the suite was 21 journeys; **not re-verified since the suite grew to 26**, so that number is owed |
+| Deployed checks | **39/40** - `node tools/deployed-check.mjs`. The single failure is DELIBERATE: the alarms topic has no subscriber |
+| Agent readiness | **59/100 (C)** - agentrail-cli against the live CloudFront URL (discovery 100, access 98) |
+| Restore drill | **PASSED in 915s** on AWS - 68 tables compared, 0 differences, and the 121-check isolation proof on the restored copy |
+| Query plans | **9 hot-path plans hold** (custom and generic) - `node tests/load/query-plans.mjs` |
+| Growth | no ADR-017 trigger crossed - `node tests/load/growth-projection.mjs` |
+
+**A note on the test count.** An earlier revision of this table claimed 3,355 passing (57 files). The
+number that `npm test` reports today is **638 across 78 files**, verified by running it. The old
+figure was not reproducible and has been replaced rather than repeated - a count nobody can
+reproduce is not evidence.
+
+**The four gates above are the OSS toolchain** (`docs/OSS-TESTING-TOOLCHAIN.md`). They are worth
+having, and squawk alone prevents real production incidents. But be clear about their limit: all
+four passed **while the defects in §7d existed**. A `SECURITY DEFINER` function taking its tenant
+from the caller is not a lint shape, not a generated input, not a migration lock and not a secret.
+It is a semantic error. The gates are the floor; directed adversarial testing is what found the
+ceiling.
 
 Last commit: `fbda316` (the audit trail answers from its indexes, the E2E harness stops
 sharing files between runs, and the hot paths are measured). Tree clean apart from the
@@ -670,6 +689,49 @@ single failing check is deliberate: the alarm topic has **no subscriber**, so an
 into a void. It is **not** signed off, and nothing here says it is. The gap
 between "deployed and proven" and "a client pays with it" is the client's statutory validation,
 the client's sign-off, and the two items above that need a named human owner.
+
+## 7d. What adversarial testing found (20 Dec 2026)
+
+A directed agent was told to **break the product, not confirm it**. It found 10 defects and proved
+each with an observed failure - not an inference. A second agent then fixed them. Every failure
+below was reproduced against a local Postgres 17 with the 45 applied migrations.
+
+| # | Defect | File | Why it mattered |
+|---|---|---|---|
+| D2 | the legal entity was missing from the payroll idempotency key | `apps/api/src/payroll/payroll.service.ts` | **the second legal entity was never paid for that period** |
+| D3 | the entity-scope check was skipped on the idempotent-replay path | `payroll.service.ts` | **authorisation bypass** - 201 where 403 was required |
+| D4 | `runKind` was missing from the async idempotency key | `payroll.service.ts` | **an ARREARS run was never created and never paid**, while the caller was told one existed |
+| D6 | a `SECURITY DEFINER` purge took its tenant from the caller | `db/migrations/0032_privacy.sql` | with tenant A's context it **deleted tenant B's punch row** |
+| D1 | a pay *decrease* was emitted as a pay *increase* | `packages/payroll-engine/src/arrears.ts` | a correction that reduced pay **paid the overpayment again** |
+| D9 | establishment minimums were never added to the employer's cost | `packages/payroll-engine/src/compute.ts` | the employer's remittance was understated - ₹375 for one employee, scaling with headcount |
+| D7 | the session table's policies carried no tenant predicate | `db/migrations/0022_identity_sessions.sql` | the session id was a **global** credential: readable and deletable with no tenant context |
+| D5 | the idempotency key hashed `employeeIds` in the caller's order | `payroll.service.ts` | a retry answered 409 instead of replaying the original run |
+| D8 | the duplicate-bank-file refusal leaked an internal constraint name | `apps/api/src/bank/bank.service.ts` | the same condition answered 400 or 409 depending on interleaving |
+| D10 | the run hash depended on input order | `packages/payroll-engine/src/compute.ts` | latent - production orders by `employee_code` |
+| D11 | a store outage was a 401 in `SessionAuthGuard` | `apps/api/src/session/session.guard.ts` | latent - no controller used that guard |
+
+**What it attacked and could not break** is as important: tenant isolation through aggregates,
+subqueries, CTEs, `INSERT ... SELECT`, `UPDATE ... RETURNING` and cross-tenant foreign keys; session
+forgery including a cookie signed with a foreign HMAC key; maker-checker (self-approval refused,
+two concurrent approvals produced exactly one); idempotent replay of the original response; and
+server-side role enforcement on 12 money routes. A duplicate payroll for a period **could not be
+created** - `payroll_runs_active_uq` blocked it - so on D2/D4/D5 the *money* was safe even where the
+API's answer was wrong.
+
+Two lessons worth keeping:
+
+1. **A test can be unable to fail for the reason it names.** The biometric test read the row back
+   inside tenant A's context, so RLS hid it: the count was 0 whether or not the row was deleted.
+   It could never have passed, and could never have failed for the right reason. It now reads as
+   the platform role *and* asserts tenant A's view is empty - strictly stronger.
+2. **A test can encode a defect as a requirement.** Two bank-file tests asserted `expect(live.rows.length).toBe(2)`
+   with the comment "the batch table itself is unprotected". They passed only because the test's
+   own insert skipped the guard. Replaced with positive invariants, then proved non-vacuous by
+   dropping the index and watching them fail.
+
+Both were found by refusing to accept "the test is wrong" on the agent's word - the claim was
+checked against the code, and only then acted on.
+
 
 ## 8. Files worth knowing
 
