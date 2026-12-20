@@ -131,7 +131,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 | Secret scanning | **no new secrets** in history or index - `npm run lint:secrets` (Gitleaks) |
 | Containers | api/worker, web and db-tools all build and push - `infra/scripts/push-images.ps1`, `push-db-tools.ps1` |
 | Web app | **20 routes build** - `cd apps/web && npx next build` |
-| Browser journeys | **26 Playwright journeys** against a production build, with the payroll worker running - `cd apps/web && npx playwright test` |
+| Browser journeys | **26/26 passed (5.0m)** against a production build, with the payroll worker running (4 jobs done, 0 failed) - `cd apps/web && npx playwright test` |
 | Isolation proof | **two full suites at the same time** - one database, one API, one web server; each run with its own tenants, users, worker and context file. Verified at 21/21 each when the suite was 21 journeys; **not re-verified since the suite grew to 26**, so that number is owed |
 | Deployed checks | **39/40** - `node tools/deployed-check.mjs`. The single failure is DELIBERATE: the alarms topic has no subscriber |
 | Agent readiness | **59/100 (C)** - agentrail-cli against the live CloudFront URL (discovery 100, access 98) |
