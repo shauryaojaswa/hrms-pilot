@@ -548,7 +548,7 @@ real-data reconciliation remain unverified."*
 | the environment runs and is watched | **closed** | `tools/deployed-check.mjs` - **39/39**, through five independent doors plus the agent-facing surface. All four ECS services on one immutable image tag; the stack is `ap-south-1`, single-AZ, on the free tier (ADR-013) |
 | SLOs | **closed** | `docs/performance/LOAD-TEST-REPORT.md` - read p95 under 300 ms, preview under 2 s, a 200-employee run under 30 s, 300 concurrent device sessions with no lost or duplicated punch and no OOM |
 | security gates | **closed for what can be closed here** | the RLS proof over every tenant table (121 checks); the tenancy escape hatches now have a **gate** (`npm run lint:tenancy` - 4 ERROR rules, 0 findings); the secrets have a **gate** (`npm run lint:secrets` - 0 new); dependency and container scanning in CI; the deployment refuses by default |
-| restore and failure drills | **the procedures exist and the script is fixed; the RDS drill has still to be run to a pass** | `infra/scripts/restore-drill-rds.ps1` - snapshot, restore to a NEW instance, row-for-row comparison, the isolation proof on the copy, then both are deleted. **The drill previously failed with `SELF_SIGNED_CERT_IN_CHAIN` and then blamed "row counts differ" when it had never compared a row** - the URL had `sslmode=require` and no root certificate. That is fixed |
+| restore and failure drills | **PASSED on AWS, 20 Dec 2026** | `infra/scripts/restore-drill-rds.ps1` - **`== restore drill PASSED in 915s ==`**. Snapshot to a NEW instance (612s), then **68 tables compared, 0 differences** (row for row), then the full isolation proof on the restored copy: **121 checks, 0 failures** - 64 tenant-scoped tables with RLS enabled and forced, two tenants provisioned, and neither can see, count, write or reach the other's rows. Both the instance and the snapshot are deleted afterwards. This drill had never completed before: it previously failed with `SELF_SIGNED_CERT_IN_CHAIN` and then blamed "row counts differ" when it had never compared a row |
 | a second tenant, without engineering changes | **the path exists** | the onboarding template (`POST /v1/onboarding/templates`, applied from the screen) produces reconciliation counts and row-level errors; the isolation proof provisions two tenants and shows that neither can reach the other's rows. The clock on "under one business day" has not been run by a second person |
 | the runbooks | **closed** | `docs/RUNBOOKS.md` - the incident, payroll-resumption, rule-pack-rollback and tenant-onboarding procedures, written against commands that exist and are run. The payroll resumption path is also proven by a test: *"a failed chunk is resumed and completes"* |
 | agent readiness | **closed** | Agentrail **59/100 (C)** against the live deployment, up from **25/100 (F)**. Discovery 100, access 98. The score is a CI gate now (`agent-surface`), so it cannot regress silently |
@@ -662,8 +662,12 @@ quotes are required.
 
 ### What is not claimed
 
-The pilot is deployed, monitored in every way that does not need a human, and exercised by 26
-browser journeys and 336 tests. It is **not** signed off, and nothing here says it is. The gap
+The pilot is deployed, monitored in every way that does not need a human, and exercised: **26
+browser journeys, 499 tests, `tools/deployed-check.mjs` 39/40, Agentrail 59/100**, and the RDS
+restore drill has now **passed on AWS** - a real snapshot, a real restore, 68 tables compared row
+for row with zero differences, and the full 121-check isolation proof on the restored copy. The
+single failing check is deliberate: the alarm topic has **no subscriber**, so an alarm would fire
+into a void. It is **not** signed off, and nothing here says it is. The gap
 between "deployed and proven" and "a client pays with it" is the client's statutory validation,
 the client's sign-off, and the two items above that need a named human owner.
 
