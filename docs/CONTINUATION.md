@@ -568,22 +568,49 @@ None of these can be closed by more engineering.
 | **the database recovery window** | the product owner | PITR is **one day**, not seven: RDS refuses more on the free tier. Recoverable to any point in the last 24 hours, and not one second before that. `docs/RPO-RTO.md` says so and names the two ways to close it |
 | the support rota, the escalation contacts, and a rehearsal of the runbooks by somebody who did not write them | the product owner | a runbook that has only been read is not a runbook |
 
-### The one open engineering item
+### The session cookie that vanished mid-session — SOLVED
 
-**The session cookie that vanishes mid-session.** A signed-in browser stops sending `hrms_session`
-and the API answers 401. What is known, and what has been ruled out:
+**The cause was not the cookie, the session row, or the signing key.** It was a database outage
+being reported to the browser as an authentication failure.
 
-- The API has exactly **two** places that touch the cookie: it sets it on the OAuth callback and
-  clears it on sign-out. It never clears it by accident.
-- The cookie is host-only, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, eight hours - and the
-  web app and the API are served from **one hostname**, so this cannot be a cross-host problem.
-- A signed-out caller was being told `missing_header` (a complaint about a bearer token a browser
-  never sends) instead of `no_session`, which sent the diagnosis in the wrong direction. Fixed.
-- The next step is a bisection against the live deployment: take a live session row, mint the
-  cookie exactly as the API mints it, and ask the deployed API who it is. If the API accepts it,
-  the server is sound and the browser is dropping the cookie; if it refuses it, the expiry
-  comparison in `resolveFromCookie` is the bug. **This was not run - the AWS session had expired,
-  and re-authenticating needs the root-user console sign-in.**
+The guard resolved the session cookie inside a `try` whose `catch` turned **any** failure into a
+401. But resolving a cookie is a *database read*: the cookie is verified, then the row behind it is
+read. When the database could not be reached, that read threw, and the catch reported it as "you are
+not signed in".
+
+The browser believed it. The web app's 401 handler sends the user to the identity provider, so
+**every signed-in user was signed out because the database was briefly down** — and had to go
+through Cognito again.
+
+The deployed logs have it exactly, to the second:
+
+| Time (19 Dec) | Event |
+|---|---|
+| 08:52:49 | `/v1/auth/callback` → 302, the session cookie is issued |
+| 08:52:49–08:53:08 | ~20 requests, all **200** — the session works |
+| **08:52:56** | `/health/ready` → **503 `database unreachable`** |
+| **08:53:02** | `/health/ready` → **503 `database unreachable`** |
+| 08:53:21 | `/v1/employees` → **401**, then a burst of 401s, then the app re-signs-in |
+
+What was ruled out, and how:
+
+| Hypothesis | Verdict |
+|---|---|
+| The API clears the cookie by accident | **No** — the API has exactly two places that touch it: set on the OAuth callback, cleared on sign-out |
+| The signing key changed | **No** — a cookie minted from the deployed secret with the deployed code is **accepted** by the deployed API (HTTP 200), and the expiry round-trips **exactly** (drift 0 ms) |
+| The row was missing or expired | **No** — the same probe creates a row and the API reads it back and answers 200 |
+| The browser is on a different origin | **No** — the web app and the API share one hostname, and the cookie is host-only, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/` |
+| The `Set-Cookie` is malformed | **No** — the deployed API emits `Max-Age=28800; Path=/; Expires=<+8h>; HttpOnly; Secure; SameSite=Lax`, which is a valid persistent cookie |
+
+**The fix:** a store that cannot be *reached* is a **503** — retry, do not sign in again. A caller
+with no credential is still a 401, and it now says `no_session` rather than `missing_header` (a
+browser holds no token; complaining about an `Authorization` header the caller was never supposed
+to send sent the diagnosis in the wrong direction). Four tests pin it:
+`apps/api/test/unit/tenant-guard.test.ts`.
+
+The probe is a repository tool now — `tools/session-probe/run.ps1`, running
+`db/scripts/probe-session.cjs` inside the db-tools image. It ships in the image because an ECS
+container override is capped at 8192 bytes and a base64 program does not fit in it.
 
 ### Resuming the three AWS-dependent steps
 
