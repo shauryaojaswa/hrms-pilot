@@ -349,8 +349,11 @@ try {
   }
 
   // 2i. Identity tables: the session id IS the credential, so the rule is
-  //     "the caller presents this row's id" - never "the caller is this
-  //     tenant's context". A tenant context alone must not expose a session.
+  //     "the caller presents this row's id" AND "the caller is inside this
+  //     row's tenant". A tenant context alone must not expose a session, and
+  //     neither must another tenant's context - the session row belongs to its
+  //     tenant, and the tenant's boundary applies to it like to every other
+  //     row.
   {
     const userId = '11111111-1111-4111-8111-111111111111';
     // Seed one session for tenant A (the INSERT needs the tenant in context).
@@ -386,6 +389,21 @@ try {
     {
       const { rows } = await db.query(`SELECT count(*)::int AS n FROM app_sessions`);
       check(rows[0].n === 0, 'an unknown session id exposes nothing');
+    }
+    // Another tenant's context exposes nothing either - the session id is the
+    // credential, but it is not a GLOBAL credential.
+    await setTenant(tenantB);
+    await db.query(`SELECT set_config('app.session_id', $1, true)`, ['verify-session-a']);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM app_sessions`);
+      check(rows[0].n === 0, "another tenant's context cannot reach this session");
+    }
+    {
+      const { rows } = await db.query(
+        `DELETE FROM app_sessions WHERE session_id = $1 RETURNING session_id`,
+        ['verify-session-a'],
+      );
+      check(rows.length === 0, "another tenant's context cannot delete this session");
     }
     // A tenant cannot stamp a session into another tenant.
     await setTenant(tenantA);
