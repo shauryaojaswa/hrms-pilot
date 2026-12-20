@@ -9,9 +9,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@hrms/money": "*"
+    "@hrms/money": "*",
+    "pdfkit": "^0.21.0"
   },
   "devDependencies": {
+    "@types/pdfkit": "^0.17.7",
     "vitest": "^3.0.0"
   }
 }

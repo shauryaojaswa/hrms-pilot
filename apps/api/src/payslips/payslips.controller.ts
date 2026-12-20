@@ -1,6 +1,6 @@
 import { BadRequestException, Controller, Get, Inject, Param, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { renderPayslipHtml, renderPayslipText } from '@hrms/payslip';
+import { payslipFileName, renderPayslipHtml, renderPayslipPdf, renderPayslipText } from '@hrms/payslip';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -14,6 +14,10 @@ import { PayslipService } from './payslip.service.js';
  * scripts) — a payroll manager can email it and an employee can print it. The
  * `trace` inside the underlying result is what makes a "why is my PF this
  * much?" question answerable without an engineer.
+ *
+ * The PDF is the same document as a file: the same model, the same sections
+ * and the same amounts, rendered without a browser. It is byte-identical for
+ * the same model, so it can be hashed, archived and attached to an email.
  */
 @Controller('v1/payroll/payslips')
 @UseGuards(TenantGuard)
@@ -57,11 +61,38 @@ export class PayslipsController {
 
     const body = wanted === 'text' ? renderPayslipText(model) : renderPayslipHtml(model);
     const extension = wanted === 'text' ? 'txt' : 'html';
-    const filename = `payslip-${model.employee.employeeCode}-${model.period.year}-${String(model.period.month).padStart(2, '0')}.${extension}`;
+    const filename = payslipFileName(model, extension);
     response
       .status(200)
       .type(wanted === 'text' ? 'text/plain; charset=utf-8' : 'text/html; charset=utf-8')
       .setHeader('content-disposition', `inline; filename="${filename}"`)
       .send(body);
+  }
+
+  /**
+   * The payslip as a PDF file.
+   *
+   * The same tenant, the same employee, the same run and the same
+   * authorization as the HTML route - a payslip PDF must never be the one
+   * document that a caller can reach who may not read the payslip.
+   */
+  @Get(':employeeId/pdf')
+  async getPayslipPdf(
+    @Tenant() context: TenantContext,
+    @Param('employeeId') employeeId: string,
+    @Query('runId') runId: string | undefined,
+    @Res() response: Response,
+  ): Promise<void> {
+    if (context.employeeId !== employeeId) requireRoles(context, 'payroll.view');
+    if (!runId) throw new BadRequestException('runId is required');
+    const { model } = await this.payslips.build(context, employeeId, runId);
+    const pdf = await renderPayslipPdf(model);
+    response
+      .status(200)
+      .type('application/pdf')
+      .setHeader('content-disposition', `attachment; filename="${payslipFileName(model, 'pdf')}"`)
+      // A payslip is salary data: it must not be cached anywhere.
+      .setHeader('cache-control', 'no-store')
+      .send(pdf);
   }
 }

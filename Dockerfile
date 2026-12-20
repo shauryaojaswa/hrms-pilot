@@ -120,6 +120,11 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
 
+# The payslip PDF embeds a Unicode font (the rupee sign is not in the
+# standard PDF fonts). The renderer resolves it next to the bundle, so the
+# assets travel with it.
+COPY --from=build /app/packages/payslip/assets ./assets
+
 # The Amazon RDS root CA for this region.
 #
 # `pg` 8.23 verifies the server's certificate chain even for
