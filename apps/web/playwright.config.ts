@@ -35,6 +35,10 @@ export default defineConfig({
       reuseExistingServer: true,
       timeout: 120_000,
       cwd: '../..',
+      // The journeys sign in through the DEV path (tenant/user/roles in
+      // localStorage), so the API has to accept those headers. This is read
+      // at RUNTIME by the API's config.
+      env: { ...process.env, AUTH_MODE: 'dev' },
     },
     {
       // A production build, not the dev server: during development Next
@@ -50,6 +54,12 @@ export default defineConfig({
       reuseExistingServer: true,
       timeout: 300_000,
       cwd: '../..',
+      // NEXT_PUBLIC_AUTH_MODE is baked into the BUNDLE at build time and read
+      // at RUNTIME by the server, so both have to be `dev` here. A build made
+      // for a deployment (`jwt`) is a different bundle with a different
+      // sign-in page, and the journeys time out waiting for a field that is
+      // not there.
+      env: { ...process.env, NEXT_PUBLIC_AUTH_MODE: 'dev' },
     },
   ],
 });

@@ -21,6 +21,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   statSync,
   openSync,
   unlinkSync,
@@ -36,6 +37,22 @@ const ROOT = join(WEB, '..', '..'); // repository root
 const BUILD_ID = join(WEB, '.next', 'BUILD_ID');
 const LOCK = join(HERE, '.build.lock');
 const WAIT_MS = Number(process.env.E2E_BUILD_WAIT_MS ?? 15 * 60 * 1000);
+
+/**
+ * The auth mode the journeys sign in through.
+ *
+ * `NEXT_PUBLIC_AUTH_MODE` is baked into the bundle at BUILD time, and the
+ * journeys sign in through the dev form (tenant/user/roles in localStorage),
+ * so the suite needs a build made with `dev`. A build made for a deployment -
+ * which is `jwt` - is a DIFFERENT bundle: the login page shows the hosted
+ * identity provider instead of the form the journeys fill, and every test
+ * times out waiting for a field that is not there.
+ *
+ * The mode is written next to the build and checked before it is trusted, so
+ * a deployment build can never silently satisfy a journey run.
+ */
+const AUTH_MODE = 'dev';
+const MODE_MARKER = join(WEB, '.next', 'e2e-auth-mode');
 
 /** The newest source file under a directory. */
 function newestMtime(dir) {
@@ -67,7 +84,10 @@ const sources = Math.max(
 
 function isFresh() {
   const built = buildMtime();
-  return built > 0 && built >= sources;
+  if (!(built > 0 && built >= sources)) return false;
+  // The build must also have been made for the auth mode the journeys use.
+  if (!existsSync(MODE_MARKER)) return false;
+  return readFileSync(MODE_MARKER, 'utf8').trim() === AUTH_MODE;
 }
 
 /** Waits for whoever holds the lock to finish. */
@@ -102,16 +122,21 @@ try {
 }
 
 try {
-  console.log('[ensure-web] building the web app (one build, shared by every suite)');
+  console.log(`[ensure-web] building the web app for NEXT_PUBLIC_AUTH_MODE=${AUTH_MODE}`);
   const result = spawnSync('npm', ['run', 'build', '-w', '@hrms/web'], {
     cwd: ROOT,
     stdio: 'inherit',
     shell: true,
+    // The auth mode is baked into the bundle at build time, so it has to be
+    // set HERE rather than at run time - a build made for a deployment and a
+    // build made for the journeys are different bundles.
+    env: { ...process.env, NEXT_PUBLIC_AUTH_MODE: AUTH_MODE },
   });
   if (result.status !== 0) {
     console.error(`[ensure-web] the build failed (exit ${result.status})`);
     process.exit(result.status ?? 1);
   }
+  writeFileSync(MODE_MARKER, AUTH_MODE, 'utf8');
 } finally {
   try {
     unlinkSync(LOCK);
