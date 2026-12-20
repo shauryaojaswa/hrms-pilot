@@ -5,8 +5,12 @@
  *
  *   1. The database enforces the rule, not the application code. A session id
  *      IS the credential: the app role sees the row whose id it presents and
- *      nothing else - not with a tenant context, not with another tenant's
- *      id, and not with no identity setting at all.
+ *      nothing else - not with another tenant's id, and not with no identity
+ *      setting at all. And the row belongs to its tenant: it is visible, and
+ *      deletable, only from inside that tenant's context. The one sanctioned
+ *      path is the credential exchange - the sign-in flow resolves a session
+ *      by its id before it knows any tenant - and it is a narrow function
+ *      (`app_session_tenant`) that answers only "which tenant owns this id".
  *   2. The store behaves: a session can be created, read and destroyed, an
  *      expired session is not returned, and an authorisation request can be
  *      taken exactly once.
@@ -106,17 +110,49 @@ describe('the database enforces session isolation', () => {
     await app.query('ROLLBACK');
   });
 
-  it('sees only the session whose id it presents', async () => {
+  it('sees only the session whose id it presents, inside its own tenant', async () => {
     await store.create({ tenantId: tenantA, userId: USER, roles: [] }, 'session-mine', Date.now() + 60_000);
     await store.create({ tenantId: tenantB, userId: USER, roles: [] }, 'session-theirs', Date.now() + 60_000);
 
     await app.query('BEGIN');
+    await app.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantA]);
     await app.query(`SELECT set_config('app.session_id', $1, true)`, ['session-mine']);
     const { rows } = await app.query('SELECT session_id, tenant_id FROM app_sessions');
     expect(rows).toHaveLength(1);
     expect(rows[0].session_id).toBe('session-mine');
     expect(rows[0].tenant_id).toBe(tenantA);
     await app.query('ROLLBACK');
+  });
+
+  it('cannot see another tenant\'s session, even with its id', async () => {
+    // The session id is the credential, but it is not a GLOBAL credential: the
+    // row belongs to its tenant, so the tenant's boundary applies to it.
+    await app.query('BEGIN');
+    await app.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantB]);
+    await app.query(`SELECT set_config('app.session_id', $1, true)`, ['session-mine']);
+    const { rows } = await app.query('SELECT session_id, tenant_id FROM app_sessions');
+    expect(rows).toHaveLength(0);
+    await app.query('ROLLBACK');
+  });
+
+  it('cannot delete another tenant\'s session, even with its id', async () => {
+    await store.create({ tenantId: tenantA, userId: USER, roles: [] }, 'session-doomed', Date.now() + 60_000);
+
+    await app.query('BEGIN');
+    await app.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantB]);
+    await app.query(`SELECT set_config('app.session_id', $1, true)`, ['session-doomed']);
+    const { rows } = await app.query(
+      'DELETE FROM app_sessions WHERE session_id = $1 RETURNING session_id',
+      ['session-doomed'],
+    );
+    expect(rows).toHaveLength(0);
+    await app.query('ROLLBACK');
+
+    const still = await owner.query(
+      `SELECT count(*)::int AS n FROM app_sessions WHERE session_id = $1`,
+      ['session-doomed'],
+    );
+    expect(still.rows[0].n).toBe(1);
   });
 
   it('cannot see another session by presenting a different id', async () => {

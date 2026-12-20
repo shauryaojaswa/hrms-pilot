@@ -7,8 +7,14 @@
  *   1. A session id IS the credential. Whoever presents the id is the user,
  *      so the app role may read exactly the row it names and nothing else.
  *      The database enforces that with row-level security: the SELECT policy
- *      is `session_id = app_current_session()`, and with no identity setting
- *      in the transaction every statement sees zero rows.
+ *      is `session_id = app_current_session() AND tenant_id =
+ *      app_current_tenant()`, and with no identity setting in the transaction
+ *      every statement sees zero rows. A session row belongs to its tenant:
+ *      it is visible, and deletable, only from inside that tenant's context.
+ *      The one exception is the credential exchange — the sign-in flow
+ *      resolves a session by its id before it knows any tenant — and it is a
+ *      narrow function (`app_session_tenant`) that answers only "which
+ *      tenant owns this id".
  *
  *   2. The store is in Postgres, not in process memory, because the API runs
  *      as more than one task behind the load balancer. An in-process store
@@ -93,25 +99,53 @@ export class PostgresSessionStore implements SessionStore {
 
   async read(id: string): Promise<SessionRow | null> {
     if (typeof id !== 'string' || id.length === 0) return null;
-    const { rows } = await this.db.withIdentity({ sessionId: id }, async (client) =>
-      client.query<SessionDbRow>(
+    // Which tenant owns this session id? At sign-in there is no tenant
+    // context yet — the tenant IS what the session row says — so the
+    // credential exchange goes through the one sanctioned function that
+    // answers it. It answers that question and nothing else (no user, no
+    // roles, no expiry): the ROW itself is read a moment later, inside that
+    // tenant's context, where the ordinary policy — the session id AND the
+    // tenant — decides what is visible.
+    const rows = await this.db.withIdentity({ sessionId: id }, async (client): Promise<SessionDbRow[]> => {
+      const owner = await client.query<{ tenant_id: string | null }>(
+        `SELECT app_session_tenant($1) AS tenant_id`,
+        [id],
+      );
+      const tenantId = owner.rows[0]?.tenant_id ?? null;
+      if (!tenantId) return [];
+      await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
+      const found = await client.query<SessionDbRow>(
         `SELECT session_id, tenant_id, user_id, roles, created_at, expires_at
            FROM app_sessions
           WHERE session_id = $1
             AND expires_at > now()
             AND revoked_at IS NULL`,
         [id],
-      ),
-    );
+      );
+      return found.rows;
+    });
     const row = rows[0];
     return row ? toSessionRow(row) : null;
   }
 
   async destroy(id: string): Promise<void> {
     if (typeof id !== 'string' || id.length === 0) return;
-    await this.db.withIdentity({ sessionId: id }, async (client) =>
+    // The session is deleted inside its OWN tenant's context: the DELETE
+    // policy checks the session id AND the tenant, so a session id presented
+    // from an unrelated context deletes nothing at all.
+    const tenantId = await this.sessionTenant(id);
+    if (!tenantId) return;
+    await this.db.withTenantIdentity(tenantId, { sessionId: id }, async (client) =>
       client.query(`DELETE FROM app_sessions WHERE session_id = $1`, [id]),
     );
+  }
+
+  /** The tenant that owns a session id — the sanctioned credential exchange. */
+  private async sessionTenant(id: string): Promise<string | null> {
+    const { rows } = await this.db.withIdentity({ sessionId: id }, (client) =>
+      client.query<{ tenant_id: string | null }>(`SELECT app_session_tenant($1) AS tenant_id`, [id]),
+    );
+    return rows[0]?.tenant_id ?? null;
   }
 
   async putAuthRequest(state: string, codeVerifier: string, expiresAt: number): Promise<void> {
