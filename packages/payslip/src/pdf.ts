@@ -22,6 +22,11 @@
  *      standard Helvetica (they are silently mangled into other characters),
  *      so a Unicode font is embedded. It is a fixed file in this package, and
  *      PDFKit embeds a deterministic subset of it.
+ *
+ * PAGINATION. The document is a FLOW: every section asks for the room it needs
+ * and starts a new page when there is none. A payslip with sixty salary
+ * components must not lose its totals off the bottom of a page - the money is
+ * the whole point of the document.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -35,12 +40,18 @@ type PdfDocument = PDFKit.PDFDocument;
 type PdfDocumentConstructor = new (options: PDFKit.PDFDocumentOptions) => PdfDocument;
 const PdfDocumentCtor = PDFKit as unknown as PdfDocumentConstructor;
 
-/** A4 in points, minus the margins: the printable width. */
+/** A4 in points. */
 const PAGE_WIDTH = 595.28;
+const PAGE_HEIGHT = 841.89;
 const MARGIN = 40;
 const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
 const COLUMN_GAP = 16;
 const COLUMN_WIDTH = (CONTENT_WIDTH - COLUMN_GAP) / 2;
+
+/** The room a table row needs before it is drawn. */
+const ROW_HEIGHT = 12;
+/** The room a field (a label and its value) needs. */
+const FIELD_HEIGHT = 26;
 
 const INK = '#111827';
 const MUTED = '#6b7280';
@@ -105,13 +116,56 @@ const STATUTORY_LABELS: ReadonlyArray<[keyof PayslipModel['statutory'], string]>
   ['lwfEmployerPaise', 'LWF (Employer)'],
 ];
 
-/** A small drawing helper: the document is laid out with absolute positions. */
+/**
+ * The drawing surface: the document and the place on the page the flow is at.
+ *
+ * `y` is the flow: every section draws at `y` and moves it down by what it
+ * drew. When a section does not fit, `ensure` starts a new page.
+ */
 class Sheet {
   readonly doc: PdfDocument;
+  /** Where the flow is on the current page. */
+  y = MARGIN;
+
   constructor(doc: PdfDocument) {
     this.doc = doc;
   }
 
+  /** The lowest y a line of text may sit on. */
+  get bottom(): number {
+    return PAGE_HEIGHT - MARGIN;
+  }
+
+  /**
+   * Make room for `height` points.
+   *
+   * When there is none, a new page is started and the flow returns to the top
+   * margin. Nothing is ever drawn off the bottom of a page, where it would be
+   * silently lost.
+   */
+  ensure(height: number): number {
+    if (this.y + height > this.bottom) {
+      this.doc.addPage();
+      this.y = MARGIN;
+    }
+    return this.y;
+  }
+
+  /** The height `value` needs in `width` points, with the font in use. */
+  heightOf(value: string, width: number, options: { size?: number; bold?: boolean } = {}): number {
+    this.doc.fontSize(options.size ?? 9);
+    this.doc.font(options.bold ? 'payslip-bold' : 'payslip');
+    const height = this.doc.heightOfString(value, { width });
+    this.doc.font('payslip');
+    return height;
+  }
+
+  /**
+   * Write one line of text and return the y below it.
+   *
+   * PDFKit's `text()` returns the document for chaining; the y below the text
+   * it just wrote is what the layout needs.
+   */
   text(
     value: string,
     x: number,
@@ -128,16 +182,13 @@ class Sheet {
     const doc = this.doc;
     doc.fontSize(options.size ?? 9);
     doc.fillColor(options.color ?? INK);
-    if (options.bold) doc.font('payslip-bold');
-    else doc.font('payslip');
+    doc.font(options.bold ? 'payslip-bold' : 'payslip');
     doc.text(value, x, y, {
       width: options.width ?? CONTENT_WIDTH,
       align: options.align ?? 'left',
       lineGap: options.lineGap ?? 1,
     });
     doc.font('payslip');
-    // PDFKit's `text()` returns the document for chaining; the y below the
-    // text it just wrote is what the layout needs.
     return doc.y;
   }
 
@@ -151,60 +202,120 @@ class Sheet {
   }
 }
 
-/**
- * One printed table: the component code, its label and the amount.
- *
- * The HTML document prints three columns in this order; the PDF prints the
- * same three, with the amount right-aligned in its own column.
- */
-function drawLineTable(sheet: Sheet, x: number, y: number, width: number, lines: readonly PayslipLine[]): number {
-  const codeWidth = width * 0.26;
-  const amountWidth = width * 0.3;
-  const labelWidth = width - codeWidth - amountWidth;
+/** One printed table: the component code, its label and the amount. */
+interface Column {
+  x: number;
+  width: number;
+  title: string;
+  lines: readonly PayslipLine[];
+}
 
-  let cursor = sheet.text('Code', x, y, { size: 7, color: MUTED, width: codeWidth });
-  cursor = Math.max(cursor, sheet.text('Component', x + codeWidth, y, { size: 7, color: MUTED, width: labelWidth }));
-  cursor = Math.max(
-    cursor,
-    sheet.text('Amount', x + codeWidth + labelWidth, y, {
+/** The three columns of a table row, and the width of each. */
+function rowLayout(width: number): { code: number; label: number; amount: number } {
+  const code = width * 0.26;
+  const amount = width * 0.3;
+  return { code, label: width - code - amount, amount };
+}
+
+/** The header row of a table: Code, Component, Amount. */
+function drawTableHeader(sheet: Sheet, column: Column): number {
+  const layout = rowLayout(column.width);
+  const headerBottom = Math.max(
+    sheet.text('Code', column.x, sheet.y, { size: 7, color: MUTED, width: layout.code }),
+    sheet.text('Component', column.x + layout.code, sheet.y, {
       size: 7,
       color: MUTED,
-      width: amountWidth,
+      width: layout.label,
+    }),
+    sheet.text('Amount', column.x + layout.code + layout.label, sheet.y, {
+      size: 7,
+      color: MUTED,
+      width: layout.amount,
       align: 'right',
     }),
   );
-  let bottom = cursor + 3;
-  sheet.rule(bottom, x, width);
-  bottom += 4;
+  sheet.y = headerBottom + 3;
+  sheet.rule(sheet.y, column.x, column.width);
+  sheet.y += 4;
+  return sheet.y;
+}
 
-  if (lines.length === 0) {
-    bottom = sheet.text('No items', x, bottom, { size: 8, color: MUTED, width }) + 4;
-    return bottom;
-  }
-
-  for (const line of lines) {
-    const rowTop = bottom;
-    const afterCode = sheet.text(line.code, x, rowTop, { size: 8, color: MUTED, width: codeWidth });
-    const afterLabel = sheet.text(line.label, x + codeWidth, rowTop, { size: 8, width: labelWidth });
-    const afterAmount = sheet.text(inr(line.amountPaise), x + codeWidth + labelWidth, rowTop, {
+/** One row of a table. */
+function drawTableRow(sheet: Sheet, column: Column, line: PayslipLine | null): number {
+  const layout = rowLayout(column.width);
+  if (!line) return sheet.y;
+  const rowBottom = Math.max(
+    sheet.text(line.code, column.x, sheet.y, { size: 8, color: MUTED, width: layout.code }),
+    sheet.text(line.label, column.x + layout.code, sheet.y, { size: 8, width: layout.label }),
+    sheet.text(inr(line.amountPaise), column.x + layout.code + layout.label, sheet.y, {
       size: 8,
-      width: amountWidth,
+      width: layout.amount,
       align: 'right',
-    });
-    bottom = Math.max(afterCode, afterLabel, afterAmount) + 2;
-    sheet.rule(bottom, x, width, '#e5e7eb', 0.4);
-    bottom += 2;
+    }),
+  );
+  sheet.y = rowBottom + 2;
+  sheet.rule(sheet.y, column.x, column.width, '#e5e7eb', 0.4);
+  sheet.y += 3;
+  return sheet.y;
+}
+
+/**
+ * Two tables side by side, as the HTML document prints them.
+ *
+ * The rows of the two tables advance together: a row that does not fit starts
+ * a new page for BOTH, so the two columns stay side by side on every page.
+ */
+function drawTables(sheet: Sheet, left: Column, right: Column): void {
+  sheet.ensure(24);
+  const titleY = sheet.y;
+  const leftTitle = sheet.text(left.title.toUpperCase(), left.x, titleY, {
+    size: 8,
+    color: MUTED,
+    width: left.width,
+    bold: true,
+  });
+  const rightTitle = sheet.text(right.title.toUpperCase(), right.x, titleY, {
+    size: 8,
+    color: MUTED,
+    width: right.width,
+    bold: true,
+  });
+  sheet.y = Math.max(leftTitle, rightTitle) + 4;
+
+  const rows = Math.max(left.lines.length, right.lines.length);
+  if (rows === 0) {
+    sheet.ensure(ROW_HEIGHT);
+    drawTableHeader(sheet, left);
+    drawTableHeader(sheet, right);
+    sheet.text('No items', left.x, sheet.y, { size: 8, color: MUTED, width: left.width });
+    sheet.text('No items', right.x, sheet.y, { size: 8, color: MUTED, width: right.width });
+    sheet.y += ROW_HEIGHT;
+    return;
   }
-  return bottom;
+
+  for (let index = 0; index < rows; index += 1) {
+    const leftLine = left.lines[index] ?? null;
+    const rightLine = right.lines[index] ?? null;
+    const needed =
+      Math.max(
+        sheet.heightOf(leftLine?.label ?? '', rowLayout(left.width).label, { size: 8 }),
+        sheet.heightOf(rightLine?.label ?? '', rowLayout(right.width).label, { size: 8 }),
+      ) + ROW_HEIGHT;
+    sheet.ensure(needed);
+    if (index === 0) {
+      drawTableHeader(sheet, left);
+      drawTableHeader(sheet, right);
+    }
+    const rowY = sheet.y;
+    drawTableRow(sheet, left, leftLine);
+    const afterLeft = sheet.y;
+    sheet.y = rowY;
+    drawTableRow(sheet, right, rightLine);
+    sheet.y = Math.max(afterLeft, sheet.y);
+  }
 }
 
-/** A labelled panel with a title, as the HTML document's `.panel` boxes. */
-function drawPanel(sheet: Sheet, x: number, y: number, width: number, title: string): number {
-  const bottom = sheet.text(title.toUpperCase(), x, y, { size: 8, color: MUTED, width, bold: true });
-  return bottom + 4;
-}
-
-/** The label/value pairs the HTML document prints in its definition lists. */
+/** A labelled field: a small caption and its value. */
 function drawField(
   sheet: Sheet,
   x: number,
@@ -256,13 +367,18 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
   doc.font('payslip');
 
   // ── header: the company on the left, the period on the right ──────────
-  let y = MARGIN;
   const rightWidth = 190;
   const leftWidth = CONTENT_WIDTH - rightWidth;
+  const rightX = MARGIN + leftWidth;
 
-  y = sheet.text(model.company.name, MARGIN, y, { size: 15, width: leftWidth, bold: true });
+  const headerTop = sheet.y;
+  let leftBottom = sheet.text(model.company.name, MARGIN, headerTop, {
+    size: 15,
+    width: leftWidth,
+    bold: true,
+  });
   for (const line of model.company.addressLines ?? []) {
-    y = sheet.text(line, MARGIN, y, { size: 8, color: MUTED, width: leftWidth });
+    leftBottom = sheet.text(line, MARGIN, leftBottom, { size: 8, color: MUTED, width: leftWidth });
   }
   const companyIds: string[] = [];
   if (model.company.gstin) companyIds.push(`GSTIN ${model.company.gstin}`);
@@ -270,33 +386,35 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
   if (model.company.pfCode) companyIds.push(`PF Code ${model.company.pfCode}`);
   if (model.company.esiCode) companyIds.push(`ESI Code ${model.company.esiCode}`);
   if (companyIds.length > 0) {
-    y = sheet.text(companyIds.join('   '), MARGIN, y, { size: 8, color: MUTED, width: leftWidth });
+    leftBottom = sheet.text(companyIds.join('   '), MARGIN, leftBottom, {
+      size: 8,
+      color: MUTED,
+      width: leftWidth,
+    });
   }
 
-  const periodTop = MARGIN;
-  const rightX = MARGIN + leftWidth;
-  let periodBottom = sheet.text('PAYSLIP', rightX, periodTop, {
+  let rightBottom = sheet.text('PAYSLIP', rightX, headerTop, {
     size: 13,
     width: rightWidth,
     align: 'right',
     bold: true,
   });
-  periodBottom = sheet.text(model.period.label, rightX, periodBottom, {
+  rightBottom = sheet.text(model.period.label, rightX, rightBottom, {
     size: 10,
     width: rightWidth,
     align: 'right',
     bold: true,
   });
-  periodBottom = sheet.text(
+  rightBottom = sheet.text(
     `${model.period.periodStart} to ${model.period.periodEnd}`,
     rightX,
-    periodBottom,
+    rightBottom,
     { size: 8, color: MUTED, width: rightWidth, align: 'right' },
   );
 
-  y = Math.max(y, periodBottom) + 6;
-  sheet.rule(y, MARGIN, CONTENT_WIDTH, INK, 1.2);
-  y += 10;
+  sheet.y = Math.max(leftBottom, rightBottom) + 6;
+  sheet.rule(sheet.y, MARGIN, CONTENT_WIDTH, INK, 1.2);
+  sheet.y += 10;
 
   // ── employee details ──────────────────────────────────────────────────
   const employeeFields: Array<[string, string | undefined]> = [
@@ -310,91 +428,121 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
   ];
   const present = employeeFields.filter(([, value]) => Boolean(value));
   const fieldWidth = (CONTENT_WIDTH - COLUMN_GAP * 2) / 3;
-  let fieldBottom = y;
-  for (let index = 0; index < present.length; index += 1) {
+  const fieldRows = Math.ceil(present.length / 3);
+  sheet.ensure(fieldRows * FIELD_HEIGHT + 6);
+  const fieldsTop = sheet.y;
+  let fieldsBottom = fieldsTop;
+  present.forEach(([label, value], index) => {
     const column = index % 3;
     const row = Math.floor(index / 3);
     const x = MARGIN + column * (fieldWidth + COLUMN_GAP);
-    const rowY = y + row * 30;
-    const bottom = drawField(sheet, x, rowY, fieldWidth, present[index]![0], present[index]![1]!);
-    fieldBottom = Math.max(fieldBottom, bottom);
-  }
-  y = fieldBottom + 6;
+    const bottom = drawField(sheet, x, fieldsTop + row * FIELD_HEIGHT, fieldWidth, label, value!);
+    fieldsBottom = Math.max(fieldsBottom, bottom);
+  });
+  sheet.y = fieldsBottom + 6;
 
   // ── earnings and deductions, side by side ─────────────────────────────
-  const earningsTitle = drawPanel(sheet, MARGIN, y, COLUMN_WIDTH, 'Earnings');
-  const deductionsTitle = drawPanel(sheet, MARGIN + COLUMN_WIDTH + COLUMN_GAP, y, COLUMN_WIDTH, 'Deductions');
-  const earningsBottom = drawLineTable(
+  drawTables(
     sheet,
-    MARGIN,
-    Math.max(earningsTitle, deductionsTitle),
-    COLUMN_WIDTH,
-    model.earnings,
+    { x: MARGIN, width: COLUMN_WIDTH, title: 'Earnings', lines: model.earnings },
+    { x: MARGIN + COLUMN_WIDTH + COLUMN_GAP, width: COLUMN_WIDTH, title: 'Deductions', lines: model.deductions },
   );
-  const deductionsBottom = drawLineTable(
-    sheet,
-    MARGIN + COLUMN_WIDTH + COLUMN_GAP,
-    Math.max(earningsTitle, deductionsTitle),
-    COLUMN_WIDTH,
-    model.deductions,
-  );
-  y = Math.max(earningsBottom, deductionsBottom) + 12;
+  sheet.y += 12;
 
   // ── employer contributions and the statutory summary ───────────────────
-  const contributionsTitle = drawPanel(
-    sheet,
-    MARGIN,
-    y,
-    COLUMN_WIDTH,
-    'Employer Contributions',
-  );
-  const statutoryTitle = drawPanel(
-    sheet,
-    MARGIN + COLUMN_WIDTH + COLUMN_GAP,
-    y,
-    COLUMN_WIDTH,
-    'Statutory Summary',
-  );
-  const contributionsBottom = drawLineTable(
-    sheet,
-    MARGIN,
-    Math.max(contributionsTitle, statutoryTitle),
-    COLUMN_WIDTH,
-    model.employerContributions,
-  );
+  const statutoryValues = STATUTORY_LABELS.filter(([key]) => model.statutory[key] !== undefined);
+  const statutoryHeight =
+    20 + statutoryValues.length * FIELD_HEIGHT + (statutoryValues.length === 0 ? ROW_HEIGHT : 0);
+  sheet.ensure(Math.max(statutoryHeight, ROW_HEIGHT * (model.employerContributions.length + 2)));
 
   const statutoryX = MARGIN + COLUMN_WIDTH + COLUMN_GAP;
-  let statutoryBottom = Math.max(contributionsTitle, statutoryTitle);
-  const statutoryValues = STATUTORY_LABELS.filter(([key]) => model.statutory[key] !== undefined);
+  const sectionTop = sheet.y;
+  const contributionsTitle = sheet.text('EMPLOYER CONTRIBUTIONS', MARGIN, sectionTop, {
+    size: 8,
+    color: MUTED,
+    width: COLUMN_WIDTH,
+    bold: true,
+  });
+  const statutoryTitle = sheet.text('STATUTORY SUMMARY', statutoryX, sectionTop, {
+    size: 8,
+    color: MUTED,
+    width: COLUMN_WIDTH,
+    bold: true,
+  });
+  sheet.y = Math.max(contributionsTitle, statutoryTitle) + 4;
+
+  // The employer contributions are a table in the left column; the statutory
+  // summary is a list of fields in the right one. They are drawn side by side
+  // from the same flow position, as the HTML document prints them.
+  const contributionsLayout = rowLayout(COLUMN_WIDTH);
+  drawTableHeader(sheet, { x: MARGIN, width: COLUMN_WIDTH, title: '', lines: [] });
+  let statutoryBottom = sheet.y;
   if (statutoryValues.length === 0) {
-    statutoryBottom = sheet.text('No statutory components.', statutoryX, statutoryBottom, {
+    statutoryBottom = sheet.text('No statutory components.', statutoryX, sheet.y, {
       size: 8,
       color: MUTED,
       width: COLUMN_WIDTH,
     });
   } else {
     for (const [key, label] of statutoryValues) {
-      statutoryBottom = drawField(
+      const bottom = drawField(
         sheet,
         statutoryX,
-        statutoryBottom,
+        sheet.y,
         COLUMN_WIDTH,
         label,
         inr(model.statutory[key]!),
       );
+      statutoryBottom = Math.max(statutoryBottom, bottom);
     }
   }
-  y = Math.max(contributionsBottom, statutoryBottom) + 12;
+  const contributionsTop = sheet.y;
+  for (const line of model.employerContributions) {
+    const rowBottom = Math.max(
+      sheet.text(line.code, MARGIN, sheet.y, {
+        size: 8,
+        color: MUTED,
+        width: contributionsLayout.code,
+      }),
+      sheet.text(line.label, MARGIN + contributionsLayout.code, sheet.y, {
+        size: 8,
+        width: contributionsLayout.label,
+      }),
+      sheet.text(inr(line.amountPaise), MARGIN + contributionsLayout.code + contributionsLayout.label, sheet.y, {
+        size: 8,
+        width: contributionsLayout.amount,
+        align: 'right',
+      }),
+    );
+    sheet.y = rowBottom + 2;
+    sheet.rule(sheet.y, MARGIN, COLUMN_WIDTH, '#e5e7eb', 0.4);
+    sheet.y += 3;
+  }
+  void contributionsTop;
+  sheet.y = Math.max(sheet.y, statutoryBottom) + 12;
 
   // ── information ────────────────────────────────────────────────────────
   if (model.informational.length > 0) {
-    const title = drawPanel(sheet, MARGIN, y, CONTENT_WIDTH, 'Information');
-    y = drawLineTable(sheet, MARGIN, title, CONTENT_WIDTH, model.informational) + 12;
+    sheet.ensure(24);
+    sheet.text('INFORMATION', MARGIN, sheet.y, {
+      size: 8,
+      color: MUTED,
+      width: CONTENT_WIDTH,
+      bold: true,
+    });
+    sheet.y += 4;
+    drawTables(
+      sheet,
+      { x: MARGIN, width: CONTENT_WIDTH, title: '', lines: model.informational },
+      { x: MARGIN + CONTENT_WIDTH + COLUMN_GAP, width: 0, title: '', lines: [] },
+    );
+    sheet.y += 12;
   }
 
   // ── totals ─────────────────────────────────────────────────────────────
-  sheet.rule(y, MARGIN, CONTENT_WIDTH, INK, 1.2);
-  y += 8;
+  sheet.ensure(80);
+  sheet.rule(sheet.y, MARGIN, CONTENT_WIDTH, INK, 1.2);
+  sheet.y += 8;
   const totalsLabelWidth = CONTENT_WIDTH * 0.5;
   const totalsAmountWidth = CONTENT_WIDTH - totalsLabelWidth;
   const totalRows: Array<[string, bigint, boolean]> = [
@@ -403,74 +551,92 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
     ['Net Payable', model.totals.netPaise, true],
   ];
   for (const [label, amount, strong] of totalRows) {
-    const afterLabel = sheet.text(label, MARGIN, y, {
+    const afterLabel = sheet.text(label, MARGIN, sheet.y, {
       size: strong ? 11 : 9,
       width: totalsLabelWidth,
       bold: strong,
     });
-    const afterAmount = sheet.text(inr(amount), MARGIN + totalsLabelWidth, y, {
+    const afterAmount = sheet.text(inr(amount), MARGIN + totalsLabelWidth, sheet.y, {
       size: strong ? 11 : 9,
       width: totalsAmountWidth,
       align: 'right',
       bold: strong,
     });
-    y = Math.max(afterLabel, afterAmount) + (strong ? 4 : 2);
+    sheet.y = Math.max(afterLabel, afterAmount) + (strong ? 4 : 2);
   }
-  y = sheet.text(`Net Payable in words: ${formatIndianWords(model.totals.netPaise)}`, MARGIN, y, {
+  sheet.y = sheet.text(`Net Payable in words: ${formatIndianWords(model.totals.netPaise)}`, MARGIN, sheet.y, {
     size: 8,
     color: MUTED,
     width: CONTENT_WIDTH,
   });
-  y += 12;
+  sheet.y += 12;
 
   // ── attendance ─────────────────────────────────────────────────────────
-  const attendanceTitle = drawPanel(sheet, MARGIN, y, CONTENT_WIDTH, 'Attendance');
-  let attendanceBottom = attendanceTitle;
-  attendanceBottom = drawField(sheet, MARGIN, attendanceBottom, fieldWidth, 'Payable Days', model.attendance.payableDays);
-  attendanceBottom = drawField(
-    sheet,
-    MARGIN + fieldWidth + COLUMN_GAP,
-    attendanceBottom,
-    fieldWidth,
-    'LOP Days',
-    model.attendance.lopDays,
+  sheet.ensure(FIELD_HEIGHT + 24);
+  sheet.text('ATTENDANCE', MARGIN, sheet.y, {
+    size: 8,
+    color: MUTED,
+    width: CONTENT_WIDTH,
+    bold: true,
+  });
+  sheet.y += 4;
+  const attendanceTop = sheet.y;
+  const attendanceBottom = Math.max(
+    drawField(sheet, MARGIN, attendanceTop, fieldWidth, 'Payable Days', model.attendance.payableDays),
+    drawField(
+      sheet,
+      MARGIN + fieldWidth + COLUMN_GAP,
+      attendanceTop,
+      fieldWidth,
+      'LOP Days',
+      model.attendance.lopDays,
+    ),
+    drawField(
+      sheet,
+      MARGIN + (fieldWidth + COLUMN_GAP) * 2,
+      attendanceTop,
+      fieldWidth,
+      'Factor',
+      model.attendance.factor,
+    ),
   );
-  attendanceBottom = drawField(
-    sheet,
-    MARGIN + (fieldWidth + COLUMN_GAP) * 2,
-    attendanceBottom,
-    fieldWidth,
-    'Factor',
-    model.attendance.factor,
-  );
-  y = attendanceBottom + 10;
+  sheet.y = attendanceBottom + 10;
 
   // ── warnings ──────────────────────────────────────────────────────────
   if (model.warnings.length > 0) {
-    const top = y;
-    let bottom = sheet.text('WARNINGS', MARGIN + 8, top + 6, { size: 8, color: WARNING_INK, bold: true });
+    sheet.ensure(24);
+    sheet.text('WARNINGS', MARGIN, sheet.y, {
+      size: 8,
+      color: WARNING_INK,
+      width: CONTENT_WIDTH,
+      bold: true,
+    });
+    sheet.y += 4;
     for (const warning of model.warnings) {
-      bottom = sheet.text(`- ${warning}`, MARGIN + 8, bottom + 1, {
+      const needed = sheet.heightOf(`- ${warning}`, CONTENT_WIDTH, { size: 8 }) + 12;
+      sheet.ensure(needed);
+      sheet.text('- ' + warning, MARGIN, sheet.y, {
         size: 8,
         color: WARNING_INK,
-        width: CONTENT_WIDTH - 16,
+        width: CONTENT_WIDTH,
       });
+      sheet.y += 4;
     }
-    sheet.rule(top, MARGIN, CONTENT_WIDTH, WARNING_BORDER, 1);
-    sheet.rule(bottom + 6, MARGIN, CONTENT_WIDTH, WARNING_BORDER, 1);
-    sheet.rule(top, MARGIN, 0.8, WARNING_BORDER, 1);
-    y = bottom + 16;
+    sheet.y += 4;
+    sheet.rule(sheet.y, MARGIN, CONTENT_WIDTH, WARNING_BORDER, 1);
+    sheet.y += 10;
   }
 
   // ── footer: the rule packs the numbers came from ──────────────────────
-  sheet.rule(y, MARGIN, CONTENT_WIDTH);
-  y += 5;
+  sheet.ensure(20);
+  sheet.rule(sheet.y, MARGIN, CONTENT_WIDTH);
+  sheet.y += 5;
   const versions = Object.entries(model.rulePackVersions).sort(([a], [b]) => compareText(a, b));
   const versionText =
     versions.length > 0
       ? `Rule pack versions: ${versions.map(([code, version]) => `${code} ${version}`).join(', ')}`
       : 'Rule pack versions: none';
-  sheet.text(versionText, MARGIN, y, { size: 7, color: MUTED, width: CONTENT_WIDTH });
+  sheet.text(versionText, MARGIN, sheet.y, { size: 7, color: MUTED, width: CONTENT_WIDTH });
 
   doc.end();
   return done;

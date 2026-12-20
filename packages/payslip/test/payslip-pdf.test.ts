@@ -117,7 +117,7 @@ describe('renderPayslipPdf', () => {
     // point: a payslip is evidence, and a change to it must be deliberate.
     const pdf = await renderPayslipPdf(model);
     const digest = createHash('sha256').update(pdf).digest('hex');
-    expect(digest).toBe('bf01f63c4808211c8e277b880fbe717f181d7cae040ee2f2318d471fd2a43a3c');
+    expect(digest).toBe('f4b1080729783e36b56ac77b61c4d858431bb85ce35b1930481393ed1020ed61');
   });
 
   it('shows the rupee sign and not a mangled substitute', async () => {
@@ -229,5 +229,41 @@ describe('the payslip PDF against the model', () => {
     const lines = extractPdfText(pdf);
     const netLines = lines.filter((line) => line === formatINR(paise(model.totals.netPaise)));
     expect(netLines.length).toBe(1);
+  });
+});
+
+// ───────────────────────── a payslip that does not fit ─────────────────────────
+
+describe('a payslip with more lines than a page holds', () => {
+  const earnings = Array.from({ length: 60 }, (_, index) =>
+    line(`EARN_${index}`, `Earning ${index}`, 'EARNING', String(100000 + index)),
+  );
+  const deductions = Array.from({ length: 60 }, (_, index) =>
+    line(`DED_${index}`, `Deduction ${index}`, 'DEDUCTION', String(1000 + index)),
+  );
+  const longModel = buildPayslipModel(input({ result: result({ lines: [...earnings, ...deductions] }) }));
+
+  it('keeps every component and every total', async () => {
+    const pdf = await renderPayslipPdf(longModel);
+    const text = pdfText(pdf);
+    for (const item of [...earnings, ...deductions]) {
+      expect(text).toContain(item.code);
+    }
+    // The money is the point of the document: it must not fall off the page.
+    expect(text).toContain(formatINR(paise(longModel.totals.grossPaise)));
+    expect(text).toContain(formatINR(paise(longModel.totals.netPaise)));
+    expect(text).toContain('Rupees Twenty Eight Thousand Two Hundred Only');
+    expect(text).toContain('PAYABLE DAYS');
+    expect(text).toContain('Rule pack versions');
+  });
+
+  it('keeps the earnings and the deductions side by side', async () => {
+    const pdf = await renderPayslipPdf(longModel);
+    const lines = extractPdfText(pdf);
+    const firstDeduction = lines.findIndex((line) => line.includes('DED_0'));
+    const firstEarning = lines.findIndex((line) => line.includes('EARN_0'));
+    // The two columns advance together: the first deduction sits next to the
+    // first earning, not after the whole earnings table.
+    expect(Math.abs(firstDeduction - firstEarning)).toBeLessThan(4);
   });
 });
