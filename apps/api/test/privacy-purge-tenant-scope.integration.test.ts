@@ -54,7 +54,7 @@ async function asTenant(
   const warnings: string[] = [];
   const pool = new pg.Pool({ connectionString: APP_URL, max: 1 });
   const c = await pool.connect();
-  c.on('notice', (msg) => warnings.push(msg.message));
+  c.on('notice', (msg) => warnings.push(String(msg.message)));
   try {
     await c.query('BEGIN');
     if (tenantId !== null) {
