@@ -14,6 +14,7 @@
  */
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  canonicalize,
   computePayrollRun,
   computePayrollRunAsync,
   type EmployeeSnapshot,
@@ -74,7 +75,17 @@ export interface RunSummary {
   totalGrossPaise: string;
   totalDeductionsPaise: string;
   totalNetPaise: string;
+  /**
+   * What the employer has to REMIT: the per-employee contributions PLUS the
+   * establishment-level minimums (the EPF admin floor and the employer LWF
+   * floor), which the employer owes whether or not the per-employee
+   * collection reached them.
+   */
   totalEmployerPaise: string;
+  /** The EPF admin establishment minimum top-up — already inside totalEmployerPaise. */
+  pfAdminTopUpPaise?: string;
+  /** The employer LWF establishment minimum top-up — already inside totalEmployerPaise. */
+  lwfEmployerMinTopUpPaise?: string;
   employeeCount: number;
   employeesDone?: number;
   employeesTotal?: number;
@@ -114,60 +125,29 @@ export class PayrollService {
 
   private async createRunSync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
     const packs = await this.rulePacks.effective(context.tenantId);
-    const inputs = await this.buildInputs(context, request, packs);
 
-    const requestHash = createHash('sha256')
-      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds: request.employeeIds ?? null, policy: request.policy ?? null, packs: packs.map((p) => p.version), runKind: request.runKind ?? null }))
-      .digest('hex');
+    // AUTHORISATION FIRST. The entity scope is checked before the run is even
+    // looked for, and in its own transaction so the refusal is recorded: a
+    // caller who may not run payroll for an entity gets a 403 whether or not a
+    // run for that entity already exists. The order matters — the idempotent
+    // replay used to come first, so a manager bound to one legal entity was
+    // handed the OTHER entity's run with a 201 instead of a 403.
+    const entityId = await this.authoriseEntity(context, request, 'run.create');
+
+    const employeeIds = await this.resolveEmployeeIds(context, request);
+    const inputs = await this.buildInputs(context, request, packs);
+    const requestHash = this.runRequestHash(context, request, employeeIds, entityId, packs);
 
     return this.db.withTenant(context.tenantId, async (client) => {
-      // Idempotency: same request returns the existing run.
+      const periodId = await this.resolvePeriod(client, context.tenantId, request);
+
+      // Idempotency: the same request returns the existing run.
       const existing = await client.query<{ id: string }>(
         `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
         [context.tenantId, requestHash],
       );
       if (existing.rows.length > 0) {
-        const existingId = existing.rows[0]!.id;
-        const totals = await client.query<{
-          gross: string; deductions: string; net: string; employer: string; count: string; status: string; engine_version: string; snapshot_hash: string | null;
-          total_employee_count: number; computed_employee_count: number;
-        }>(
-          `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
-                  coalesce(sum(s.gross_paisa),0) AS gross,
-                  coalesce(sum(s.deductions_paisa),0) AS deductions,
-                  coalesce(sum(s.net_paisa),0) AS net,
-                  coalesce(sum(s.employer_cost_paisa),0) AS employer,
-                  count(s.id) AS count
-             FROM payroll_runs r
-             LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
-            WHERE r.tenant_id=$1 AND r.id=$2
-            GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count`,
-          [context.tenantId, existingId],
-        );
-        const t = totals.rows[0]!;
-        return {
-          runId: existingId,
-          status: t.status,
-          engineVersion: t.engine_version,
-          runHash: t.snapshot_hash ?? '',
-          totalGrossPaise: String(t.gross),
-          totalDeductionsPaise: String(t.deductions),
-          totalNetPaise: String(t.net),
-          totalEmployerPaise: String(t.employer),
-          employeeCount: Number(t.count),
-          employeesDone: t.computed_employee_count ?? Number(t.count),
-          employeesTotal: t.total_employee_count ?? Number(t.count),
-          progress: { done: t.computed_employee_count ?? Number(t.count), total: t.total_employee_count ?? Number(t.count) },
-          blockers: [],
-          warnings: [],
-        };
-      }
-
-      const periodId = await this.resolvePeriod(client, context.tenantId, request);
-      const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
-      if (context.entityIds && !context.entityIds.includes(entityId)) {
-        await this.auditRefusal(context, 'run.create', entityId);
-        throw new ForbiddenException('forbidden');
+        return this.summariseRun(client, context.tenantId, existing.rows[0]!.id, employeeIds.length);
       }
 
       const runId = await createRunRow({
@@ -204,7 +184,8 @@ export class PayrollService {
         `UPDATE payroll_runs
             SET status = 'COMPUTED', snapshot_hash = $2, manifest = $4::jsonb,
                 input_hash = $5, result_hash = $6, request_hash = $7,
-                total_employee_count = $8, computed_employee_count = $8
+                total_employee_count = $8, computed_employee_count = $8,
+                pf_admin_top_up_paisa = $9, lwf_employer_min_top_up_paisa = $10
           WHERE tenant_id = $1 AND id = $3`,
         [
           context.tenantId,
@@ -215,6 +196,8 @@ export class PayrollService {
           result.runHash,
           requestHash,
           result.results.length,
+          result.pfAdminTopUpPaise.toString(),
+          result.lwfEmployerMinTopUpPaise.toString(),
         ],
       );
 
@@ -253,6 +236,8 @@ export class PayrollService {
         totalDeductionsPaise: result.totalDeductionsPaise.toString(),
         totalNetPaise: result.totalNetPaise.toString(),
         totalEmployerPaise: result.totalEmployerPaise.toString(),
+        pfAdminTopUpPaise: result.pfAdminTopUpPaise.toString(),
+        lwfEmployerMinTopUpPaise: result.lwfEmployerMinTopUpPaise.toString(),
         employeeCount: result.results.length,
         employeesDone: result.results.length,
         employeesTotal: result.results.length,
@@ -278,63 +263,29 @@ export class PayrollService {
       throw new BadRequestException('no employees to pay — add employees for this tenant first');
     }
 
-    const requestHash = createHash('sha256')
-      .update(JSON.stringify({ tenantId: context.tenantId, period: request.period, employeeIds, policy: request.policy ?? null, packs: packs.map((p) => p.version) }))
-      .digest('hex');
+    // AUTHORISATION FIRST — the same rule as the synchronous path, and the
+    // same order: the entity scope is settled before the idempotency lookup,
+    // so a replay can never hand back a run of an entity the caller may not
+    // touch.
+    const entityId = await this.authoriseEntity(context, request, 'run.create');
+
+    // The employee list is CANONICALISED before it is hashed: the same
+    // employees in a different order are the same request.
+    const canonicalIds = [...employeeIds].sort();
+    const requestHash = this.runRequestHash(context, request, canonicalIds, entityId, packs);
 
     const chunkSize = 25;
 
     return this.db.withTenant(context.tenantId, async (client) => {
-      // Idempotency: same request returns the existing run.
+      const periodId = await this.resolvePeriod(client, context.tenantId, request);
+
+      // Idempotency: the same request returns the existing run.
       const existing = await client.query<{ id: string }>(
         `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
         [context.tenantId, requestHash],
       );
       if (existing.rows.length > 0) {
-        const existingId = existing.rows[0]!.id;
-        const totals = await client.query<{
-          status: string; engine_version: string; snapshot_hash: string | null;
-          total_employee_count: number; computed_employee_count: number;
-          gross: string; deductions: string; net: string; employer: string; count: string;
-        }>(
-          `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
-                  coalesce(sum(s.gross_paisa),0) AS gross,
-                  coalesce(sum(s.deductions_paisa),0) AS deductions,
-                  coalesce(sum(s.net_paisa),0) AS net,
-                  coalesce(sum(s.employer_cost_paisa),0) AS employer,
-                  count(s.id) AS count
-             FROM payroll_runs r
-             LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
-            WHERE r.tenant_id=$1 AND r.id=$2
-            GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count`,
-          [context.tenantId, existingId],
-        );
-        const t = totals.rows[0]!;
-        const done = t.computed_employee_count ?? Number(t.count);
-        const total = t.total_employee_count ?? employeeIds.length;
-        return {
-          runId: existingId,
-          status: t.status,
-          engineVersion: t.engine_version,
-          runHash: t.snapshot_hash ?? '',
-          totalGrossPaise: String(t.gross),
-          totalDeductionsPaise: String(t.deductions),
-          totalNetPaise: String(t.net),
-          totalEmployerPaise: String(t.employer),
-          employeeCount: Number(t.count),
-          employeesDone: done,
-          employeesTotal: total,
-          progress: { done, total },
-          blockers: [],
-          warnings: [],
-        };
-      }
-
-      const periodId = await this.resolvePeriod(client, context.tenantId, request);
-      const entityId = request.entityId ?? (await this.defaultEntity(client, context.tenantId));
-      if (context.entityIds && !context.entityIds.includes(entityId)) {
-        await this.auditRefusal(context, 'run.create', entityId);
-        throw new ForbiddenException('forbidden');
+        return this.summariseRun(client, context.tenantId, existing.rows[0]!.id, canonicalIds.length);
       }
 
       const runId = await createRunRow({
@@ -355,7 +306,7 @@ export class PayrollService {
                 chunk_size = $3,
                 request_hash = $4
           WHERE tenant_id = $1 AND id = $5`,
-        [context.tenantId, employeeIds.length, chunkSize, requestHash, runId],
+        [context.tenantId, canonicalIds.length, chunkSize, requestHash, runId],
       );
 
       await recordStep({ client, tenantId: context.tenantId, runId, step: 'compute', status: 'PENDING' });
@@ -373,7 +324,7 @@ export class PayrollService {
           queue,
           JSON.stringify({
             runId,
-            employeeIds,
+            employeeIds: canonicalIds,
             period: request.period,
             entityId,
             userId: context.userId,
@@ -391,10 +342,12 @@ export class PayrollService {
         totalDeductionsPaise: '0',
         totalNetPaise: '0',
         totalEmployerPaise: '0',
+        pfAdminTopUpPaise: '0',
+        lwfEmployerMinTopUpPaise: '0',
         employeeCount: 0,
         employeesDone: 0,
-        employeesTotal: employeeIds.length,
-        progress: { done: 0, total: employeeIds.length },
+        employeesTotal: canonicalIds.length,
+        progress: { done: 0, total: canonicalIds.length },
         blockers: [],
         warnings: [],
       };
@@ -413,8 +366,17 @@ export class PayrollService {
    */
   async lock(context: TenantContext, runId: string): Promise<RunSummary> {
     return this.db.withTenant(context.tenantId, async (client) => {
-      const { rows } = await client.query<{ id: string; status: string; entity_id: string }>(
-        `SELECT id, status, entity_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+      const { rows } = await client.query<{
+        id: string;
+        status: string;
+        entity_id: string;
+        pf_admin_top_up_paisa: string;
+        lwf_employer_min_top_up_paisa: string;
+      }>(
+        `SELECT id, status, entity_id,
+                coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+                coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
+           FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
       const run = rows[0];
@@ -474,6 +436,8 @@ export class PayrollService {
         [context.tenantId, runId],
       );
       const totalsRow = totals.rows[0]!;
+      const pfTopUp = BigInt(run.pf_admin_top_up_paisa ?? '0');
+      const lwfTopUp = BigInt(run.lwf_employer_min_top_up_paisa ?? '0');
       return {
         runId,
         status: 'LOCKED',
@@ -482,7 +446,9 @@ export class PayrollService {
         totalGrossPaise: String(totalsRow.gross),
         totalDeductionsPaise: String(totalsRow.deductions),
         totalNetPaise: String(totalsRow.net),
-        totalEmployerPaise: String(totalsRow.employer),
+        totalEmployerPaise: (BigInt(totalsRow.employer) + pfTopUp + lwfTopUp).toString(),
+        pfAdminTopUpPaise: pfTopUp.toString(),
+        lwfEmployerMinTopUpPaise: lwfTopUp.toString(),
         employeeCount: Number(totalsRow.count),
         blockers: [],
         warnings: [],
@@ -503,8 +469,12 @@ export class PayrollService {
         snapshot_hash: string | null;
         created_by: string | null;
         entity_id: string;
+        pf_admin_top_up_paisa: string;
+        lwf_employer_min_top_up_paisa: string;
       }>(
-        `SELECT id, status, engine_version, snapshot_hash, created_by, entity_id
+        `SELECT id, status, engine_version, snapshot_hash, created_by, entity_id,
+                coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+                coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
@@ -633,6 +603,8 @@ export class PayrollService {
         [context.tenantId, runId],
       );
       const totalsRow = totals.rows[0]!;
+      const pfTopUp = BigInt(run.pf_admin_top_up_paisa ?? '0');
+      const lwfTopUp = BigInt(run.lwf_employer_min_top_up_paisa ?? '0');
       return {
         runId,
         status: 'APPROVED',
@@ -641,7 +613,9 @@ export class PayrollService {
         totalGrossPaise: String(totalsRow.gross),
         totalDeductionsPaise: String(totalsRow.deductions),
         totalNetPaise: String(totalsRow.net),
-        totalEmployerPaise: String(totalsRow.employer),
+        totalEmployerPaise: (BigInt(totalsRow.employer) + pfTopUp + lwfTopUp).toString(),
+        pfAdminTopUpPaise: pfTopUp.toString(),
+        lwfEmployerMinTopUpPaise: lwfTopUp.toString(),
         employeeCount: Number(totalsRow.count),
         blockers: [],
         warnings: [],
@@ -691,6 +665,8 @@ export class PayrollService {
         net: string;
         employer: string;
         count: string;
+        pf_admin_top_up_paisa: string;
+        lwf_employer_min_top_up_paisa: string;
       }>(
         `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_at,
                 p.year, p.month,
@@ -698,7 +674,9 @@ export class PayrollService {
                 coalesce(sum(s.deductions_paisa), 0) AS deductions,
                 coalesce(sum(s.net_paisa), 0) AS net,
                 coalesce(sum(s.employer_cost_paisa), 0) AS employer,
-                count(s.id) AS count
+                count(s.id) AS count,
+                coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+                coalesce(r.lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
            FROM payroll_runs r
            JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
            LEFT JOIN payroll_statements s ON s.tenant_id = r.tenant_id AND s.run_id = r.id
@@ -708,19 +686,25 @@ export class PayrollService {
           LIMIT 200`,
         params,
       );
-      return rows.map((row) => ({
-        runId: row.id,
-        status: row.status,
-        engineVersion: row.engine_version,
-        runHash: row.snapshot_hash ?? '',
-        totalGrossPaise: String(row.gross),
-        totalDeductionsPaise: String(row.deductions),
-        totalNetPaise: String(row.net),
-        totalEmployerPaise: String(row.employer),
-        employeeCount: Number(row.count),
-        blockers: [],
-        warnings: [],
-      }));
+      return rows.map((row) => {
+        const pfTopUp = BigInt(row.pf_admin_top_up_paisa ?? '0');
+        const lwfTopUp = BigInt(row.lwf_employer_min_top_up_paisa ?? '0');
+        return {
+          runId: row.id,
+          status: row.status,
+          engineVersion: row.engine_version,
+          runHash: row.snapshot_hash ?? '',
+          totalGrossPaise: String(row.gross),
+          totalDeductionsPaise: String(row.deductions),
+          totalNetPaise: String(row.net),
+          totalEmployerPaise: (BigInt(row.employer) + pfTopUp + lwfTopUp).toString(),
+          pfAdminTopUpPaise: pfTopUp.toString(),
+          lwfEmployerMinTopUpPaise: lwfTopUp.toString(),
+          employeeCount: Number(row.count),
+          blockers: [],
+          warnings: [],
+        };
+      });
     });
   }
 
@@ -748,9 +732,13 @@ export class PayrollService {
         total_employee_count: number;
         computed_employee_count: number;
         entity_id: string;
+        pf_admin_top_up_paisa: string;
+        lwf_employer_min_top_up_paisa: string;
       }>(
         `SELECT id, status, engine_version, snapshot_hash, created_by, created_at,
-                total_employee_count, computed_employee_count, entity_id
+                total_employee_count, computed_employee_count, entity_id,
+                coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+                coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId],
       );
@@ -817,6 +805,9 @@ export class PayrollService {
         };
       });
 
+      const pfTopUp = BigInt(run.rows[0]!.pf_admin_top_up_paisa ?? '0');
+      const lwfTopUp = BigInt(run.rows[0]!.lwf_employer_min_top_up_paisa ?? '0');
+
       const summary: RunSummary = {
         runId: run.rows[0]!.id,
         status: run.rows[0]!.status,
@@ -834,10 +825,19 @@ export class PayrollService {
           (total, row) => (total + BigInt(row.net_paisa)) as bigint,
           0n,
         ).toString(),
-        totalEmployerPaise: statements.rows.reduce(
-          (total, row) => (total + BigInt(row.employer_cost_paisa)) as bigint,
-          0n,
+        // The employer's cost: the per-employee contributions PLUS the
+        // establishment-level minimums, which belong to the establishment and
+        // to no single employee.
+        totalEmployerPaise: (
+          statements.rows.reduce(
+            (total, row) => (total + BigInt(row.employer_cost_paisa)) as bigint,
+            0n,
+          ) +
+          pfTopUp +
+          lwfTopUp
         ).toString(),
+        pfAdminTopUpPaise: pfTopUp.toString(),
+        lwfEmployerMinTopUpPaise: lwfTopUp.toString(),
         employeeCount: statements.rows.length,
         employeesDone: run.rows[0]!.computed_employee_count || statements.rows.length,
         employeesTotal: run.rows[0]!.total_employee_count || statements.rows.length,
@@ -1075,6 +1075,176 @@ export class PayrollService {
   // ── internals ───────────────────────────────────────────────────────────
 
   /**
+   * The legal entity the run is for — and the authorisation that goes with it.
+   *
+   * The scope check happens BEFORE anything is looked up or written, and in a
+   * transaction of its own so that the refusal is recorded in the audit trail
+   * (a refusal inside the run's transaction would be rolled back with it).
+   *
+   * THE ORDER MATTERS. The idempotent replay used to come first, so a caller
+   * who was bound to one legal entity asked for another one and was handed
+   * the first entity's run with a 201 — the 403 branch was dead code on the
+   * replay path. Authorisation is settled first, and only then may a request
+   * be recognised as a replay.
+   */
+  private async authoriseEntity(
+    context: TenantContext,
+    request: PayrollRequest,
+    action: string,
+  ): Promise<string> {
+    const entityId = await this.db.withTenant(context.tenantId, async (client) =>
+      request.entityId ?? (await this.defaultEntity(client, context.tenantId)),
+    );
+    if (context.entityIds && !context.entityIds.includes(entityId)) {
+      await this.auditRefusal(context, action, entityId);
+      throw new ForbiddenException('forbidden');
+    }
+    return entityId;
+  }
+
+  /**
+   * The employees the request names, in a canonical order.
+   *
+   * This list is hashed into the idempotency key, so it must not depend on
+   * the order the caller happened to send: the same employees in a different
+   * order are the SAME request and must replay the original run. The list is
+   * not de-duplicated on purpose — a request that names an employee twice is
+   * not the same request as one that names them once.
+   */
+  private async resolveEmployeeIds(
+    context: TenantContext,
+    request: PayrollRequest,
+  ): Promise<string[]> {
+    if (request.snapshots && request.snapshots.length > 0) {
+      return request.snapshots.map((snapshot) => snapshot.employeeId).sort();
+    }
+    const ids =
+      request.employeeIds && request.employeeIds.length > 0
+        ? request.employeeIds
+        : await this.allActiveEmployeeIds(context.tenantId);
+    return [...ids].sort();
+  }
+
+  /**
+   * The idempotency key of a payroll run.
+   *
+   * It identifies the REQUEST, not the caller's spelling of it:
+   *
+   *   • the EMPLOYEE LIST is sorted, so the same employees in a different
+   *     order replay the original run instead of colliding with the unique
+   *     index (which answered 409 with a raw database error);
+   *   • the LEGAL ENTITY is part of it: a run for the tenant's second legal
+   *     entity is not the run of the first one. Without the entity in the
+   *     key the second entity was NEVER paid — the replay handed back the
+   *     first entity's run;
+   *   • the RUN KIND is part of it: an ARREARS run is not the REGULAR run of
+   *     the same period. Without the kind in the key the arrears were never
+   *     computed and never paid, and the caller was told a run existed;
+   *   • the tenant, the period, the effective policy and the rule-pack
+   *     versions are part of it, because a different law or a different
+   *     policy is a different payroll.
+   */
+  private runRequestHash(
+    context: TenantContext,
+    request: PayrollRequest,
+    employeeIds: string[],
+    entityId: string,
+    packs: readonly RulePack[],
+  ): string {
+    const canonical = {
+      tenantId: context.tenantId,
+      period: {
+        periodStart: request.period.periodStart,
+        periodEnd: request.period.periodEnd,
+        financialYear: request.period.financialYear ?? null,
+      },
+      entityId,
+      employeeIds: [...employeeIds].sort(),
+      policy: this.effectivePolicy(request),
+      packs: packs.map((pack) => `${pack.code}@${pack.version}`).sort(),
+      runKind: request.runKind ?? 'REGULAR',
+    };
+    return createHash('sha256').update(canonicalize(canonical)).digest('hex');
+  }
+
+  /** The policy the engine will actually apply: the house defaults plus the tenant's overrides. */
+  private effectivePolicy(request: PayrollRequest): PayrollPolicy {
+    return {
+      ...DEFAULT_POLICY,
+      ...(request.policy ?? {}),
+    } as PayrollPolicy;
+  }
+
+  /**
+   * The summary of a run that already exists: its header, its money lines and
+   * the establishment-level minimums the employer still owes.
+   *
+   * The employer's cost is the per-employee contributions PLUS the
+   * establishment minimums — the top-ups are employer money whether or not the
+   * per-employee collection reached the floor, and they are not part of any
+   * one employee's statement.
+   */
+  private async summariseRun(
+    client: pg.PoolClient,
+    tenantId: string,
+    runId: string,
+    fallbackEmployeeCount?: number,
+  ): Promise<RunSummary> {
+    const totals = await client.query<{
+      status: string;
+      engine_version: string;
+      snapshot_hash: string | null;
+      total_employee_count: number | null;
+      computed_employee_count: number | null;
+      gross: string;
+      deductions: string;
+      net: string;
+      employer: string;
+      count: string;
+      pf_admin_top_up_paisa: string;
+      lwf_employer_min_top_up_paisa: string;
+    }>(
+      `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
+              coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+              coalesce(r.lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa,
+              coalesce(sum(s.gross_paisa),0) AS gross,
+              coalesce(sum(s.deductions_paisa),0) AS deductions,
+              coalesce(sum(s.net_paisa),0) AS net,
+              coalesce(sum(s.employer_cost_paisa),0) AS employer,
+              count(s.id) AS count
+         FROM payroll_runs r
+         LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
+        WHERE r.tenant_id=$1 AND r.id=$2
+        GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
+                 r.pf_admin_top_up_paisa, r.lwf_employer_min_top_up_paisa`,
+      [tenantId, runId],
+    );
+    const t = totals.rows[0]!;
+    const pfTopUp = BigInt(t.pf_admin_top_up_paisa ?? '0');
+    const lwfTopUp = BigInt(t.lwf_employer_min_top_up_paisa ?? '0');
+    const done = t.computed_employee_count ?? Number(t.count);
+    const total = t.total_employee_count ?? fallbackEmployeeCount ?? Number(t.count);
+    return {
+      runId,
+      status: t.status,
+      engineVersion: t.engine_version,
+      runHash: t.snapshot_hash ?? '',
+      totalGrossPaise: String(t.gross),
+      totalDeductionsPaise: String(t.deductions),
+      totalNetPaise: String(t.net),
+      totalEmployerPaise: (BigInt(t.employer) + pfTopUp + lwfTopUp).toString(),
+      pfAdminTopUpPaise: pfTopUp.toString(),
+      lwfEmployerMinTopUpPaise: lwfTopUp.toString(),
+      employeeCount: Number(t.count),
+      employeesDone: done,
+      employeesTotal: total,
+      progress: { done, total },
+      blockers: [],
+      warnings: [],
+    };
+  }
+
+  /**
    * The exceptions of a set of statements, split by severity.
    *
    * The run summary and the approval gate must agree on this list, so both
@@ -1197,10 +1367,7 @@ export class PayrollService {
     request: PayrollRequest,
     packs: readonly RulePack[],
   ): Promise<Parameters<typeof computePayrollRun>[0]> {
-    const policy: PayrollPolicy = {
-      ...DEFAULT_POLICY,
-      ...(request.policy ?? {}),
-    } as PayrollPolicy;
+    const policy: PayrollPolicy = this.effectivePolicy(request);
 
     const snapshots: EmployeeSnapshot[] = [];
     if (request.snapshots && request.snapshots.length > 0) {

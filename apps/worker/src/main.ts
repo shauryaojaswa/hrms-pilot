@@ -369,7 +369,9 @@ async function runPayrollJob(
                 result_hash = $6,
                 computed_employee_count = $7,
                 failed_at = NULL,
-                failure_reason = NULL
+                failure_reason = NULL,
+                pf_admin_top_up_paisa = $8,
+                lwf_employer_min_top_up_paisa = $9
           WHERE tenant_id = $1 AND id = $3`,
         [
           tenantId,
@@ -379,6 +381,8 @@ async function runPayrollJob(
           result.runHash,
           result.runHash,
           employeeIds.length,
+          result.pfAdminTopUpPaise.toString(),
+          result.lwfEmployerMinTopUpPaise.toString(),
         ],
       );
 
@@ -540,7 +544,9 @@ async function runPayrollJob(
                 result_hash = $6,
                 computed_employee_count = $7,
                 failed_at = NULL,
-                failure_reason = NULL
+                failure_reason = NULL,
+                pf_admin_top_up_paisa = $8,
+                lwf_employer_min_top_up_paisa = $9
           WHERE tenant_id = $1 AND id = $3`,
         [
           tenantId,
@@ -550,6 +556,8 @@ async function runPayrollJob(
           finalResult.runHash,
           finalResult.runHash,
           employeeIds.length,
+          finalResult.pfAdminTopUpPaise.toString(),
+          finalResult.lwfEmployerMinTopUpPaise.toString(),
         ],
       );
 
