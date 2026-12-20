@@ -315,21 +315,47 @@ describe('adversarial: tenant A can never reach tenant B', () => {
     // FROM THE CALLER. Tenant A's context is set; the function is asked to
     // purge tenant B's employee.
     await asTenant(tenantA, async (c) => {
-      const purged = await c.query(
-        'SELECT privacy_purge_employee_biometric($1, $2) AS deleted',
-        [tenantB, employeeB],
+      const purged = await c
+        .query('SELECT privacy_purge_employee_biometric($1, $2) AS deleted', [
+          tenantB,
+          employeeB,
+        ])
+        .then((r) => ({ deleted: Number(r.rows[0]?.deleted ?? -1), error: '' }))
+        .catch((e: Error) => ({ deleted: -1, error: String(e.message ?? '') }));
+      console.log(
+        `[adversarial] cross-tenant purge -> deleted=${purged.deleted} error=${purged.error}`,
       );
-      console.log(`[adversarial] cross-tenant purge deleted ${purged.rows[0]?.deleted} rows`);
 
-      // Read it back INSIDE the same transaction, so the answer is about the
-      // committed state of the deletion, not about this test's rollback.
-      const remaining = await c.query(
+      // The caller must be STOPPED. Nothing is deleted, and the refusal is an
+      // error - not a warning a careless caller can wave past while recording
+      // an erasure that never happened.
+      expect(purged.deleted).not.toBeGreaterThan(0);
+      expect(purged.error).toMatch(/refus/i);
+    });
+
+    // The refusal ABORTS the transaction it is raised in, so everything below
+    // runs in transactions of its own - which is also the only way to ask the
+    // next question honestly.
+    //
+    // Read the row back as the PLATFORM role, not as tenant A. The platform
+    // role is outside the tenant policy, so this is a truthful read: the row
+    // must STILL BE THERE, because a caller may only purge its OWN tenant's
+    // biometric data.
+    const remaining = await owner.query(
+      `SELECT count(*)::int AS n FROM attendance_punches WHERE id = $1`,
+      [punchIdB],
+    );
+    expect(remaining.rows[0].n).toBe(1);
+
+    // And tenant A's own view must be EMPTY - which is exactly why a naive
+    // read-back inside the purge transaction could never have told "deleted"
+    // from "never visible". Both halves are pinned here.
+    await asTenant(tenantA, async (c) => {
+      const throughA = await c.query(
         `SELECT count(*)::int AS n FROM attendance_punches WHERE id = $1`,
         [punchIdB],
       );
-      // EXPECTED: tenant B's punch is still there — a caller may only purge
-      // its OWN tenant's biometric data. OBSERVED: it is gone.
-      expect(remaining.rows[0].n).toBe(1);
+      expect(throughA.rows[0].n).toBe(0);
     });
   });
 

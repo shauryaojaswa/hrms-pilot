@@ -11,8 +11,8 @@
  * were deleted. A tenant's biometric data is that tenant's data.
  *
  * This file proves, at the storage layer:
- *   1. a purge for ANOTHER tenant is refused — nothing is deleted, and the
- *      refusal is loud (a warning the caller and the server log both see);
+ *   1. a purge for ANOTHER tenant is refused - nothing is deleted, and the
+ *      refusal is a hard error the caller cannot ignore;
  *   2. a purge for the CALLER'S OWN tenant still works — the sanctioned path
  *      is not broken by the guard;
  *   3. the function keeps its signature (its callers do not change) and pins
@@ -136,24 +136,32 @@ afterAll(async () => {
 });
 
 describe('the biometric purge is tenant-scoped', () => {
-  it('refuses to purge another tenant\'s biometric data, and says so', async () => {
+  it('refuses to purge another tenant\'s biometric data, and refuses loudly', async () => {
     expect(await punchCount(punchB)).toBe(1);
 
-    const { warnings } = await asTenant(tenantA, async (c) => {
-      const purged = await c.query(
-        'SELECT privacy_purge_employee_biometric($1, $2) AS deleted',
-        [tenantB, employeeB],
-      );
-      // The call returns — it does not abort the caller's transaction — and it
-      // deletes NOTHING.
-      expect(Number(purged.rows[0]?.deleted ?? -1)).toBe(0);
+    let refusal: unknown = null;
+    await asTenant(tenantA, async (c) => {
+      await c
+        .query('SELECT privacy_purge_employee_biometric($1, $2) AS deleted', [
+          tenantB,
+          employeeB,
+        ])
+        .then(() => {
+          refusal = null;
+        })
+        .catch((e: unknown) => {
+          refusal = e;
+        });
     });
 
     // Tenant B's punch is still there.
     expect(await punchCount(punchB)).toBe(1);
 
-    // And the refusal is not silent: the caller is told.
-    expect(warnings.join(' ')).toMatch(/refus/i);
+    // And the caller is STOPPED, not warned and waved past. An erasure request
+    // against another tenant is an attempt to destroy a different customer's
+    // biometric data: the only safe answer is an error the caller cannot
+    // ignore, so no compliance workflow can record a purge that never happened.
+    expect(String((refusal as Error)?.message ?? '')).toMatch(/refus/i);
   });
 
   it('still purges the caller\'s OWN tenant', async () => {

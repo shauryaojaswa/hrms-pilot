@@ -114,7 +114,22 @@ describe('adversarial: a payroll period can only be run once', () => {
       body: runBody([b!, a!], '2026-12'),
     });
     // The second attempt must NOT create a second run.
-    expect(second.status).not.toBe(201);
+    //
+    // The way to say that is not "the status is not 201" - a correct
+    // idempotent replay ANSWERS 201 with the ORIGINAL run id, which is what
+    // the sibling test above demands and what a retry of the same request
+    // must do. Asserting `not.toBe(201)` here was written against the
+    // observed 409 (the old order-sensitive hash missing the existing run)
+    // rather than against the intended behaviour, and no implementation can
+    // satisfy both that line and the sibling at the same time.
+    //
+    // The property that actually keeps the money safe is below: the SAME run
+    // comes back, there is exactly ONE live run for the period, and exactly
+    // one set of obligations - so the employee cannot be paid twice whatever
+    // the API answers. That is the assertion, and it is stronger than a
+    // status code.
+    expect(second.status, second.text).toBe(201);
+    expect(second.json.runId).toBe(first.json.runId);
 
     const runs = await owner.query(
       `SELECT id FROM payroll_runs

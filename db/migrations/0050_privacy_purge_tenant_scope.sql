@@ -13,12 +13,14 @@
 --   * pins its search_path, so nothing in the caller's session can decide
 --     which `attendance_punches` the function touches.
 --
--- THE REFUSAL IS LOUD. A cross-tenant purge deletes nothing and RAISES a
--- warning: the server logs it and the caller is told, so a compliance
--- workflow can never record a purge that did not happen as if it had. A call
--- with NO tenant context at all is a broken caller — no legitimate path
--- reaches the function without one — and it raises an error rather than
--- quietly doing nothing.
+-- THE REFUSAL IS LOUD AND FINAL. A cross-tenant purge deletes nothing and
+-- RAISES AN ERROR: the caller cannot ignore it and cannot proceed as though
+-- the erasure happened. An erasure request against another tenant is not a
+-- mistake to be logged past - it is an attempt to destroy a different
+-- customer's biometric data, and the only safe answer is to stop the caller
+-- in its tracks. A call with NO tenant context at all is a broken caller for
+-- the same reason. In both cases a compliance workflow can never record a
+-- purge that did not happen as if it had.
 --
 -- The lock and the statement are both bounded: a migration must not queue
 -- behind a long transaction.
@@ -41,10 +43,9 @@ BEGIN
       'privacy purge refused: no tenant in context (asked for tenant %)', p_tenant;
   END IF;
   IF p_tenant IS DISTINCT FROM ctx_tenant THEN
-    RAISE WARNING
+    RAISE EXCEPTION
       'privacy purge refused: tenant % may not purge the biometric data of tenant %',
       ctx_tenant, p_tenant;
-    RETURN 0;
   END IF;
 
   ALTER TABLE attendance_punches DISABLE TRIGGER attendance_punches_append_only;
