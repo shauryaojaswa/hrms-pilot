@@ -102,28 +102,24 @@ export class PostgresSessionStore implements SessionStore {
     // Which tenant owns this session id? At sign-in there is no tenant
     // context yet — the tenant IS what the session row says — so the
     // credential exchange goes through the one sanctioned function that
-    // answers it. It answers that question and nothing else (no user, no
-    // roles, no expiry): the ROW itself is read a moment later, inside that
-    // tenant's context, where the ordinary policy — the session id AND the
-    // tenant — decides what is visible.
-    const rows = await this.db.withIdentity({ sessionId: id }, async (client): Promise<SessionDbRow[]> => {
-      const owner = await client.query<{ tenant_id: string | null }>(
-        `SELECT app_session_tenant($1) AS tenant_id`,
-        [id],
-      );
-      const tenantId = owner.rows[0]?.tenant_id ?? null;
-      if (!tenantId) return [];
-      await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
-      const found = await client.query<SessionDbRow>(
+    // answers it. It answers that question and nothing else: no user, no
+    // roles, no expiry.
+    const tenantId = await this.sessionTenant(id);
+    if (!tenantId) return null;
+    // The ROW is then read inside that tenant's context, where the ordinary
+    // policy — the session id AND the tenant — decides what is visible. The
+    // context is set by the service that owns it (the tenant id is the
+    // database's own answer, so it is a uuid and it is transaction-local).
+    const { rows } = await this.db.withTenantIdentity(tenantId, { sessionId: id }, async (client) =>
+      client.query<SessionDbRow>(
         `SELECT session_id, tenant_id, user_id, roles, created_at, expires_at
            FROM app_sessions
           WHERE session_id = $1
             AND expires_at > now()
             AND revoked_at IS NULL`,
         [id],
-      );
-      return found.rows;
-    });
+      ),
+    );
     const row = rows[0];
     return row ? toSessionRow(row) : null;
   }
