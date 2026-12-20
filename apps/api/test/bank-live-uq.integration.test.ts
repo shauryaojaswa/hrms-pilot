@@ -11,13 +11,12 @@
  *
  * What is proved here:
  *   1. the DATABASE refuses a second live instruction for the same run and
- *      bank (disbursement_batches_live_uq), so the check is a fast path and
- *      not the only guard;
- *   2. a batch that leaves the live set RELEASES the key, so the run can be
- *      paid again;
- *   3. six concurrent requests leave exactly one bank file, and every
- *      refusal is the same 400 with the same reason - no constraint name, no
- *      409.
+ *      bank (disbursement_batches_live_uq, a partial unique index over the
+ *      LIVE statuses), so the check is a fast path and not the only guard;
+ *   2. a batch that leaves the live set RELEASES the slot, so a legitimate
+ *      regeneration is still possible;
+ *   3. six concurrent requests leave exactly one bank file, and every refusal
+ *      is the same 400 with the same reason - no constraint name, no 409.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NestFactory } from '@nestjs/core';
@@ -56,17 +55,17 @@ async function call(path: string, options: any = {}) {
 const insertBatch = `
   INSERT INTO disbursement_batches
     (id, tenant_id, run_id, bank_code, format, status,
-     control_total_paisa, file_hash, file_content, created_by, live_key)
+     control_total_paisa, file_hash, file_content, created_by)
   VALUES ($1, $2, $3, 'CSV', 'CSV', 'GENERATED', 1,
-          repeat('a', 64), 'file', $4, $5)`;
+          repeat('a', 64), 'file', $4)`;
 
 beforeAll(async () => {
   await owner.connect();
-  tenant = (await owner.query(`SELECT provision_tenant('it_bank_live_key') AS id`)).rows[0].id;
+  tenant = (await owner.query(`SELECT provision_tenant('it_bank_live_uq') AS id`)).rows[0].id;
   user = testUserId(tenant, 1);
 
   const entity = (
-    await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'Live Key Ltd') RETURNING id`, [tenant])
+    await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'Live Uq Ltd') RETURNING id`, [tenant])
   ).rows[0].id;
   const location = (
     await owner.query(
@@ -79,7 +78,7 @@ beforeAll(async () => {
     await owner.query(
       `INSERT INTO employees
          (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, status, statutory_flags)
-       VALUES ($1,'LK-E1','Live Key Employee','1990-01-01','MALE','2020-01-01',$2,'ACTIVE','{}'::jsonb)
+       VALUES ($1,'LU-E1','Live Uq Employee','1990-01-01','MALE','2020-01-01',$2,'ACTIVE','{}'::jsonb)
        RETURNING id`,
       [tenant, location],
     )
@@ -87,7 +86,7 @@ beforeAll(async () => {
   await owner.query(
     `INSERT INTO employee_bank_accounts
        (tenant_id, employee_id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from)
-     VALUES ($1,$2,'Live Key Employee','123456789012','HDFC0001234','HDFC Bank',true,'ACTIVE','2026-01-01')`,
+     VALUES ($1,$2,'Live Uq Employee','123456789012','HDFC0001234','HDFC Bank',true,'ACTIVE','2026-01-01')`,
     [tenant, employee],
   );
 
@@ -125,61 +124,51 @@ afterAll(async () => {
 
 describe('the live payment instruction', () => {
   it('the database refuses a second live instruction for the same run and bank', async () => {
-    const key = `${runId}:CSV`;
     await owner.query(insertBatch, [
       '11111111-1111-4111-8111-111111111111',
       tenant,
       runId,
       user,
-      key,
     ]);
 
-    // The same run, the same bank, the same live key: refused by the DATABASE.
+    // The same run, the same bank, both LIVE: refused by the DATABASE.
     await expect(
       owner.query(insertBatch, [
         '22222222-2222-4222-8222-222222222222',
         tenant,
         runId,
         user,
-        key,
       ]),
     ).rejects.toThrow(/disbursement_batches_live_uq/);
 
     // The tenant's own view: still one live instruction.
     const live = await owner.query(
       `SELECT count(*)::int AS n FROM disbursement_batches
-        WHERE tenant_id = $1 AND run_id = $2 AND live_key IS NOT NULL`,
+        WHERE tenant_id = $1 AND run_id = $2 AND status IN ('GENERATED','SENT','CONFIRMED')`,
       [tenant, runId],
     );
     expect(live.rows[0].n).toBe(1);
   });
 
-  it('a batch that leaves the live set releases the key, so the run can be paid again', async () => {
-    // The batch the first test wrote is FAILED: it no longer holds the run's
-    // payment instruction, and the key must go with it.
+  it('a batch that leaves the live set does not block regeneration', async () => {
+    // The batch the first test wrote is FAILED: it is evidence, not a payment
+    // instruction, and the run may be paid again.
     await owner.query(
       `UPDATE disbursement_batches SET status = 'FAILED'
         WHERE tenant_id = $1 AND id = '11111111-1111-4111-8111-111111111111'`,
       [tenant],
     );
-    const released = await owner.query(
-      `SELECT live_key FROM disbursement_batches
-        WHERE tenant_id = $1 AND id = '11111111-1111-4111-8111-111111111111'`,
-      [tenant],
-    );
-    expect(released.rows[0].live_key).toBeNull();
 
-    // And the key is free again.
+    // The slot is free: a new live instruction is accepted.
     await owner.query(insertBatch, [
       '33333333-3333-4333-8333-333333333333',
       tenant,
       runId,
       user,
-      `${runId}:CSV`,
     ]);
     const live = await owner.query(
       `SELECT count(*)::int AS n FROM disbursement_batches
-        WHERE tenant_id = $1 AND run_id = $2 AND live_key IS NOT NULL`,
+        WHERE tenant_id = $1 AND run_id = $2 AND status IN ('GENERATED','SENT','CONFIRMED')`,
       [tenant, runId],
     );
     expect(live.rows[0].n).toBe(1);

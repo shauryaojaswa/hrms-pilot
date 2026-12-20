@@ -59,7 +59,6 @@ export interface GenerateBankFileRequest {
  * and the status is 400 either way.
  */
 const BANK_FILE_EXISTS = 'a bank file already exists for this run and bank';
-
 /**
  * The answer for "an earlier payment instruction for this run still has
  * unsettled lines".
@@ -70,16 +69,6 @@ const BANK_FILE_EXISTS = 'a bank file already exists for this run and bank';
  */
 const UNSETTLED_OBLIGATION =
   'a payment instruction for this run still has unsettled lines - the earlier bank file must be resolved before a new one can be built';
-
-/**
- * The live key of a payment instruction.
- *
- * One live instruction per (run, bank). The tenant is part of the unique
- * index, so the key itself is the run and the bank.
- */
-function liveKey(runId: string, bankCode: string): string {
-  return `${runId}:${bankCode}`;
-}
 
 /** Did the database refuse the write because it would be a duplicate? */
 function isUniqueViolation(error: unknown): boolean {
@@ -292,15 +281,16 @@ export class BankService {
       });
 
       try {
-        // The live key: the DATABASE refuses a second live payment instruction
-        // for the same run and bank (disbursement_batches_live_uq), so the
-        // check above is a fast path and not the only thing standing between
-        // two overlapping requests and two payment instructions.
+        // The DATABASE refuses a second live payment instruction for the same
+        // run and bank (disbursement_batches_live_uq, a partial unique index
+        // over the LIVE statuses), so the check above is a fast path and not
+        // the only thing standing between two overlapping requests and two
+        // payment instructions.
         await client.query(
           `INSERT INTO disbursement_batches
              (id, tenant_id, run_id, bank_code, format, status,
-              control_total_paisa, file_hash, file_content, created_by, live_key)
-           VALUES ($1, $2, $3, $4, $5, 'GENERATED', $6, $7, $8, $9, $10)`,
+              control_total_paisa, file_hash, file_content, created_by)
+           VALUES ($1, $2, $3, $4, $5, 'GENERATED', $6, $7, $8, $9)`,
           [
             batchId,
             context.tenantId,
@@ -311,7 +301,6 @@ export class BankService {
             built.fileHash,
             built.content,
             context.userId,
-            liveKey(request.runId, request.format),
           ],
         );
 
