@@ -1,9 +1,9 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { renderPayslipHtml } from '@hrms/payslip';
+import { payslipFileName, renderPayslipHtml, renderPayslipPdf } from '@hrms/payslip';
 import { DatabaseService } from '../db/database.service.js';
 import { PayslipService } from '../payslips/payslip.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
-import { buildAdapter, type DeliveryAdapter } from './release-channel.js';
+import { buildAdapter, type DeliveryAdapter, type ReleaseAttachment } from './release-channel.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 const MAX_ERROR = 1000;
@@ -61,11 +61,21 @@ export class ReleaseService {
     let anyFailed = false;
     for (const employeeId of employees) {
       let payslipHtml = '';
+      let attachments: ReleaseAttachment[] = [];
       let recipient = '';
       let genError: string | null = null;
       try {
         const { model } = await this.payslips.build(context, employeeId, runId);
         payslipHtml = renderPayslipHtml(model);
+        // The PDF travels with the mail: the body is the readable payslip,
+        // the attachment is the file an employee keeps.
+        attachments = [
+          {
+            filename: payslipFileName(model, 'pdf'),
+            content: await renderPayslipPdf(model),
+            contentType: 'application/pdf',
+          },
+        ];
         const emp = await this.db.withTenant(tenantId, async (client) => {
           const r = await client.query<{ personal: any; employee_code: string; email: string | null }>(
             `SELECT personal, employee_code FROM employees WHERE tenant_id=$1 AND id=$2`,
@@ -122,7 +132,16 @@ export class ReleaseService {
       }
 
       try {
-        await adapter.send({ tenantId, employeeId, runId, recipient, subject: 'Payslip', body: payslipHtml, channel: channel as any });
+        await adapter.send({
+          tenantId,
+          employeeId,
+          runId,
+          recipient,
+          subject: 'Payslip',
+          body: payslipHtml,
+          attachments,
+          channel: channel as any,
+        });
         await this.db.withTenant(tenantId, async (client) => {
           await client.query(
             `UPDATE payroll_release_deliveries SET status='SENT', sent_at=now(), attempts=attempts+1, last_error=NULL WHERE tenant_id=$1 AND id=$2`,
@@ -195,10 +214,18 @@ export class ReleaseService {
       const channel = row.channel;
       const ad = buildAdapter(channel);
       let html = '';
+      let attachments: ReleaseAttachment[] = [];
       let recipient = '';
       try {
         const { model } = await this.payslips.build(context, row.employee_id, runId);
         html = renderPayslipHtml(model);
+        attachments = [
+          {
+            filename: payslipFileName(model, 'pdf'),
+            content: await renderPayslipPdf(model),
+            contentType: 'application/pdf',
+          },
+        ];
         const emp = await this.db.withTenant(tenantId, async (client) => {
           const r = await client.query<{ personal: any; employee_code: string; email: string | null }>(
             `SELECT personal, employee_code, email FROM employees WHERE tenant_id=$1 AND id=$2`,
@@ -217,7 +244,16 @@ export class ReleaseService {
       }
       const attempts = row.attempts + 1;
       try {
-        await ad.send({ tenantId, employeeId: row.employee_id, runId, recipient, subject: 'Payslip', body: html, channel });
+        await ad.send({
+          tenantId,
+          employeeId: row.employee_id,
+          runId,
+          recipient,
+          subject: 'Payslip',
+          body: html,
+          attachments,
+          channel,
+        });
         await this.db.withTenant(tenantId, async (client) => {
           await client.query(
             `UPDATE payroll_release_deliveries SET status='SENT', sent_at=now(), attempts=$3, last_error=NULL WHERE tenant_id=$1 AND id=$2`,
