@@ -7,8 +7,13 @@
 #      FAILED from the status constraint; 0048 restores it.)
 #   2. Is the session cookie refused by the server, or dropped by the browser?
 #
-# The session secret is fetched here and passed to the task as an environment
-# override. It is never printed and never written to disk.
+# The program ships IN the db-tools image (db/scripts/probe-session.cjs), so the
+# only thing passed through the environment is the session secret and the API
+# URL. That matters: an ECS container override is capped at 8192 bytes, and a
+# base64 program does not fit in it.
+#
+# The session secret is fetched here and passed as an environment override. It
+# is never printed and never written to disk.
 #
 # Usage:
 #   .\tools\session-probe\run.ps1
@@ -17,8 +22,7 @@
 param(
   [string]$Region = 'ap-south-1',
   [string]$SecretId = 'hrms-prod/session-secret',
-  [string]$ApiUrl = 'https://d2fra7jilxrhj8.cloudfront.net',
-  [string]$Prefix = 'hrms-prod'
+  [string]$ApiUrl = 'https://d2fra7jilxrhj8.cloudfront.net'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,16 +36,10 @@ if (-not $secret) {
 }
 Write-Host "session secret fetched (length $($secret.Length), not printed)"
 
-# The program is passed base64 so that nothing has to survive a shell's or
-# PowerShell's argument splitting: the command that reaches `sh -c` carries no
-# spaces inside a quoted string.
-$src = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'probe.cjs'))
-$b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($src))
-$cmd = 'node -e "eval(Buffer.from(process.env.PROBE_SCRIPT,' + "'base64'" + ').toString())"'
-
-& "$repo\infra\scripts\run-db-task.ps1" -Region $Region -Command $cmd -EnvironmentOverride @{
-  PROBE_SCRIPT         = $b64
-  PROBE_SESSION_SECRET = $secret
-  PROBE_API_URL        = $ApiUrl
-}
+& "$repo\infra\scripts\run-db-task.ps1" -Region $Region `
+  -Command 'node db/scripts/probe-session.cjs' `
+  -EnvironmentOverride @{
+    PROBE_SESSION_SECRET = $secret
+    PROBE_API_URL        = $ApiUrl
+  }
 Write-Host "exit=$LASTEXITCODE"
