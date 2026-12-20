@@ -10,7 +10,14 @@
  * The guard is deny-by-default: a request without a tenant context never
  * reaches a handler, and handlers never receive a tenant id from the body.
  */
-import { ForbiddenException, HttpException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  Inject,
+  Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService, UnauthorizedError } from '../auth/auth.service.js';
@@ -89,26 +96,46 @@ export class TenantGuard implements CanActivate {
     if (this.authMode === 'jwt') {
       // A signed session cookie first (the browser holds no token), then a
       // bearer token for API clients that manage their own credentials.
-      // Every rejection is an authentication failure (401), never a 500.
       let identity: TenantContext | null = null;
+      // The session store is a database read, and a database that cannot be
+      // reached is a SERVER failure, not an authentication failure. It is
+      // tracked separately for exactly that reason: see below.
+      let storeUnavailable = false;
       try {
         identity = await this.session.resolveFromCookie(request.header('cookie'));
-        if (!identity) {
-          const authorization = request.header('authorization');
-          // A browser holds NO token - the session cookie is the credential,
-          // and it is the only thing a browser can send. With neither, the
-          // truth is "no session", and saying so matters: `missing_header`
-          // speaks about a bearer token the caller was never supposed to
-          // send, and it sent whoever was diagnosing a dropped cookie
-          // looking at the wrong thing entirely.
-          if (!authorization) throw new UnauthorizedError('no_session');
-          identity = await this.auth.verify(authorization);
-        }
-      } catch (error) {
-        if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
-        throw new UnauthorizedException('token verification failed');
+      } catch {
+        storeUnavailable = true;
       }
-      if (!identity) return null;
+      if (!identity) {
+        const authorization = request.header('authorization');
+        if (authorization) {
+          try {
+            identity = await this.auth.verify(authorization);
+          } catch (error) {
+            if (error instanceof UnauthorizedError) throw new UnauthorizedException(error.code);
+            throw new UnauthorizedException('token verification failed');
+          }
+        }
+      }
+      if (!identity) {
+        // A browser holds NO token - the session cookie is the credential, and
+        // it is the only thing a browser can send. With neither, the truth is
+        // "no session", and saying so matters: `missing_header` speaks about a
+        // bearer token the caller was never supposed to send, and it sent
+        // whoever was diagnosing a dropped cookie looking at the wrong place.
+        //
+        // But a store that could not be REACHED is different: the caller may
+        // well be signed in. Answering 401 there tells the browser its
+        // session is gone, and the web app sends the user to the identity
+        // provider to sign in again - because the database was briefly down.
+        // On 19 December the database was unreachable for a few seconds and
+        // every signed-in user was thrown out of the product. A store that is
+        // unavailable is a 503: retry, do not sign in again.
+        if (storeUnavailable) {
+          throw new ServiceUnavailableException('the session store is unavailable');
+        }
+        throw new UnauthorizedException('no_session');
+      }
       // The scope is a database read. A failure there is a SERVER error, not
       // an authentication failure, so it is deliberately outside the try
       // above - and it must never fall back to a header, which in jwt mode is

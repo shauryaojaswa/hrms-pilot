@@ -30,10 +30,19 @@ $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Set-Location $repo
 . "$repo\infra\scripts\aws-env.ps1"
 
-$secret = aws secretsmanager get-secret-value --secret-id $SecretId --query 'SecretString' --output text 2>$null
-if (-not $secret) {
+$raw = aws secretsmanager get-secret-value --secret-id $SecretId --query 'SecretString' --output text 2>$null
+if (-not $raw) {
   throw "could not read the session secret '$SecretId' - is the AWS session alive? (aws login)"
 }
+# The secret is a JSON DOCUMENT: {"SESSION_SECRET": "..."}. Signing with the
+# document instead of the value inside it produces a cookie the API cannot
+# verify - and the API would then be blamed for refusing a cookie it never
+# signed. Take the value out.
+$secret = $raw | ConvertFrom-Json
+if ($secret.PSObject.Properties.Name -contains 'SESSION_SECRET') {
+  $secret = [string]$secret.SESSION_SECRET
+}
+if (-not $secret) { throw "the secret '$SecretId' has no SESSION_SECRET in it" }
 Write-Host "session secret fetched (length $($secret.Length), not printed)"
 
 & "$repo\infra\scripts\run-db-task.ps1" -Region $Region `
