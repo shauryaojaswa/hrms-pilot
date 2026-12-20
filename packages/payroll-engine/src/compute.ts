@@ -1476,13 +1476,28 @@ function assembleRun(
     totalGrossPaise: results.reduce((t, r) => (t + r.grossPaise) as Paise, ZERO),
     totalDeductionsPaise: results.reduce((t, r) => (t + r.employeeDeductionsPaise) as Paise, ZERO),
     totalNetPaise: results.reduce((t, r) => (t + r.netPaise) as Paise, ZERO),
-    totalEmployerPaise: results.reduce((t, r) => (t + r.employerContributionsPaise) as Paise, ZERO),
+    // The employer's cost is what the employer has to REMIT: the per-employee
+    // contributions PLUS the establishment-level minimums the establishment
+    // owes whatever the per-employee collection came to (the EPF admin charge
+    // has a ₹500/₹75 floor per establishment per month, and some states levy
+    // a minimum employer LWF). Those top-ups are real money the employer must
+    // pay, so they belong in the total — reporting them in a field of their
+    // own while the total left them out understated the cost of every run.
+    totalEmployerPaise: (results.reduce((t, r) => (t + r.employerContributionsPaise) as Paise, ZERO) +
+      pfAdminTopUpPaise +
+      lwfEmployerMinTopUpPaise) as Paise,
     pfAdminRawPaise,
     pfAdminTopUpPaise,
     lwfEmployerMinTopUpPaise,
     lwfEstablishmentMinimums,
     blockers,
     warnings,
-    runHash: hashObject(results.map((r) => r.outputHash)),
+    // The run hash is the fingerprint of the SET of employees that were
+    // processed, not of the order they happened to arrive in: a re-run after a
+    // crash must produce the same hash even if the worker assembled the
+    // inputs in a different order, or `persistRunOutput` refuses the write as
+    // a "retry hash mismatch" for money that is identical. The per-employee
+    // hashes are therefore sorted before they are hashed.
+    runHash: hashObject(results.map((r) => r.outputHash).slice().sort()),
   };
 }

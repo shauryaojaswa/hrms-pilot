@@ -80,6 +80,27 @@ export function diffPayrollResults(locked: PayrollResult, recomputed: PayrollRes
  * Statutory bases are deliberately excluded: PF/ESI on arrears follow the
  * rules of the period in which arrears are PAID, and the rule-pack decides
  * that — not a blanket assumption here.
+ *
+ * THE SIGN AND THE KIND MUST AGREE. A delta is a movement of a line, and the
+ * line's kind says what that movement does to the employee's NET pay:
+ *
+ *   • an EARNING line moving by Δ moves the net by +Δ, and
+ *   • a DEDUCTION line moving by Δ moves the net by −Δ.
+ *
+ * The one-time entry carries the same movement, so:
+ *
+ *   • a movement that pays money is an EARNING entry, and
+ *   • a movement that takes money back is a DEDUCTION entry (a recovery).
+ *
+ * A negative EARNING delta is therefore a RECOVERY, not an earning with a
+ * negative amount: the old code kept `kind: 'EARNING'` and took the absolute
+ * value, so a salary correction that REDUCED the pay was paid out AGAIN as a
+ * positive one-time earning — the overpayment was made twice. The same held
+ * for a deduction that shrank (a statutory share that was over-deducted): it
+ * must come BACK, so it becomes an earning.
+ *
+ * The entries therefore reproduce `netDeltaPaise` EXACTLY: they are the
+ * difference between what was paid and what was due.
  */
 export function arrearsToOneTimeEntries(
   result: ArrearsResult,
@@ -88,40 +109,47 @@ export function arrearsToOneTimeEntries(
 ): OneTimeEntry[] {
   return result.deltas
     .filter((delta) => delta.kind === 'EARNING' || delta.kind === 'DEDUCTION')
-    .map((delta) => ({
-      code: `ARREARS_${delta.code}`,
-      name: `Arrears — ${delta.name} (${periodLabel})`,
-      kind: delta.kind === 'EARNING' ? ('EARNING' as const) : ('DEDUCTION' as const),
-      amountPaise: delta.deltaPaise < ZERO ? ((-delta.deltaPaise) as Paise) : delta.deltaPaise,
-      // Arrears of salary are wages when paid; the exact wage character of the
-      // original line is not carried on PayrollLine, so earnings use the
-      // general wages character. Deduction entries never enter the wage pool.
-      character: delta.kind === 'EARNING' ? ('SPECIAL_ALLOWANCE' as const) : ('REIMBURSEMENT' as const),
-      tdsWage: delta.kind === 'EARNING',
-      trace: {
-        rule: 'ARREARS',
-        formula: 'revised - paid',
-        inputs: {
-          periodLabel,
-          version: meta?.version ?? null,
-          beforePaise: (delta.beforePaise ?? ZERO).toString(),
-          afterPaise: (delta.afterPaise ?? ZERO).toString(),
-          deltaPaise: delta.deltaPaise.toString(),
+    .map((delta) => {
+      // What the delta does to the employee's net pay.
+      const netMovement =
+        delta.kind === 'EARNING' ? delta.deltaPaise : (-delta.deltaPaise as Paise);
+      const kind = netMovement < ZERO ? ('DEDUCTION' as const) : ('EARNING' as const);
+      const amountPaise = (netMovement < ZERO ? -netMovement : netMovement) as Paise;
+      return {
+        code: `ARREARS_${delta.code}`,
+        name: `Arrears — ${delta.name} (${periodLabel})`,
+        kind,
+        amountPaise,
+        // Arrears of salary are wages when paid; the exact wage character of the
+        // original line is not carried on PayrollLine, so earnings use the
+        // general wages character. Deduction entries never enter the wage pool.
+        character: kind === 'EARNING' ? ('SPECIAL_ALLOWANCE' as const) : ('REIMBURSEMENT' as const),
+        tdsWage: kind === 'EARNING',
+        trace: {
+          rule: 'ARREARS',
+          formula: 'revised - paid',
+          inputs: {
+            periodLabel,
+            version: meta?.version ?? null,
+            beforePaise: (delta.beforePaise ?? ZERO).toString(),
+            afterPaise: (delta.afterPaise ?? ZERO).toString(),
+            deltaPaise: delta.deltaPaise.toString(),
+          },
+          arrears: {
+            version: meta?.version ?? null,
+            periodLabel,
+            periodStart: meta?.periodStart,
+            periodEnd: meta?.periodEnd,
+            beforePaise: (delta.beforePaise ?? ZERO).toString(),
+            afterPaise: (delta.afterPaise ?? ZERO).toString(),
+            deltaPaise: delta.deltaPaise.toString(),
+          },
+          notes: [
+            `Arrears for ${delta.name}: paid ${(delta.beforePaise ?? ZERO).toString()} paise, due ${(delta.afterPaise ?? ZERO).toString()} paise, delta ${delta.deltaPaise.toString()} paise.`,
+          ],
         },
-        arrears: {
-          version: meta?.version ?? null,
-          periodLabel,
-          periodStart: meta?.periodStart,
-          periodEnd: meta?.periodEnd,
-          beforePaise: (delta.beforePaise ?? ZERO).toString(),
-          afterPaise: (delta.afterPaise ?? ZERO).toString(),
-          deltaPaise: delta.deltaPaise.toString(),
-        },
-        notes: [
-          `Arrears for ${delta.name}: paid ${(delta.beforePaise ?? ZERO).toString()} paise, due ${(delta.afterPaise ?? ZERO).toString()} paise, delta ${delta.deltaPaise.toString()} paise.`,
-        ],
-      },
-    }));
+      };
+    });
 }
 
 /**
