@@ -28,18 +28,20 @@ COPY packages/money/package.json ./packages/money/package.json
 COPY packages/payroll-engine/package.json ./packages/payroll-engine/package.json
 COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
+COPY packages/letters/package.json ./packages/letters/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
 
 # Install dev dependencies (esbuild is one) for the app + its workspace
-# dependencies only — never the web app's Next.js/React tree.
+# dependencies only - never the web app's Next.js/React tree.
 ARG APP=api
 RUN npm ci --no-audit --no-fund --prefer-offline --fetch-retries=5 --fetch-retry-maxtimeout=120000 --include-workspace-root \
     --workspace=@hrms/api --workspace=@hrms/worker \
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
-    --workspace=@hrms/importers --workspace=@hrms/payslip
+    --workspace=@hrms/importers --workspace=@hrms/payslip \
+    --workspace=@hrms/letters
 
 COPY packages ./packages
 COPY apps/api ./apps/api
@@ -75,6 +77,7 @@ RUN npx esbuild "apps/api/src/main.ts" \
   --alias:@hrms/attendance-sheet=./packages/attendance-sheet/src/index.ts \
   --alias:@hrms/importers=./packages/importers/src/index.ts \
   --alias:@hrms/payslip=./packages/payslip/src/index.ts \
+  --alias:@hrms/letters=./packages/letters/src/index.ts \
   --log-level=warning \
   && npx esbuild "apps/worker/src/main.ts" \
   --bundle \
@@ -89,6 +92,7 @@ RUN npx esbuild "apps/api/src/main.ts" \
   --alias:@hrms/attendance-sheet=./packages/attendance-sheet/src/index.ts \
   --alias:@hrms/importers=./packages/importers/src/index.ts \
   --alias:@hrms/payslip=./packages/payslip/src/index.ts \
+  --alias:@hrms/letters=./packages/letters/src/index.ts \
   --log-level=warning \
   && node -e "const fs=require('fs');for(const a of ['api','worker']){const p='dist/'+a+'.js';if(!fs.existsSync(p)){console.error('bundle missing: '+p);process.exit(1)}const src=fs.readFileSync(p,'utf8');if(/from\s*[\"']@hrms\//.test(src)){console.error('the '+a+' bundle still imports a workspace package at runtime');process.exit(1)}console.log('bundle ok: '+p+' ('+fs.statSync(p).size+' bytes)')}"
 
@@ -106,6 +110,7 @@ COPY packages/money/package.json ./packages/money/package.json
 COPY packages/payroll-engine/package.json ./packages/payroll-engine/package.json
 COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
+COPY packages/letters/package.json ./packages/letters/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
@@ -115,7 +120,8 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
     --workspace=@hrms/api --workspace=@hrms/worker \
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
-    --workspace=@hrms/importers --workspace=@hrms/payslip
+    --workspace=@hrms/importers --workspace=@hrms/payslip \
+    --workspace=@hrms/letters
 
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
@@ -124,6 +130,12 @@ COPY --from=build /app/dist/worker.js ./dist/worker.js
 # standard PDF fonts). The renderer resolves it next to the bundle, so the
 # assets travel with it.
 COPY --from=build /app/packages/payslip/assets ./assets
+
+# The offer letter embeds the SAME font and resolves it the same way - next
+# to the bundle, in ./assets. Its copies are byte-identical to the payslip's
+# (the design allows either package to own them); they are copied here so the
+# image does not depend on which package happens to be installed.
+COPY --from=build /app/packages/letters/assets ./assets
 
 # The Amazon RDS root CA for this region.
 #
