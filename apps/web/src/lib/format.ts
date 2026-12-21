@@ -45,6 +45,18 @@ export function rupees(paise: string | number | null | undefined): string {
   return `₹${paiseToRupees(paise)}`;
 }
 
+/**
+ * "₹24,000" for a whole-rupee amount, "₹24,000.50" when the paise matter.
+ *
+ * For a figure like an annual CTC the ".00" is noise; for a payslip line it
+ * is not. This keeps the exact integer paise path and only drops a zero
+ * fraction.
+ */
+export function rupeesWhole(paise: string | number | null | undefined): string {
+  const text = paiseToRupees(paise);
+  return `₹${text.endsWith('.00') ? text.slice(0, -3) : text}`;
+}
+
 /** Compact form for dashboards: ₹24.0L, ₹1.2Cr */
 export function rupeesCompact(paise: string | number | null | undefined): string {
   if (paise === null || paise === undefined || paise === '') return '₹0';
@@ -64,6 +76,27 @@ export function formatDate(value: string | null | undefined): string {
     month: 'short',
     year: 'numeric',
     timeZone: 'UTC',
+  });
+}
+
+/**
+ * A timestamp for a human: "21 Dec 2026, 4:05 pm".
+ *
+ * Dates and timestamps used to be rendered three ways - raw ISO,
+ * `formatDate` and the browser's `toLocaleString` - so the same moment looked
+ * different on two screens. `formatDate` is for a date, this is for an
+ * instant, and both are en-IN.
+ */
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
   });
 }
 

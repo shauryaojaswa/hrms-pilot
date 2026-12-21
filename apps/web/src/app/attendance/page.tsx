@@ -3,15 +3,16 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { Badge } from '@/components/ui/Badge';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { MonthPicker } from '@/components/ui/MonthPicker';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Table, TBody, TD, TH, THead, TR, EmptyTableRow } from '@/components/ui/Table';
+import { usePeriod } from '@/components/layout/PeriodContext';
 import { monthLabel } from '@/lib/format';
 import {
-  currentMonth,
   formatDays,
   minutesToHours,
   periodForMonth,
@@ -24,12 +25,12 @@ const EMPTY_SUMMARY: DaySummary = summarizeDays([]);
 
 export default function AttendanceOverviewPage() {
   const router = useRouter();
-  const [month, setMonth] = useState(currentMonth);
+  // The shell owns the month. This screen used to keep its own, so attendance
+  // could show a different month from the one in the top bar.
+  const { period: month, setPeriod, year, month: monthNumber } = usePeriod();
   const [query, setQuery] = useState('');
   const period = useMemo(() => periodForMonth(month), [month]);
   const { rows, loading, error, reload } = usePeriodSheets(period);
-
-  const [year, monthNumber] = month.split('-').map(Number) as [number, number];
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -75,13 +76,7 @@ export default function AttendanceOverviewPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            className="input w-auto"
-            value={month}
-            onChange={(event) => setMonth(event.target.value || currentMonth())}
-            aria-label="Attendance month"
-          />
+          <MonthPicker value={month} onChange={setPeriod} ariaLabel="Attendance month" />
           <input
             className="input w-auto"
             placeholder="Search name or code"
@@ -90,7 +85,7 @@ export default function AttendanceOverviewPage() {
             aria-label="Search employees"
           />
           <Link href="/attendance/import" className="btn btn-secondary">
-            Import CSV
+            Import attendance
           </Link>
           <Link href="/attendance/punches" className="btn btn-secondary">
             Punch log
@@ -119,6 +114,12 @@ export default function AttendanceOverviewPage() {
             <Skeleton key={index} className="h-5 w-full" />
           ))}
         </div>
+      ) : error && rows.length === 0 ? (
+        <EmptyState
+          title="Attendance could not be loaded"
+          description={`${error} Check the API connection, then retry.`}
+          action={<button type="button" className="btn btn-secondary" onClick={reload}>Retry</button>}
+        />
       ) : rows.length === 0 ? (
         <EmptyState
           title="No employees yet"
@@ -191,7 +192,7 @@ export default function AttendanceOverviewPage() {
                     <TD className="tabular-nums">{row.error ? '—' : minutesToHours(summary.otMinutes)}</TD>
                     <TD className="tabular-nums font-medium">{row.error ? '—' : formatDays(summary.payableDays)}</TD>
                     <TD className="tabular-nums">
-                      {row.error ? '—' : summary.lopDays > 0 ? <Badge tone="danger">{formatDays(summary.lopDays)}</Badge> : '0'}
+                      {row.error ? '—' : summary.lopDays > 0 ? <StatusBadge status="LOP_LEAVE" label={formatDays(summary.lopDays)} /> : '0'}
                     </TD>
                   </tr>
                 );

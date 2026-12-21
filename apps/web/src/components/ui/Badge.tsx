@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react';
 
-type Tone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
+export type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
 
 export interface BadgeProps {
   children: ReactNode;
-  tone?: Tone;
+  tone?: BadgeTone;
 }
 
-const toneClass: Record<Tone, string> = {
+const toneClass: Record<BadgeTone, string> = {
   neutral: 'border-[var(--border)] text-[var(--muted)] bg-[var(--surface)]',
   success: 'border-[#abefc6] text-[var(--success)] bg-[#ecfdf3]',
   warning: 'border-[#fedf89] text-[var(--warning)] bg-[#fffaeb]',

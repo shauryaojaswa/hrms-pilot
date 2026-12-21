@@ -10,25 +10,30 @@ test('tenant admin binds, changes and deactivates users', async ({ page }) => {
 
   const uid = crypto.randomUUID();
 
-  // bind
+  // bind - roles are a checkbox list with a description, not a free-text string
   await page.getByRole('button', { name: /Bind user/i }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('User id (Cognito sub)').fill(uid);
   await dialog.getByLabel('Full name').fill('E2E Bound User');
   await dialog.getByLabel('Email').fill('bound@example.com');
-  await dialog.getByLabel('Roles (comma separated)').fill('hr.view');
-  await page.getByRole('dialog').getByRole('button', { name: /Bind/i }).click();
+  await dialog.getByRole('checkbox', { name: /HR view/ }).check();
+  await page.getByRole('dialog').getByRole('button', { name: /^Bind$/i }).click();
   await expect(page.getByText('E2E Bound User').first()).toBeVisible({ timeout: 15_000 });
 
-  // change role
+  // change role - a dialog with the same checkbox list instead of window.prompt
   const row = page.getByRole('row', { name: /E2E Bound User/ });
-  page.on('dialog', async (d) => { await d.accept('hr.view,hr.write'); });
   await row.getByRole('button', { name: /Role/i }).click();
+  const roleDialog = page.getByRole('dialog');
+  await roleDialog.getByRole('checkbox', { name: /HR write/ }).check();
+  await roleDialog.getByRole('button', { name: 'Save roles' }).click();
   await expect(page.getByText('hr.view, hr.write').first()).toBeVisible({ timeout: 15_000 });
 
-  // deactivate
+  // deactivate - a destructive change asks first
   await row.getByRole('button', { name: /Deactivate/i }).click();
-  await expect(page.getByText('DISABLED').first()).toBeVisible({ timeout: 15_000 });
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: 'Deactivate' }).click();
+  await expect(page.getByText('Disabled').first()).toBeVisible({ timeout: 15_000 });
 });
 
 test('a user without admin role is refused', async ({ page }) => {

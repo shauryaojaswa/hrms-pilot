@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { FileDropzone } from '@/components/ui/FileDropzone';
 import { Stat } from '@/components/ui/Stat';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
@@ -51,11 +52,10 @@ interface HeaderCheck {
 
 export default function AttendanceImportPage() {
   const toast = useToast();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
 
   const [file, setFile] = useState<File | null>(null);
   const [header, setHeader] = useState<HeaderCheck | null>(null);
-  const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -80,10 +80,14 @@ export default function AttendanceImportPage() {
     });
   }, []);
 
-  const onFiles = useCallback(
-    (files: FileList | null) => {
-      const selected = files?.[0];
-      if (selected) void inspect(selected);
+  const onFile = useCallback(
+    (selected: File | null) => {
+      if (selected) {
+        void inspect(selected);
+      } else {
+        setFile(null);
+        setHeader(null);
+      }
     },
     [inspect],
   );
@@ -116,6 +120,12 @@ export default function AttendanceImportPage() {
       setFile(null);
       setHeader(null);
       toast.push('Attendance file imported.', 'success');
+      // The result cards render below two large upload cards; on a phone the
+      // operator would not see that the import happened at all.
+      requestAnimationFrame(() => {
+        resultRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        resultRef.current?.focus();
+      });
     } catch (reason: unknown) {
       setUploadError(errorMessage(reason));
     } finally {
@@ -148,45 +158,13 @@ export default function AttendanceImportPage() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="1 · File" subtitle="CSV or .xlsx, one row per employee per day">
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => inputRef.current?.click()}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') inputRef.current?.click();
-            }}
-            onDragOver={(event) => {
-              event.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(event) => {
-              event.preventDefault();
-              setDragging(false);
-              onFiles(event.dataTransfer.files);
-            }}
-            className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-6 py-10 text-center transition focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-            style={{
-              borderColor: dragging ? 'var(--accent)' : 'var(--border)',
-              background: dragging ? '#eff8ff' : 'var(--background)',
-            }}
-          >
-            <span className="text-sm font-medium">
-              {file ? file.name : 'Drop a CSV here, or click to choose one'}
-            </span>
-            <span className="text-xs text-[var(--muted)]">
-              {file
-                ? `${Math.max(1, Math.round(file.size / 1024))} KB selected`
-                : 'The header row decides which columns are read.'}
-            </span>
-            <input
-              ref={inputRef}
-              type="file"
-              accept=".csv,.xlsx,text/csv"
-              className="hidden"
-              onChange={(event) => onFiles(event.target.files)}
-            />
-          </div>
+          <FileDropzone
+            file={file}
+            onFile={onFile}
+            accept=".csv,.xlsx,text/csv"
+            prompt="Drop a CSV or Excel file here, or click to choose one"
+            hint="The header row decides which columns are read."
+          />
 
           {header && header.missing.length > 0 ? (
             <p className="mt-3 text-sm text-[var(--danger)]">
@@ -253,7 +231,7 @@ export default function AttendanceImportPage() {
       </div>
 
       {result ? (
-        <div className="mt-4">
+        <div className="mt-4" ref={resultRef} tabIndex={-1} aria-label="Import result">
           <div className="mb-3 grid gap-3 sm:grid-cols-4">
             <Stat label="Inserted" value={inserted} hint="New day rows written" tone="success" />
             <Stat label="Corrected" value={updated} hint="Day rows whose value changed" tone={updated > 0 ? 'warning' : 'default'} />

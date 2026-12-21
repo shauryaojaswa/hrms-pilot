@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
@@ -289,15 +290,26 @@ export function EmployeeForm({
               error={errors.locationId}
             />
           ) : (
-            <Field
-              id="locationId"
-              label="Work location id"
-              value={values.locationId}
-              onChange={(e) => update('locationId', e.target.value)}
-              error={errors.locationId}
-              hint="Reference list unavailable; paste the location UUID."
-              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-            />
+            // A required reference that cannot be loaded is a reason to
+            // block the field, not to accept a hand-typed uuid: a typo there
+            // becomes bad master data that payroll then uses.
+            <div className="mb-3">
+              <Select
+                id="locationId"
+                label="Work location"
+                options={[{ value: '', label: 'Reference list unavailable' }]}
+                value=""
+                disabled
+                onChange={() => {}}
+              />
+              <Alert
+                tone="warning"
+                action={<Button size="sm" variant="secondary" onClick={() => window.location.reload()}>Retry</Button>}
+              >
+                The work-location list could not be loaded, so a location cannot be chosen safely.
+                Retry, or ask an administrator to check the API.
+              </Alert>
+            </div>
           )}
           {departments.length > 0 ? (
             <Select
@@ -309,12 +321,13 @@ export function EmployeeForm({
               error={errors.departmentId}
             />
           ) : (
-            <Field
+            <Select
               id="departmentId"
-              label="Department id (optional)"
+              label="Department (optional)"
+              options={[{ value: values.departmentId || '', label: values.departmentId ? 'Current department (list unavailable)' : 'Reference list unavailable' }]}
               value={values.departmentId}
+              disabled={!values.departmentId}
               onChange={(e) => update('departmentId', e.target.value)}
-              error={errors.departmentId}
             />
           )}
           {designations.length > 0 ? (
@@ -327,12 +340,13 @@ export function EmployeeForm({
               error={errors.designationId}
             />
           ) : (
-            <Field
+            <Select
               id="designationId"
-              label="Designation id (optional)"
+              label="Designation (optional)"
+              options={[{ value: values.designationId || '', label: values.designationId ? 'Current designation (list unavailable)' : 'Reference list unavailable' }]}
               value={values.designationId}
+              disabled={!values.designationId}
               onChange={(e) => update('designationId', e.target.value)}
-              error={errors.designationId}
             />
           )}
         </div>

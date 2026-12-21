@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -44,15 +44,6 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) setOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, saving]);
 
   const openForm = () => {
     setServerError(null);
@@ -149,7 +140,8 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
 
       <Modal
         open={open}
-        onClose={() => setOpen(false)}
+        // The Modal owns Escape; this keeps the form from vanishing mid-save.
+        onClose={() => { if (!saving) setOpen(false); }}
         title="Add bank account"
         footer={
           <>

@@ -2,13 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { formatDateTime } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
-import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Field } from '@/components/ui/Field';
+import { FilterBar } from '@/components/ui/FilterBar';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 
 type Entry = {
   id: string;
@@ -42,24 +45,34 @@ function shortId(value: string | null): string {
   return `${value.slice(0, 8)}…`;
 }
 
-function summary(e: Entry): string {
-  const before = e.before as Record<string, unknown> | null;
-  const after = e.after as Record<string, unknown> | null;
-  if (before && after) {
-    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    const changes: string[] = [];
-    for (const k of keys) {
-      const b = before[k];
-      const a = after[k];
-      if (JSON.stringify(b) !== JSON.stringify(a)) {
-        changes.push(`${k}: ${JSON.stringify(b)} → ${JSON.stringify(a)}`);
-      }
-    }
-    if (changes.length > 0) return changes.join('; ');
+function display(value: unknown): string {
+  if (value === undefined) return '—';
+  if (value === null) return 'null';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+interface Change { key: string; before: string; after: string; }
+
+function changes(e: Entry): Change[] {
+  const before = (e.before ?? {}) as Record<string, unknown>;
+  const after = (e.after ?? {}) as Record<string, unknown>;
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  const out: Change[] = [];
+  for (const key of keys) {
+    if (JSON.stringify(before[key]) === JSON.stringify(after[key])) continue;
+    out.push({ key, before: display(before[key]), after: display(after[key]) });
   }
-  if (after && !before) return `created: ${JSON.stringify(after)}`;
-  if (before && !after) return `removed: ${JSON.stringify(before)}`;
-  return '-';
+  return out;
+}
+
+function summary(e: Entry): string {
+  const list = changes(e);
+  if (list.length > 0) {
+    return list.map((c) => `${c.key}: ${c.before} → ${c.after}`).join('; ');
+  }
+  if (e.after && !e.before) return `created: ${JSON.stringify(e.after)}`;
+  if (e.before && !e.after) return `removed: ${JSON.stringify(e.before)}`;
+  return '—';
 }
 
 export default function AuditPage() {
@@ -77,6 +90,11 @@ export default function AuditPage() {
   const [error, setError] = useState<string | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // The API stores the actor's id. A name is only available to a caller who can
+  // read the tenant's user list - so this is best-effort, and the id is the
+  // fallback (never a reason to fail the page).
+  const [actorNames, setActorNames] = useState<Record<string, string>>({});
 
   const buildQuery = (cursor?: string | null) => {
     const params = new URLSearchParams();
@@ -107,9 +125,32 @@ export default function AuditPage() {
     }
   };
 
-  useEffect(() => { load(true); /* initial */ }, []);
+  useEffect(() => {
+    void load(true);
+    api
+      .get<{ userId: string; fullName: string }[]>('/v1/admin/users')
+      .then((users) => setActorNames(Object.fromEntries(users.map((u) => [u.userId, u.fullName]))))
+      .catch(() => {
+        /* no user list: the short id is shown instead */
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const applyFilters = () => load(true);
+
+  const clearFilters = () => {
+    setEntity(''); setEntityId(''); setActor(''); setAction(''); setFrom(''); setTo('');
+    setLoading(true); setError(null); setItems([]); setNextCursor(null);
+    // The state is still the old filters in this closure, so ask for the
+    // unfiltered list directly instead of reading them back.
+    api.get<any>('/v1/audit?limit=50')
+      .then((res) => {
+        setItems((res?.items ?? []) as Entry[]);
+        setNextCursor(res?.nextCursor ?? null);
+      })
+      .catch((e: any) => setError(e?.message ?? 'Failed to load audit entries'))
+      .finally(() => setLoading(false));
+  };
 
   const runVerify = async () => {
     setVerifying(true);
@@ -124,21 +165,32 @@ export default function AuditPage() {
     }
   };
 
+  const toggleRow = (id: string) => {
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const hasFilters = Boolean(entity || entityId || actor || action || from || to);
+
   return (
-    <div className="p-4 space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Audit trail</h1>
-        <Button onClick={runVerify} disabled={verifying}>
-          {verifying ? 'Verifying…' : 'Verify chain'}
-        </Button>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold">Audit trail</h1>
+          <p className="text-sm text-[var(--muted)]">Every recorded change, in order, with a hash chain you can verify.</p>
+        </div>
+        <Button onClick={runVerify} loading={verifying}>Verify chain</Button>
       </div>
 
       {verify && (
         <Card>
           {verify.ok ? (
-            <p className="text-sm text-green-700">Chain valid — {verify.checked} entries checked.</p>
+            <p className="text-sm text-[var(--success)]">Chain valid — {verify.checked} entries checked.</p>
           ) : (
-            <div className="text-sm text-red-700">
+            <div className="text-sm text-[var(--danger)]">
               <p>Chain broken at entry {verify.firstBreak?.id} ({verify.firstBreak?.reason}).</p>
               <p className="font-mono text-xs mt-1">expected: {verify.firstBreak?.expectedEntryHash}</p>
               <p className="font-mono text-xs">actual: {verify.firstBreak?.actualEntryHash}</p>
@@ -147,40 +199,66 @@ export default function AuditPage() {
         </Card>
       )}
 
-      {error && <ErrorBanner message={error} />}
+      {error && <ErrorBanner message={error} onRetry={() => void load(true)} />}
 
       <Card>
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-2 p-2">
-          <Field label="Entity"><input className="w-full border rounded p-2" value={entity} onChange={(e) => setEntity(e.target.value)} placeholder="e.g. employee" /></Field>
-          <Field label="Entity id"><input className="w-full border rounded p-2" value={entityId} onChange={(e) => setEntityId(e.target.value)} /></Field>
-          <Field label="Actor id"><input className="w-full border rounded p-2" value={actor} onChange={(e) => setActor(e.target.value)} /></Field>
-          <Field label="Action"><input className="w-full border rounded p-2" value={action} onChange={(e) => setAction(e.target.value)} /></Field>
-          <Field label="From"><input type="date" className="w-full border rounded p-2" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
-          <Field label="To"><input type="date" className="w-full border rounded p-2" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
-        </div>
-        <div className="p-2">
-          <Button variant="primary" onClick={applyFilters}>Apply filters</Button>
-        </div>
+        <FilterBar columns={3} actions={
+          <>
+            <Button variant="primary" onClick={applyFilters}>Apply filters</Button>
+            <Button variant="secondary" onClick={clearFilters} disabled={!hasFilters}>Clear</Button>
+          </>
+        }>
+          <Field label="Entity" value={entity} onChange={(e) => setEntity(e.target.value)} placeholder="e.g. employee" />
+          <Field label="Entity id" value={entityId} onChange={(e) => setEntityId(e.target.value)} placeholder="uuid" />
+          <Field label="Actor id" value={actor} onChange={(e) => setActor(e.target.value)} placeholder="user uuid" hint="The id shown in the Who column." />
+          <Field label="Action" value={action} onChange={(e) => setAction(e.target.value)} placeholder="e.g. salary.updated" />
+          <Field label="From" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <Field label="To" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+        </FilterBar>
       </Card>
 
-      {loading ? <Skeleton className="h-12" /> : items.length === 0 ? (
-        <EmptyState title="No audit entries" description="No entries match the current filters." />
+      {loading ? (
+        <div className="card space-y-3 p-5">
+          {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-5 w-full" />)}
+        </div>
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="No audit entries"
+          description={hasFilters
+            ? 'No entries match the current filters. Widen them, or clear them to see everything.'
+            : 'Nothing has been recorded yet. Changes to employees, payroll and settings appear here as they happen.'}
+          action={hasFilters ? <Button variant="secondary" size="sm" onClick={clearFilters}>Clear filters</Button> : undefined}
+        />
       ) : (
-        <Card>
-          <table className="table">
-            <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
-            <tbody>
-              {items.map((e) => (
-                <tr key={e.id}>
-                  <td className="text-xs">{new Date(e.recordedAt).toLocaleString()}</td>
-                  <td className="text-xs font-mono" title={e.actor ?? ''}>{shortId(e.actor)}</td>
-                  <td><Badge>{e.action}</Badge></td>
-                  <td className="text-xs">{e.entity}{e.entityId ? `:${shortId(e.entityId)}` : ''}</td>
-                  <td className="text-xs">{summary(e)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <Card flush>
+          <Table>
+            <THead>
+              <TR>
+                <TH>When</TH>
+                <TH>Who</TH>
+                <TH>Action</TH>
+                <TH>Entity</TH>
+                <TH>Summary</TH>
+                <TH><span className="sr-only">Changes</span></TH>
+              </TR>
+            </THead>
+            <TBody>
+              {items.map((e) => {
+                const open = expanded.has(e.id);
+                const list = changes(e);
+                return (
+                  <FragmentRow
+                    key={e.id}
+                    entry={e}
+                    open={open}
+                    changes={list}
+                    actorName={e.actor ? actorNames[e.actor] : undefined}
+                    onToggle={() => toggleRow(e.id)}
+                  />
+                );
+              })}
+            </TBody>
+          </Table>
           {nextCursor && (
             <div className="p-2">
               <Button onClick={() => load(false, nextCursor)} disabled={loadingMore}>
@@ -191,5 +269,66 @@ export default function AuditPage() {
         </Card>
       )}
     </div>
+  );
+}
+
+function FragmentRow({ entry, open, changes: list, actorName, onToggle }: {
+  entry: Entry;
+  open: boolean;
+  changes: Change[];
+  actorName?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <>
+      <TR>
+        <TD className="whitespace-nowrap text-xs">{formatDateTime(entry.recordedAt)}</TD>
+        <TD className="text-xs" title={entry.actor ?? ''}>
+          {actorName ?? shortId(entry.actor)}
+          {actorName ? <span className="block text-[var(--muted)]">{shortId(entry.actor)}</span> : null}
+        </TD>
+        <TD><Badge>{entry.action}</Badge></TD>
+        <TD className="text-xs">{entry.entity}{entry.entityId ? `:${shortId(entry.entityId)}` : ''}</TD>
+        <TD className="max-w-md truncate text-xs" title={summary(entry)}>{summary(entry)}</TD>
+        <TD>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={open}
+            aria-label={`${open ? 'Hide' : 'Show'} the changes for ${entry.action}`}
+            onClick={onToggle}
+          >
+            {open ? 'Hide' : 'Show'}
+          </Button>
+        </TD>
+      </TR>
+      {open ? (
+        <tr>
+          <td colSpan={6} className="bg-[var(--background)]">
+            {list.length === 0 ? (
+              <p className="text-xs text-[var(--muted)]">No field-level difference was recorded for this entry.</p>
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr><th>Field</th><th>Before</th><th>After</th></tr>
+                </thead>
+                <tbody>
+                  {list.map((change) => (
+                    <tr key={change.key}>
+                      <td className="mono text-xs">{change.key}</td>
+                      <td className="text-xs text-[var(--muted)]">{change.before}</td>
+                      <td className="text-xs">{change.after}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <p className="mt-2 text-xs text-[var(--muted)]">
+              Entry hash {shortId(entry.entryHash)} · previous {shortId(entry.prevHash)}
+            </p>
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }

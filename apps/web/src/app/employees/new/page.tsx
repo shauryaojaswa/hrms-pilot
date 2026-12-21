@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { EmployeeForm } from '../_components/EmployeeForm';
 import { useReferenceData } from '../_components/reference';
-import { PageHeader } from '../_components/ui';
+import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function NewEmployeePage() {
   const router = useRouter();

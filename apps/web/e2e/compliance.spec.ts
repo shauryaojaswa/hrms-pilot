@@ -68,8 +68,10 @@ test('the calendar lists what is due and records what was filed', async ({ page 
   // The filing is on the record: the status becomes FILED when the amount
   // filed equals the amount due. `exact` matters - the other status is
   // FILED_WITH_DIFFERENCE, and a substring match would pass for the wrong
-  // reason.
-  await expect(page.getByText('FILED', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  // reason. The badge now humanises the enum ("Filed"), so the assertion
+  // follows the copy while keeping the exact match that distinguishes it from
+  // "Filed with difference".
+  await expect(page.getByText('Filed', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
 
   // And the employee the journey made is still on the payroll.
   await page.goto(`/employees/${id}`);

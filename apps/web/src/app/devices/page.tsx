@@ -8,16 +8,21 @@
  * exports - both through the same gateway, so a client without a working
  * device can still send their register.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Badge } from '@/components/ui/Badge';
+import { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Field } from '@/components/ui/Field';
+import { FileDropzone } from '@/components/ui/FileDropzone';
 import { Select } from '@/components/ui/Select';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
+import { formatDateTime } from '@/lib/format';
 
 interface Device {
   id: string;
@@ -45,13 +50,22 @@ interface CsvResult {
   rejected_punches?: { reason?: string; employee_code?: string; timestamp?: string }[];
 }
 
+/** Minutes east of UTC, said the way a person says it. */
+function offsetLabel(minutes: number): string {
+  if (minutes === 330) return 'IST (UTC+5:30)';
+  const sign = minutes < 0 ? '-' : '+';
+  const abs = Math.abs(minutes);
+  return `UTC${sign}${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, '0')}`;
+}
+
 export default function DevicesPage() {
   const toast = useToast();
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const [devices, setDevices] = useState<Device[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [monitoring, setMonitoring] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [locationId, setLocationId] = useState('');
@@ -60,6 +74,7 @@ export default function DevicesPage() {
   const [registerError, setRegisterError] = useState<string | null>(null);
   // The credential is shown once and never again: it is not stored in plain.
   const [credential, setCredential] = useState<{ device: Device; credential: string } | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const [csvDevice, setCsvDevice] = useState('');
   const [csvFile, setCsvFile] = useState<File | null>(null);
@@ -67,13 +82,23 @@ export default function DevicesPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [csvResult, setCsvResult] = useState<CsvResult | null>(null);
 
+  const [revoking, setRevoking] = useState<Device | null>(null);
+  const [revokeBusy, setRevokeBusy] = useState(false);
+
   const load = useCallback(async () => {
-    const [deviceList, monitoringResult] = await Promise.all([
-      api.get<Device[]>('/v1/devices').catch(() => [] as Device[]),
-      api.get<any>('/v1/devices/monitoring').catch(() => null),
-    ]);
-    setDevices(Array.isArray(deviceList) ? deviceList : []);
-    setMonitoring(monitoringResult);
+    setLoadError(null);
+    try {
+      const [deviceList, monitoringResult] = await Promise.all([
+        api.get<Device[]>('/v1/devices'),
+        api.get<any>('/v1/devices/monitoring').catch(() => null),
+      ]);
+      setDevices(Array.isArray(deviceList) ? deviceList : []);
+      setMonitoring(monitoringResult);
+    } catch (reason: unknown) {
+      setLoadError(reason instanceof Error ? reason.message : 'The devices could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -101,6 +126,7 @@ export default function DevicesPage() {
         timeOffsetMinutes: Number(offset) || 330,
       });
       setCredential(res);
+      setCopied(false);
       setName('');
       toast.push('Device registered.', 'success');
       void load();
@@ -111,18 +137,20 @@ export default function DevicesPage() {
     }
   }, [name, locationId, offset, toast, load]);
 
-  const revoke = useCallback(
-    async (deviceId: string) => {
-      try {
-        await api.post(`/v1/devices/${deviceId}/revoke`);
-        toast.push('Device revoked.', 'success');
-        void load();
-      } catch (reason: unknown) {
-        toast.push(reason instanceof Error ? reason.message : 'The device could not be revoked.', 'error');
-      }
-    },
-    [toast, load],
-  );
+  const revoke = useCallback(async () => {
+    if (!revoking) return;
+    setRevokeBusy(true);
+    try {
+      await api.post(`/v1/devices/${revoking.id}/revoke`);
+      toast.push('Device revoked.', 'success');
+      setRevoking(null);
+      void load();
+    } catch (reason: unknown) {
+      toast.push(reason instanceof Error ? reason.message : 'The device could not be revoked.', 'error');
+    } finally {
+      setRevokeBusy(false);
+    }
+  }, [revoking, toast, load]);
 
   const uploadCsv = useCallback(async () => {
     if (!csvFile || !csvDevice) {
@@ -147,11 +175,34 @@ export default function DevicesPage() {
     }
   }, [csvFile, csvDevice, toast, load]);
 
+  const copyCredential = useCallback(async () => {
+    if (!credential) return;
+    try {
+      await navigator.clipboard.writeText(credential.credential);
+      setCopied(true);
+    } catch {
+      toast.push('Copy failed - select the text and copy it by hand.', 'error');
+    }
+  }, [credential, toast]);
+
+  const downloadCredential = useCallback(() => {
+    if (!credential) return;
+    const blob = new Blob([credential.credential], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${credential.device.label || 'device'}-credential.txt`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }, [credential]);
+
   const active = devices.filter((d) => !d.revoked_at);
   const quiet = active.filter((d) => !d.last_seen_at);
 
   return (
-    <div className="p-6 space-y-4">
+    <div className="space-y-4">
       <div>
         <h1 className="text-xl font-semibold">Devices</h1>
         <p className="text-sm text-[var(--muted)]">
@@ -160,7 +211,18 @@ export default function DevicesPage() {
         </p>
       </div>
 
-      {monitoring ? (
+      {loadError ? <ErrorBanner message={loadError} onRetry={() => void load()} /> : null}
+
+      {loading ? (
+        <div className="grid gap-3 sm:grid-cols-3">
+          {Array.from({ length: 3 }, (_, index) => (
+            <div key={index} className="card p-5 space-y-3">
+              <Skeleton className="h-3 w-1/3" />
+              <Skeleton className="h-6 w-2/3" />
+            </div>
+          ))}
+        </div>
+      ) : monitoring ? (
         <div className="grid gap-3 sm:grid-cols-3">
           <Stat label="Devices" value={active.length} hint="Registered and not revoked" />
           <Stat
@@ -180,12 +242,19 @@ export default function DevicesPage() {
       {credential ? (
         <Card title="The credential" subtitle="Shown once - it is stored hashed and cannot be read again">
           <p className="text-sm">
-            Give this to the device and keep it: it authenticates every punch.
+            Give this to the device and keep it: it authenticates every punch. It will not be shown
+            again.
           </p>
           <pre className="mt-2 overflow-x-auto rounded bg-[var(--background)] p-3 text-xs">
             {credential.credential}
           </pre>
-          <div className="mt-3">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" onClick={() => void copyCredential()}>
+              {copied ? 'Copied' : 'Copy credential'}
+            </Button>
+            <Button variant="secondary" onClick={downloadCredential}>
+              Download
+            </Button>
             <Button variant="secondary" onClick={() => setCredential(null)}>
               I have stored it
             </Button>
@@ -209,7 +278,7 @@ export default function DevicesPage() {
             label="Time offset (minutes)"
             value={offset}
             onChange={(e) => setOffset(e.target.value)}
-            hint="India is 330 minutes ahead of UTC."
+            hint={`${offsetLabel(Number(offset) || 0)} - India is 330 minutes ahead of UTC.`}
           />
           {registerError ? (
             <div className="mb-3">
@@ -232,15 +301,12 @@ export default function DevicesPage() {
             ]}
           />
           <div className="mb-3">
-            <Button variant="secondary" onClick={() => fileRef.current?.click()}>
-              {csvFile ? csvFile.name : 'Choose a CSV'}
-            </Button>
-            <input
-              ref={fileRef}
-              type="file"
+            <FileDropzone
+              file={csvFile}
+              onFile={setCsvFile}
               accept=".csv,text/csv"
-              className="hidden"
-              onChange={(e) => setCsvFile(e.target.files?.[0] ?? null)}
+              prompt="Drop the device's CSV here, or click to choose one"
+              hint="The file the device exports."
             />
           </div>
           {uploadError ? (
@@ -273,32 +339,49 @@ export default function DevicesPage() {
       </div>
 
       <Card title="Registered devices" subtitle="A revoked device cannot post punches any more">
-        <ul className="space-y-2">
-          {devices.length === 0 ? (
-            <li className="text-sm text-[var(--muted)]">No device yet.</li>
-          ) : null}
-          {devices.map((d) => (
-            <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-              <div>
-                <div className="text-sm font-medium">
-                  {d.label}{' '}
-                  {d.revoked_at ? <Badge tone="danger">revoked</Badge> : <Badge tone="success">active</Badge>}
+        {loading ? (
+          <div className="space-y-3">
+            {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-10 w-full" />)}
+          </div>
+        ) : devices.length === 0 ? (
+          <EmptyState
+            title="No device yet"
+            description="Register the first device above, or send its CSV through the import card - the punches land in the same gateway."
+          />
+        ) : (
+          <ul className="space-y-2">
+            {devices.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    {d.label}
+                    <StatusBadge status={d.revoked_at ? 'REVOKED' : 'ACTIVE'} />
+                  </div>
+                  <div className="text-xs text-[var(--muted)]">
+                    {d.make ?? ''} {d.model ?? ''} · serial {d.serial_number} · {offsetLabel(d.time_offset_minutes ?? 330)}
+                    {d.last_seen_at ? ` · last punch ${formatDateTime(d.last_seen_at)}` : ' · no punch yet'}
+                  </div>
                 </div>
-                <div className="text-xs text-[var(--muted)]">
-                  {d.make ?? ''} {d.model ?? ''} · serial {d.serial_number} · offset{' '}
-                  {d.time_offset_minutes ?? 330}m
-                  {d.last_seen_at ? ` · last punch ${new Date(d.last_seen_at).toLocaleString()}` : ' · no punch yet'}
-                </div>
-              </div>
-              {!d.revoked_at ? (
-                <Button variant="secondary" size="sm" onClick={() => void revoke(d.id)}>
-                  Revoke
-                </Button>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+                {!d.revoked_at ? (
+                  <Button variant="secondary" size="sm" onClick={() => setRevoking(d)}>
+                    Revoke
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
+
+      <ConfirmDialog
+        open={revoking !== null}
+        title={`Revoke ${revoking?.label ?? 'this device'}?`}
+        message="The device stops authenticating immediately: its punches will be refused until it is registered again with a new credential."
+        confirmLabel="Revoke device"
+        loading={revokeBusy}
+        onConfirm={() => void revoke()}
+        onCancel={() => setRevoking(null)}
+      />
     </div>
   );
 }

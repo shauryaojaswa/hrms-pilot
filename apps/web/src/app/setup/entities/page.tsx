@@ -11,7 +11,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { useReferenceList } from '../_components/hooks';
-import { PageHeader } from '../_components/PageHeader';
+import { PageHeader } from '@/components/ui/PageHeader';
 import {
   clean,
   cleanUpper,
@@ -102,6 +102,7 @@ export default function LegalEntitiesPage() {
   return (
     <div>
       <PageHeader
+        className="mb-4"
         title="Legal entities"
         description="The statutory employer behind every work location, PF code and ESI code."
         action={<Button onClick={openCreate}>New legal entity</Button>}

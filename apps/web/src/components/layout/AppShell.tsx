@@ -1,7 +1,8 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { isAuthenticated, getDevContext, AUTH_MODE } from '@/lib/api';
+import { isAuthenticated, AUTH_MODE } from '@/lib/api';
+import { useDevContext } from '@/hooks/useDevContext';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
@@ -18,6 +19,14 @@ import { BrandingProvider, type Branding } from './BrandingContext';
  */
 const PUBLIC = ['/login', '/about', '/contact', '/privacy'];
 
+/** The selected period survives a reload: it is the shell's one piece of state. */
+const PERIOD_KEY = 'hrms.period';
+
+function thisMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export interface AppShellProps {
   children: React.ReactNode;
   /**
@@ -27,6 +36,12 @@ export interface AppShellProps {
    * (a server render, a test) can hand it over instead.
    */
   branding?: Branding;
+  /**
+   * Whether the reader has a session. The server is the only one who knows
+   * (the cookie is HttpOnly), so it is passed in. Without one the shell draws
+   * no signed-in chrome - no fake sidebar with placeholder identity.
+   */
+  signedIn?: boolean;
 }
 
 /**
@@ -42,13 +57,23 @@ export interface AppShellProps {
  * The children are always rendered, including during SSR. That is the point:
  * the page's own content must reach a reader that never runs a script.
  */
-export function AppShell({ children, branding }: AppShellProps) {
+export function AppShell({ children, branding, signedIn = true }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const [period, setPeriod] = useState(() => {
-    const n = new Date();
-    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
-  });
+  const [period, setPeriodState] = useState(thisMonth);
+
+  // Read the stored period after mount, not during render: the server has no
+  // localStorage, and rendering a different value on the first client pass
+  // would be a hydration mismatch.
+  useEffect(() => {
+    const stored = window.localStorage.getItem(PERIOD_KEY);
+    if (stored && /^\d{4}-\d{2}$/.test(stored)) setPeriodState(stored);
+  }, []);
+
+  const setPeriod = useCallback((value: string) => {
+    setPeriodState(value);
+    window.localStorage.setItem(PERIOD_KEY, value);
+  }, []);
 
   const isPublic = PUBLIC.some((p) => pathname === p);
 
@@ -60,9 +85,14 @@ export function AppShell({ children, branding }: AppShellProps) {
     if (!isAuthenticated()) router.replace('/login');
   }, [isPublic, pathname, router]);
 
-  const dev = getDevContext();
-  const tenantName = dev ? dev.tenantId : 'Tenant';
-  const userName = dev ? dev.userId : AUTH_MODE === 'jwt' ? 'Signed in' : 'User';
+  const dev = useDevContext();
+  // The tenant's real name comes from BrandingContext inside TopBar; in dev
+  // the identity is a raw uuid, so show a short id rather than all 36 chars.
+  const userName = dev
+    ? `User ${dev.userId.slice(0, 8)}`
+    : AUTH_MODE === 'jwt'
+      ? 'Signed in'
+      : 'User';
 
   const wrapped = (
     <ToastProvider>
@@ -73,15 +103,27 @@ export function AppShell({ children, branding }: AppShellProps) {
   );
 
   if (isPublic) return wrapped;
+  // No session: give the page its own space instead of a signed-in frame with
+  // "Tenant"/"User" placeholders around it. The route still redirects to the
+  // sign-in page once the client runs.
+  if (!signedIn) return wrapped;
 
   return (
     <ToastProvider>
       <PeriodContext.Provider value={periodValue(period, setPeriod)}>
         <BrandingProvider branding={branding}>
           <div className="min-h-screen flex">
+            {/* The first focusable element: 16 sidebar links should not come
+                before the page content for a keyboard user. */}
+            <a
+              href="#main"
+              className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-[var(--surface)] focus:px-3 focus:py-2 focus:text-sm focus:shadow-lg focus:outline-2 focus:outline-[var(--accent)]"
+            >
+              Skip to content
+            </a>
             <Sidebar />
             <div className="flex-1 flex flex-col min-w-0">
-              <TopBar tenantName={tenantName} userName={userName} period={period} onPeriodChange={setPeriod} />
+              <TopBar userName={userName} period={period} onPeriodChange={setPeriod} />
               <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
             </div>
           </div>

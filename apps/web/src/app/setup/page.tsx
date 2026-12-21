@@ -2,8 +2,9 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { Badge } from '@/components/ui/Badge';
+import { PageHeader } from '@/components/ui/PageHeader';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { api, type ListResponse } from '@/lib/api';
 import { currentMonth, periodForMonth } from '@/app/attendance/_components/data';
 import { errorMessage, listRef, type LegalEntity } from './_components/reference';
@@ -37,10 +38,11 @@ const ITEMS: ChecklistItem[] = [
 
 function badgeFor(state: CheckState | undefined) {
   const status = state?.status ?? 'loading';
-  if (status === 'done') return <Badge tone="success">Done</Badge>;
-  if (status === 'pending') return <Badge tone="warning">Not set up</Badge>;
-  if (status === 'unknown') return <Badge>Unknown</Badge>;
-  return <Badge>Checking…</Badge>;
+  if (status === 'done') return <StatusBadge status="DONE" label="Done" tone="success" />;
+  if (status === 'pending') return <StatusBadge status="PENDING" label="Not set up" tone="warning" />;
+  // Unknown means the probe FAILED - it is not a neutral state.
+  if (status === 'unknown') return <StatusBadge status="UNKNOWN" label="Unknown" tone="danger" />;
+  return <StatusBadge status="CHECKING" label="Checking…" />;
 }
 
 export default function SetupPage() {
@@ -136,23 +138,29 @@ export default function SetupPage() {
 
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Setup</h1>
-          <p className="text-sm text-[var(--muted)]">
-            The reference data payroll needs. {loading ? 'Checking…' : `${done} of ${ITEMS.length} complete.`}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-sm">
-          <div className="h-2 w-40 overflow-hidden rounded-full bg-[var(--border)]">
+      <PageHeader
+        className="mb-4"
+        title="Setup"
+        subtitle={`The reference data payroll needs. ${loading ? 'Checking…' : `${done} of ${ITEMS.length} complete.`}`}
+        actions={
+          <div className="flex items-center gap-2 text-sm">
             <div
-              className="h-full rounded-full bg-[var(--success)] transition-all"
-              style={{ width: `${ITEMS.length === 0 ? 0 : (done / ITEMS.length) * 100}%` }}
-            />
+              role="progressbar"
+              aria-label="Setup progress"
+              aria-valuemin={0}
+              aria-valuemax={ITEMS.length}
+              aria-valuenow={done}
+              className="h-2 w-40 overflow-hidden rounded-full bg-[var(--border)]"
+            >
+              <div
+                className="h-full rounded-full bg-[var(--success)] transition-all"
+                style={{ width: `${ITEMS.length === 0 ? 0 : (done / ITEMS.length) * 100}%` }}
+              />
+            </div>
+            <span className="tabular-nums text-[var(--muted)]">{done}/{ITEMS.length}</span>
           </div>
-          <span className="tabular-nums text-[var(--muted)]">{done}/{ITEMS.length}</span>
-        </div>
-      </div>
+        }
+      />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {ITEMS.map((item) => {
@@ -165,7 +173,7 @@ export default function SetupPage() {
             >
               <div className="flex items-start justify-between gap-2">
                 <span className="text-sm font-semibold">{item.label}</span>
-                {loading && !state ? <Badge>Checking…</Badge> : badgeFor(state)}
+                {loading && !state ? <StatusBadge status="CHECKING" label="Checking…" /> : badgeFor(state)}
               </div>
               <p className="text-xs text-[var(--muted)]">{item.description}</p>
               <div className="mt-auto flex items-center justify-between pt-2 text-xs text-[var(--muted)]">

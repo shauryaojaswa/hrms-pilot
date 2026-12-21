@@ -2,23 +2,27 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { clearDevContext, AUTH_MODE, getDevContext } from '@/lib/api';
+import { clearDevContext, AUTH_MODE } from '@/lib/api';
+import { useDevContext } from '@/hooks/useDevContext';
 import { logout } from '@/lib/session.client';
-import { visibleNav, isActive } from './nav';
+import { MonthPicker } from '@/components/ui/MonthPicker';
+import { groupedNav, isActive } from './nav';
 import { BrandMark } from './BrandMark';
+import { useBranding } from './BrandingContext';
 
 export interface TopBarProps {
-  tenantName?: string;
   userName?: string;
   period?: string;
   onPeriodChange?: (value: string) => void;
 }
 
-export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPeriodChange }: TopBarProps) {
+export function TopBar({ userName = 'User', period, onPeriodChange }: TopBarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const items = visibleNav(getDevContext()?.roles);
+  const { home, groups } = groupedNav(useDevContext()?.roles);
+  // The tenant's own name - not the uuid in dev, not the literal "Tenant".
+  const branding = useBranding();
 
   const signOut = async () => {
     if (AUTH_MODE === 'jwt') {
@@ -39,8 +43,11 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
     <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur">
       <div className="flex items-center gap-3 px-4 py-3">
         <button
+          type="button"
           className="md:hidden rounded-md p-2 hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
           aria-label="Open menu"
+          aria-expanded={open}
+          aria-controls="mobile-nav"
           onClick={() => setOpen((v) => !v)}
         >
           ☰
@@ -48,20 +55,20 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
         <div className="md:hidden">
           <BrandMark className="text-sm" />
         </div>
-        <div className="hidden sm:block text-sm font-medium">{tenantName}</div>
+        <div className="hidden sm:block text-sm font-medium">{branding.tenantName}</div>
         <div className="spacer" />
         {period !== undefined && onPeriodChange && (
-          <select
-            value={period}
-            onChange={(e) => onPeriodChange(e.target.value)}
-            className="input w-auto text-xs"
-            aria-label="Period selector"
-          >
-            {periodOptions().map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
+          // The native month input has an intrinsic width that does not fit a
+          // 375 px bar; on a phone it lives in the menu instead.
+          <div className="hidden sm:block">
+            <MonthPicker value={period} onChange={onPeriodChange} ariaLabel="Period selector" />
+          </div>
         )}
-        <div className="text-xs text-[var(--muted)] hidden sm:block">{userName}</div>
+        <div className="text-xs text-[var(--muted)] hidden sm:block" title={userName}>
+          {userName}
+        </div>
         <button
+          type="button"
           onClick={signOut}
           className="text-xs text-[var(--muted)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
         >
@@ -69,26 +76,33 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
         </button>
       </div>
       {open && (
-        <nav className="md:hidden border-t border-[var(--border)] px-2 py-2 max-h-[70vh] overflow-y-auto" aria-label="Mobile">
-          {items.map((item) => (
+        <nav id="mobile-nav" className="md:hidden border-t border-[var(--border)] px-2 py-2 max-h-[70vh] overflow-y-auto" aria-label="Mobile">
+          {period !== undefined && onPeriodChange && (
+            <div className="px-3 py-2">
+              <MonthPicker label="Payroll period" value={period} onChange={onPeriodChange} />
+            </div>
+          )}
+          {home.map((item) => (
             <Link key={item.href} href={item.href} onClick={() => setOpen(false)}
               aria-current={isActive(item.href, pathname) ? 'page' : undefined}
-              className={`block rounded-md px-3 py-2 text-sm ${isActive(item.href, pathname) ? 'text-[var(--accent)]' : 'text-[var(--text)]'}`}>
+              className={`block rounded-md px-3 py-2 text-sm ${isActive(item.href, pathname) ? 'bg-[var(--background)] text-[var(--accent)]' : 'text-[var(--text)]'}`}>
               {item.label}
             </Link>
+          ))}
+          {groups.map((group) => (
+            <div key={group.name} className="mt-2">
+              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">{group.name}</div>
+              {group.items.map((item) => (
+                <Link key={item.href} href={item.href} onClick={() => setOpen(false)}
+                  aria-current={isActive(item.href, pathname) ? 'page' : undefined}
+                  className={`block rounded-md px-3 py-2 text-sm ${isActive(item.href, pathname) ? 'bg-[var(--background)] text-[var(--accent)]' : 'text-[var(--text)]'}`}>
+                  {item.label}
+                </Link>
+              ))}
+            </div>
           ))}
         </nav>
       )}
     </header>
   );
-}
-
-function periodOptions(): string[] {
-  const now = new Date();
-  const opts: string[] = [];
-  for (let i = -2; i <= 2; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
-    opts.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
-  }
-  return opts;
 }

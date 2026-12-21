@@ -1,5 +1,7 @@
 'use client';
+import { useId } from 'react';
 import { Button } from './Button';
+import { Modal } from './Modal';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -11,19 +13,30 @@ export interface ConfirmDialogProps {
   loading?: boolean;
 }
 
+/**
+ * A destructive confirmation.
+ *
+ * It is the shared Modal - so it inherits the focus trap, Escape, the restored
+ * focus and a unique title id - with the alertdialog role and its message as
+ * the description. Two of these on one page have two different names.
+ */
 export function ConfirmDialog({ open, title, message, confirmLabel = 'Confirm', onConfirm, onCancel, loading }: ConfirmDialogProps) {
-  if (!open) return null;
+  const messageId = useId();
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="alertdialog" aria-modal="true">
-      <div className="absolute inset-0 bg-black/40" onClick={onCancel} aria-hidden />
-      <div className="relative w-full max-w-md rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-lg p-5">
-        <h2 className="text-sm font-semibold">{title}</h2>
-        <p className="mt-2 text-sm text-[var(--muted)]">{message}</p>
-        <div className="mt-4 flex justify-end gap-2">
-          <Button variant="secondary" onClick={onCancel}>Cancel</Button>
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title}
+      role="alertdialog"
+      describedBy={messageId}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onCancel} disabled={loading}>Cancel</Button>
           <Button variant="danger" loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p id={messageId} className="text-sm text-[var(--muted)]">{message}</p>
+    </Modal>
   );
 }

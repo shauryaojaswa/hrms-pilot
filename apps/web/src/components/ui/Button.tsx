@@ -23,9 +23,12 @@ const sizeClass: Record<Size, string> = {
   md: 'px-3.5 py-2 text-sm',
 };
 
-export function Button({ variant = 'primary', size = 'md', loading, disabled, children, className, ...rest }: ButtonProps) {
+export function Button({ variant = 'primary', size = 'md', loading, disabled, children, className, type, ...rest }: ButtonProps) {
   return (
     <button
+      // A button inside a form defaults to submit. Every caller that wants
+      // that says so; the rest must not submit a form by accident.
+      type={type ?? 'button'}
       className={`inline-flex items-center gap-2 rounded-lg border font-medium transition disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${variantClass[variant]} ${sizeClass[size]} ${className ?? ''}`.trim()}
       disabled={disabled || loading}
       aria-busy={loading || undefined}

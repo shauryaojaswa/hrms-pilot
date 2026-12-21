@@ -13,7 +13,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { useReferenceList } from '../_components/hooks';
-import { PageHeader } from '../_components/PageHeader';
+import { PageHeader } from '@/components/ui/PageHeader';
 import {
   WEEKDAY_NAMES,
   errorMessage,
@@ -157,6 +157,7 @@ export default function ShiftsPage() {
   return (
     <div>
       <PageHeader
+        className="mb-4"
         title="Shifts"
         description="Working hours that decide a present day, a half day and overtime when punches are turned into attendance."
         action={<Button onClick={openCreate}>New shift</Button>}

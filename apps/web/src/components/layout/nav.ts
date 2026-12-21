@@ -15,25 +15,32 @@ export interface NavItem {
   label: string;
   /** Shown only when the caller's known roles include one of these. */
   roles?: string[];
+  /** A heading in the sidebar. The dashboard is the only ungrouped item. */
+  group?: NavGroup;
 }
+
+export type NavGroup = 'Run payroll' | 'People' | 'Me' | 'Settings';
+
+/** The order the groups appear in, and the order inside each one. */
+export const NAV_GROUPS: NavGroup[] = ['Run payroll', 'People', 'Me', 'Settings'];
 
 export const NAV: NavItem[] = [
   { href: '/', label: 'Dashboard' },
-  { href: '/employees', label: 'Employees', roles: ['hr.view', 'hr.write'] },
-  { href: '/payroll', label: 'Payroll', roles: ['payroll.view', 'payroll.run'] },
-  { href: '/attendance', label: 'Attendance', roles: ['hr.view', 'hr.write'] },
-  { href: '/leave', label: 'Leave', roles: ['hr.view', 'hr.write'] },
-  { href: '/manager', label: 'My team', roles: ['hr.view', 'hr.write'] },
-  { href: '/validation', label: 'Pre-flight check', roles: ['payroll.view', 'payroll.run'] },
-  { href: '/reconciliation', label: 'Reconciliation', roles: ['payroll.view'] },
-  { href: '/compliance', label: 'Compliance', roles: ['payroll.view', 'payroll.export'] },
-  { href: '/devices', label: 'Devices', roles: ['hr.write'] },
-  { href: '/privacy/console', label: 'Privacy', roles: ['hr.write'] },
-  { href: '/audit', label: 'Audit trail', roles: ['payroll.view'] },
-  { href: '/self', label: 'My details' },
-  { href: '/setup', label: 'Setup', roles: ['hr.write'] },
-  { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'] },
-  { href: '/admin', label: 'Admin', roles: ['hr.write'] },
+  { href: '/payroll', label: 'Payroll', roles: ['payroll.view', 'payroll.run'], group: 'Run payroll' },
+  { href: '/validation', label: 'Pre-flight validation', roles: ['payroll.view', 'payroll.run'], group: 'Run payroll' },
+  { href: '/reconciliation', label: 'Reconciliation', roles: ['payroll.view'], group: 'Run payroll' },
+  { href: '/compliance', label: 'Compliance', roles: ['payroll.view', 'payroll.export'], group: 'Run payroll' },
+  { href: '/employees', label: 'Employees', roles: ['hr.view', 'hr.write'], group: 'People' },
+  { href: '/attendance', label: 'Attendance', roles: ['hr.view', 'hr.write'], group: 'People' },
+  { href: '/leave', label: 'Leave', roles: ['hr.view', 'hr.write'], group: 'People' },
+  { href: '/manager', label: 'My team', roles: ['hr.view', 'hr.write'], group: 'People' },
+  { href: '/self', label: 'My details', group: 'Me' },
+  { href: '/setup', label: 'Setup', roles: ['hr.write'], group: 'Settings' },
+  { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'], group: 'Settings' },
+  { href: '/admin', label: 'Admin', roles: ['hr.write'], group: 'Settings' },
+  { href: '/privacy/console', label: 'Privacy', roles: ['hr.write'], group: 'Settings' },
+  { href: '/audit', label: 'Audit trail', roles: ['payroll.view'], group: 'Settings' },
+  { href: '/devices', label: 'Devices', roles: ['hr.write'], group: 'Settings' },
 ];
 
 /**
@@ -43,6 +50,21 @@ export const NAV: NavItem[] = [
 export function visibleNav(roles: string[] | null | undefined): NavItem[] {
   if (!roles || roles.length === 0) return NAV;
   return NAV.filter((item) => !item.roles || item.roles.some((r) => roles.includes(r)));
+}
+
+/** The nav split into the dashboard and the named groups, empty groups dropped. */
+export function groupedNav(roles: string[] | null | undefined): {
+  home: NavItem[];
+  groups: { name: NavGroup; items: NavItem[] }[];
+} {
+  const items = visibleNav(roles);
+  return {
+    home: items.filter((item) => !item.group),
+    groups: NAV_GROUPS.map((name) => ({
+      name,
+      items: items.filter((item) => item.group === name),
+    })).filter((group) => group.items.length > 0),
+  };
 }
 
 /** The active link: exact for the dashboard, prefix for everything else. */

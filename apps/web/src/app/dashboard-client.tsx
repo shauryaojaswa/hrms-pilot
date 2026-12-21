@@ -1,14 +1,16 @@
 'use client';
-import { useMemo } from 'react';
 import { useApi } from '@/hooks/useApi';
+import { usePeriod } from '@/components/layout/PeriodContext';
 import { Stat } from '@/components/ui/Stat';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { RunStatusStepper } from '@/components/ui/RunStatusStepper';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Skeleton, SkeletonCard } from '@/components/ui/Skeleton';
 import { Button } from '@/components/ui/Button';
-import { rupees, rupeesCompact, monthLabel } from '@/lib/format';
+import { formatDateTime, rupeesCompact, monthLabel } from '@/lib/format';
 import Link from 'next/link';
 
 interface ListResponse<T> { items: T[]; total: number; page: number; pageSize: number; }
@@ -26,14 +28,13 @@ interface AuditEntry { id: string; action: string; entityType: string; entityId:
  *
  * It is a client component because every number on it comes from the API with
  * the session cookie - the server cannot fetch it for a signed-in browser.
- * The entry page (/page.tsx) is a server component that renders an honest
- * static description for a reader with no JavaScript and hands this
- * component to the browser.
+ * The month is the shell's period, not the browser's clock: the landing screen
+ * must not say "No run yet" for a month while the run for the selected month
+ * exists.
  */
 export function DashboardClient() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
+  const period = usePeriod();
+  const { year, month } = period;
 
   const employees = useApi<ListResponse<Employee>>('/v1/employees?pageSize=1');
   const runs = useApi<RunsResponse>(`/v1/payroll/runs?year=${year}&month=${month}`);
@@ -42,26 +43,21 @@ export function DashboardClient() {
   const latestRun = runs.data?.items?.[0];
   const blockers = latestRun?.blockers ?? [];
   const warnings = latestRun?.warnings ?? [];
+  const pendingApprovals = (runs.data?.items ?? []).filter((run) => run.status === 'PENDING_APPROVAL').length;
 
   const headcount = employees.data?.total ?? 0;
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold">Dashboard</h1>
-          <p className="text-xs text-[var(--muted)]">{monthLabel(year, month)}</p>
-        </div>
-        <div className="flex gap-2">
-          <Link href="/employees"><Button variant="secondary" size="sm">Add employee</Button></Link>
-          <Link href="/payroll"><Button size="sm">Run payroll</Button></Link>
-        </div>
+      <div>
+        <h1 className="text-xl font-semibold">Dashboard</h1>
+        <p className="text-xs text-[var(--muted)]">{monthLabel(year, month)}</p>
       </div>
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {employees.loading ? <SkeletonCard /> : employees.error ? <ErrorBanner message={employees.error} onRetry={employees.refetch} /> : (
-          <Stat label="Headcount" value={headcount} hint="Active + draft employees" />
+          <Stat label="Headcount" value={headcount} hint="Every employee record the API counts" />
         )}
         {runs.loading ? <SkeletonCard /> : runs.error ? <ErrorBanner message={runs.error} onRetry={runs.refetch} /> : (
           <Stat label="This month gross" value={latestRun ? rupeesCompact(latestRun.totalGrossPaise) : '—'} hint={latestRun ? `${latestRun.employeeCount} employees` : 'No run yet'} />
@@ -70,16 +66,48 @@ export function DashboardClient() {
           <Stat label="This month net" value={latestRun ? rupeesCompact(latestRun.totalNetPaise) : '—'} tone="success" />
         )}
         {runs.loading ? <SkeletonCard /> : runs.error ? null : (
-          <Stat label="Pending approvals" value={latestRun && latestRun.status !== 'LOCKED' ? 1 : 0} hint={latestRun?.status ?? 'none'} tone="warning" />
+          <Stat
+            label="Pending approvals"
+            value={pendingApprovals}
+            hint={pendingApprovals > 0 ? 'Runs waiting for a second person' : 'Nothing waiting'}
+            tone={pendingApprovals > 0 ? 'warning' : 'default'}
+          />
         )}
       </div>
+
+      {/* Latest run */}
+      <Card title="Latest run" subtitle={`Payroll for ${monthLabel(year, month)}`}>
+        {runs.loading && <Skeleton className="h-16 w-full" />}
+        {runs.error && <ErrorBanner message={runs.error} onRetry={runs.refetch} />}
+        {!runs.loading && !runs.error && !latestRun && (
+          <EmptyState
+            title="No run for this month"
+            description="Create a payroll run for the period selected in the top bar."
+            action={<Link href="/payroll"><Button size="sm">Go to payroll</Button></Link>}
+          />
+        )}
+        {!runs.loading && !runs.error && latestRun && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="mono text-xs text-[var(--muted)]">Run {latestRun.runId.slice(0, 8)}</span>
+              <StatusBadge status={latestRun.status} />
+            </div>
+            <RunStatusStepper status={latestRun.status} />
+          </div>
+        )}
+      </Card>
 
       {/* Needs attention */}
       <Card title="Needs attention" subtitle="Blockers and warnings from the latest payroll run">
         {runs.loading && <Skeleton className="h-16 w-full" />}
         {runs.error && <ErrorBanner message={runs.error} onRetry={runs.refetch} />}
         {!runs.loading && !runs.error && blockers.length === 0 && warnings.length === 0 && (
-          <EmptyState title="Nothing needs attention" description="Run payroll to see blockers and warnings." />
+          <EmptyState
+            title="Nothing needs attention"
+            description={latestRun
+              ? 'The latest run has no blockers and no warnings.'
+              : 'No run exists for this month yet - run payroll to see blockers and warnings.'}
+          />
         )}
         {(blockers.length > 0 || warnings.length > 0) && (
           <ul className="space-y-2">
@@ -113,16 +141,16 @@ export function DashboardClient() {
       {/* Recent activity */}
       <Card title="Recent activity" subtitle="From /v1/audit">
         {audit.loading && <Skeleton className="h-24 w-full" />}
-        {audit.error && <EmptyState title="Audit unavailable" description={audit.error} />}
+        {audit.error && <ErrorBanner message={audit.error} onRetry={audit.refetch} />}
         {!audit.loading && !audit.error && (!audit.data?.items || audit.data.items.length === 0) && (
           <EmptyState title="No recent activity" description="Actions will appear here as they happen." />
         )}
         {!audit.loading && !audit.error && audit.data?.items && audit.data.items.length > 0 && (
           <ul className="divide-y divide-[var(--border)]">
             {audit.data.items.map((a) => (
-              <li key={a.id} className="py-2 flex items-center justify-between text-sm">
+              <li key={a.id} className="py-2 flex items-center justify-between gap-2 text-sm">
                 <span>{a.action} · {a.entityType}</span>
-                <span className="text-xs text-[var(--muted)]">{a.createdAt}</span>
+                <span className="whitespace-nowrap text-xs text-[var(--muted)]">{formatDateTime(a.createdAt)}</span>
               </li>
             ))}
           </ul>

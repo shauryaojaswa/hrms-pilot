@@ -7,13 +7,13 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
-import { Field } from '@/components/ui/Field';
+import { FilterBar, SearchInput } from '@/components/ui/FilterBar';
 import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TBody, THead } from '@/components/ui/Table';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { api } from '@/lib/api';
-import { formatDate, rupees } from '@/lib/format';
+import { formatDate, rupeesWhole } from '@/lib/format';
 import { errorMessage } from './_components/errors';
 import { STATUS_OPTIONS } from './_components/options';
 import type {
@@ -22,7 +22,9 @@ import type {
   SalaryVersion,
   WorkLocation,
 } from './_components/types';
-import { PageHeader, Pagination, StatusBadge } from './_components/ui';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Pagination } from '@/components/ui/Pagination';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 
 const PAGE_SIZE = 20;
 
@@ -154,15 +156,20 @@ export default function EmployeesPage() {
       />
 
       <Card>
-        <div className="grid grid-cols-1 items-end gap-x-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field
+        <FilterBar
+          columns={3}
+          actions={
+            <Button variant="secondary" onClick={clearFilters} disabled={!hasFilters}>
+              Clear filters
+            </Button>
+          }
+        >
+          <SearchInput
             id="search"
             label="Search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
             placeholder="Code or name"
-            autoComplete="off"
-            type="search"
           />
           <Select
             id="statusFilter"
@@ -181,12 +188,7 @@ export default function EmployeesPage() {
             value={locationId}
             onChange={(e) => setLocationId(e.target.value)}
           />
-          <div className="mb-3">
-            <Button variant="secondary" onClick={clearFilters} disabled={!hasFilters}>
-              Clear filters
-            </Button>
-          </div>
-        </div>
+        </FilterBar>
       </Card>
 
       {error && (
@@ -202,7 +204,7 @@ export default function EmployeesPage() {
               <th className="hidden md:table-cell">Joining</th>
               <th className="hidden lg:table-cell">Location</th>
               <th>Status</th>
-              <th className="text-right">CTC</th>
+              <th className="text-right">Annual CTC</th>
             </tr>
           </THead>
           <TBody>
@@ -272,7 +274,7 @@ export default function EmployeesPage() {
                       ) : ctc === null ? (
                         <span className="text-[var(--muted)]">—</span>
                       ) : (
-                        rupees(ctc)
+                        rupeesWhole(ctc)
                       )}
                     </td>
                   </tr>

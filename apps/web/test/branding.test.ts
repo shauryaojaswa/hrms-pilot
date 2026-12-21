@@ -96,7 +96,10 @@ describe('the tenant mark', () => {
     // rendered by the root layout - and the root layout is what wraps every
     // route in the shell that draws the mark.
     const layout = readFileSync(`${webRoot}src/app/layout.tsx`, 'utf8');
-    expect(layout).toContain('<AppShell>');
+    // The shell now also receives whether the reader has a session (so it can
+    // skip the signed-in chrome), but it is still the one wrapper.
+    expect(layout).toContain('<AppShell');
+    expect(layout).toContain('</AppShell>');
     expect(existsSync(`${webRoot}src/app/self/page.tsx`)).toBe(true);
 
     // And the shell itself hands the branding to the chrome that draws it.

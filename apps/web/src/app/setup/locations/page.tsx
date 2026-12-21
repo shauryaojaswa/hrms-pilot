@@ -13,7 +13,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { useReferenceList } from '../_components/hooks';
-import { PageHeader } from '../_components/PageHeader';
+import { PageHeader } from '@/components/ui/PageHeader';
 import {
   cleanUpper,
   errorMessage,
@@ -102,6 +102,7 @@ export default function WorkLocationsPage() {
   return (
     <div>
       <PageHeader
+        className="mb-4"
         title="Work locations"
         description="Offices and plants. The two-letter state code decides which PT and LWF rules payroll applies."
         action={<Button onClick={openCreate} disabled={entities.loading}>New work location</Button>}

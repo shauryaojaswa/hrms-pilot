@@ -12,7 +12,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { useReferenceList } from '../_components/hooks';
-import { PageHeader } from '../_components/PageHeader';
+import { PageHeader } from '@/components/ui/PageHeader';
 import { errorMessage, validateRequired, type Designation } from '../_components/reference';
 
 const PATH = '/v1/designations';
@@ -70,6 +70,7 @@ export default function DesignationsPage() {
   return (
     <div>
       <PageHeader
+        className="mb-4"
         title="Designations"
         description="Job titles. The supervisory and managerial flags feed the LWF exclusion rules in several states."
         action={<Button onClick={openCreate}>New designation</Button>}

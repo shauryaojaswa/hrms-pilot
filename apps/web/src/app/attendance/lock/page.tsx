@@ -2,12 +2,14 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { Alert } from '@/components/ui/Alert';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { MonthPicker } from '@/components/ui/MonthPicker';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
@@ -94,16 +96,14 @@ export default function AttendanceLockPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            className="input w-auto"
+          <MonthPicker
             value={month}
-            onChange={(event) => {
-              setMonth(event.target.value || currentMonth());
+            ariaLabel="Period to lock"
+            onChange={(next) => {
+              setMonth(next || currentMonth());
               setLockedCount(null);
               setLockError(null);
             }}
-            aria-label="Period to lock"
           />
           <Button variant="secondary" onClick={reload} disabled={loading}>
             Refresh
@@ -123,10 +123,10 @@ export default function AttendanceLockPage() {
       {lockError ? <div className="mb-4"><ErrorBanner message={`Lock failed: ${lockError}`} onRetry={() => setConfirming(true)} /></div> : null}
 
       {showLocked ? (
-        <div className="mb-4 rounded-lg border border-[#abefc6] bg-[#ecfdf3] px-4 py-3 text-sm text-[var(--success)]">
-          {monthLabel(year, monthNumber)} is locked ({lockedCount} row(s) frozen). Payroll can snapshot it.
-          Later corrections must go through the arrears path.
-        </div>
+        <Alert tone="success" title={`${monthLabel(year, monthNumber)} is locked`}>
+          {lockedCount} row(s) frozen. Payroll can snapshot it. Later corrections must go through the
+          arrears path.
+        </Alert>
       ) : null}
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -146,7 +146,11 @@ export default function AttendanceLockPage() {
           {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-5 w-full" />)}
         </div>
       ) : rows.length === 0 ? (
-        <EmptyState title="No employees" description="There is nothing to lock until employees exist." />
+        <EmptyState
+          title="No employees"
+          description="There is nothing to lock until employees exist."
+          action={<Link href="/employees" className="btn btn-primary">Go to employees</Link>}
+        />
       ) : incomplete.length === 0 && failed === 0 ? (
         <EmptyState
           title={showLocked ? 'Period is locked' : 'Every employee has a complete sheet'}

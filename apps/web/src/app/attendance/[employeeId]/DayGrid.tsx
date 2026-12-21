@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Field } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
+import { MonthPicker } from '@/components/ui/MonthPicker';
 import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
@@ -301,17 +302,14 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="month"
-            className="input w-auto"
+          <MonthPicker
             value={month}
-            onChange={(event) => {
-              const next = event.target.value;
+            ariaLabel="Attendance month"
+            onChange={(next) => {
               if (!next || next === month) return;
               if (dirtyDates.length > 0 && !window.confirm('Discard unsaved attendance changes for this month?')) return;
               setMonth(next);
             }}
-            aria-label="Attendance month"
           />
           {dirtyDates.length > 0 ? (
             <Badge tone="warning">{dirtyDates.length} unsaved</Badge>
@@ -355,14 +353,14 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
 
           <div className="card p-4">
             <div
-              className="mb-2 grid text-xs font-semibold uppercase tracking-wide text-[var(--muted)]"
+              className="mb-2 hidden text-xs font-semibold uppercase tracking-wide text-[var(--muted)] md:grid"
               style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}
             >
               {WEEKDAYS.map((day) => (
                 <div key={day} className="px-1">{day}</div>
               ))}
             </div>
-            <div className="grid" style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
+            <div className="hidden md:grid" style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
               {Array.from({ length: firstWeekday }, (_, index) => (
                 <div key={`blank-${index}`} />
               ))}
@@ -407,6 +405,39 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                 );
               })}
             </div>
+
+            {/*
+              A calendar with seven fixed columns is unreadable at 375 px -
+              each cell is ~45 px and the chip cannot wrap. On a phone the same
+              days are a vertical list: date, status, hours, edit.
+            */}
+            <ul className="divide-y divide-[var(--border)] md:hidden">
+              {period.days.map((date) => {
+                const day = days[date];
+                const dirty = dirtyDates.includes(date);
+                return (
+                  <li key={`mobile-${date}`}>
+                    <button
+                      type="button"
+                      onClick={() => openEditor(date)}
+                      className="flex w-full items-center justify-between gap-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                      aria-label={`Open ${formatDate(date)}${day ? `, ${STATUS_LABEL[day.status]}` : ', no row'}`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium tabular-nums">{formatDate(date)}</span>
+                        <span className="block text-xs text-[var(--muted)]">
+                          {day ? `${day.workedMinutes > 0 ? minutesToHours(day.workedMinutes) : '0h'}${day.otMinutes > 0 ? ` · OT ${day.otMinutes}m` : ''}` : 'No row'}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2">
+                        {dirty ? <Badge tone="warning">unsaved</Badge> : null}
+                        {day ? <StatusChip status={day.status} short /> : <span className="text-xs text-[var(--muted)]">No row</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
 
           <div className="mt-4 flex flex-wrap gap-2">
@@ -515,8 +546,10 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
             >
               Cancel
             </Button>
-            <Button variant="secondary" onClick={applyDraft} disabled={regSubmitting}>Apply to sheet</Button>
-            <Button onClick={submitRegularization} loading={regSubmitting}>
+            {/* The staged direct edit is the ordinary path, so it is the
+                primary action; a maker-checker request is the deliberate one. */}
+            <Button onClick={applyDraft} disabled={regSubmitting}>Apply to sheet</Button>
+            <Button variant="secondary" onClick={submitRegularization} loading={regSubmitting}>
               Submit regularization request
             </Button>
           </>

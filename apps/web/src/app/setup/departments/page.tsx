@@ -12,7 +12,7 @@ import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { useReferenceList } from '../_components/hooks';
-import { PageHeader } from '../_components/PageHeader';
+import { PageHeader } from '@/components/ui/PageHeader';
 import { errorMessage, validateRequired, type Department } from '../_components/reference';
 
 const PATH = '/v1/departments';
@@ -80,6 +80,7 @@ export default function DepartmentsPage() {
   return (
     <div>
       <PageHeader
+        className="mb-4"
         title="Departments"
         description="The org tree attached to employee records. A department can sit under another."
         action={<Button onClick={openCreate}>New department</Button>}

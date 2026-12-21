@@ -137,7 +137,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd(SITE)) }}
         />
-        <AppShell>{needsSession ? <SessionRequired pathname={pathname} /> : children}</AppShell>
+        <AppShell signedIn={hasSession}>{needsSession ? <SessionRequired pathname={pathname} /> : children}</AppShell>
       </body>
     </html>
   );

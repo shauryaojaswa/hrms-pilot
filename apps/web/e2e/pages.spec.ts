@@ -52,8 +52,11 @@ test('every screen opens without a client-side exception', async ({ page }) => {
     // loaded whatever data it needs, and if the render is going to throw it
     // has thrown.
     await page.waitForLoadState('networkidle');
+    // The product now has its own error boundary ("Something went wrong on
+    // this screen"); Next's raw screen says "Application error". Either one
+    // means the route crashed - the check must keep catching both.
     const crashed = await page
-      .getByRole('heading', { name: /Application error|client-side exception/i })
+      .getByRole('heading', { name: /Application error|client-side exception|Something went wrong/i })
       .count();
     if (crashed > 0) broken.push(route);
   }
