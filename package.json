@@ -23,6 +23,7 @@
     "db:migrate": "node db/scripts/migrate.mjs",
     "db:ensure-role": "node db/scripts/ensure-app-role.mjs",
     "db:verify": "node db/scripts/verify-rls.mjs",
+    "verify:all": "node tools/verify-all.mjs",
     "db:seed:demo": "node db/scripts/seed-demo.mjs",
     "db:seed:demo:reset": "node db/scripts/seed-demo.mjs --reset",
     "db:lint": "node tools/testing/squawk-lint.mjs",

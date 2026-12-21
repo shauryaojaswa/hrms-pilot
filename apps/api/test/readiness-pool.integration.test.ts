@@ -56,7 +56,6 @@ afterAll(async () => {
 /** Hold every tenant-pool slot open with a real tenant transaction. */
 async function saturateTenantPool(): Promise<() => Promise<void>> {
   const releases: Array<() => void> = [];
-  const acquired: Array<() => void> = [];
   const held: Promise<void>[] = [];
   /** How many of OUR transactions currently hold a connection. */
   let taken = 0;
@@ -79,18 +78,9 @@ async function saturateTenantPool(): Promise<() => Promise<void>> {
     });
     releases.push(open);
 
-    // A separate signal for "this transaction HAS a connection now", so the
-    // wait below measures OUR saturation and not somebody else's.
-    let got!: () => void;
-    const hasSlot = new Promise<void>((resolve) => {
-      got = resolve;
-    });
-    acquired.push(hasSlot);
-
     held.push(
       db.withTenant(tenantId, async (client) => {
         taken++;
-        got();
         // The slot is taken and the transaction is open. Park here until the
         // test lets go, exactly like a slow request under load.
         await gate;
