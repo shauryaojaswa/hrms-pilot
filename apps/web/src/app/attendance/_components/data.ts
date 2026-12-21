@@ -118,6 +118,8 @@ export interface ImportError {
 
 export interface ImportResult {
   inserted?: number;
+  /** Day rows whose value CHANGED (the import is an upsert). */
+  updated?: number;
   duplicates?: number;
   rejected?: number;
   errors?: ImportError[];

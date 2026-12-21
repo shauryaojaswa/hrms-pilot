@@ -37,6 +37,12 @@ const COLUMNS: ColumnSpec[] = [
 const REQUIRED = COLUMNS.filter((column) => column.required).map((column) => column.name);
 const KNOWN = COLUMNS.map((column) => column.name);
 
+/** A workbook is a ZIP of XML: the browser cannot read its header row. */
+function isWorkbook(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return name.endsWith('.xlsx') || name.endsWith('.xlsm');
+}
+
 interface HeaderCheck {
   headers: string[];
   missing: string[];
@@ -57,10 +63,16 @@ export default function AttendanceImportPage() {
   const inspect = useCallback(async (selected: File) => {
     setResult(null);
     setUploadError(null);
+    setFile(selected);
+    if (isWorkbook(selected)) {
+      // A workbook's header cannot be read from the browser - it is a ZIP of
+      // XML - so the column check is the API's job there.
+      setHeader({ headers: [], missing: [], unknown: [] });
+      return;
+    }
     const text = await selected.slice(0, 4096).text();
     const firstLine = text.split(/\r?\n/)[0] ?? '';
     const headers = firstLine.split(',').map((cell) => cell.trim().toLowerCase()).filter(Boolean);
-    setFile(selected);
     setHeader({
       headers,
       missing: REQUIRED.filter((required) => !headers.includes(required)),
@@ -96,7 +108,10 @@ export default function AttendanceImportPage() {
     try {
       const form = new FormData();
       form.append('file', file);
-      const response = await api.upload<ImportResult>('/v1/attendance/import', form);
+      // A workbook is a workbook: the same rows, the same validation and the
+      // same answer as the CSV, and it never creates an employee.
+      const endpoint = isWorkbook(file) ? '/v1/attendance/import/xlsx' : '/v1/attendance/import';
+      const response = await api.upload<ImportResult>(endpoint, form);
       setResult(response);
       setFile(null);
       setHeader(null);
@@ -117,6 +132,7 @@ export default function AttendanceImportPage() {
 
   const errors: ImportError[] = Array.isArray(result?.errors) ? result.errors : [];
   const inserted = Number(result?.inserted ?? 0);
+  const updated = Number(result?.updated ?? 0);
   const duplicates = Number(result?.duplicates ?? 0);
   const rejected = Number(result?.rejected ?? errors.length);
 
@@ -125,12 +141,13 @@ export default function AttendanceImportPage() {
       <div className="mb-4">
         <h1 className="text-xl font-semibold tracking-tight">Import attendance</h1>
         <p className="text-sm text-[var(--muted)]">
-          Upload a CSV of day rows. Re-importing the same file is safe: existing rows come back as duplicates.
+          Upload a CSV or an Excel workbook of day rows. Re-importing the same file is safe: existing
+          rows come back as duplicates, and a corrected cell is written over the old one.
         </p>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="1 · File" subtitle="CSV, one row per employee per day">
+        <Card title="1 · File" subtitle="CSV or .xlsx, one row per employee per day">
           <div
             role="button"
             tabIndex={0}
@@ -165,7 +182,7 @@ export default function AttendanceImportPage() {
             <input
               ref={inputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,text/csv"
               className="hidden"
               onChange={(event) => onFiles(event.target.files)}
             />
@@ -237,11 +254,19 @@ export default function AttendanceImportPage() {
 
       {result ? (
         <div className="mt-4">
-          <div className="mb-3 grid gap-3 sm:grid-cols-3">
+          <div className="mb-3 grid gap-3 sm:grid-cols-4">
             <Stat label="Inserted" value={inserted} hint="New day rows written" tone="success" />
+            <Stat label="Corrected" value={updated} hint="Day rows whose value changed" tone={updated > 0 ? 'warning' : 'default'} />
             <Stat label="Duplicates" value={duplicates} hint="Already existed — skipped, nothing changed" />
             <Stat label="Rejected" value={rejected} hint={rejected > 0 ? 'Fix these rows and import again' : 'Nothing was rejected'} tone={rejected > 0 ? 'danger' : 'default'} />
           </div>
+
+          {updated > 0 ? (
+            <p className="mb-3 text-xs text-[var(--muted)]">
+              A corrected cell was written over the old value, and the change was audited. A day that is
+              locked is never overwritten — it is refused, and the row says so.
+            </p>
+          ) : null}
 
           {duplicates > 0 ? (
             <p className="mb-3 text-xs text-[var(--muted)]">
