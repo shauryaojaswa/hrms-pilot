@@ -1,0 +1,242 @@
+{
+  "scenario": "epf-ceiling-band-15000-to-25000",
+  "title": "PF inside the band — wages of ₹20,000, below the ₹25,000 ceiling but above ₹15,000",
+  "covers": [
+    "PF: wages of ₹20,000 — no ceiling bites, EPS on the full wage",
+    "ESI: inside the ₹21,000 wage limit",
+    "professional tax: Karnataka nil slab below ₹25,000"
+  ],
+  "engineVersion": "0.2.0",
+  "period": {
+    "periodStart": "2026-10-01",
+    "periodEnd": "2026-10-31",
+    "financialYear": "2026-27"
+  },
+  "employees": [
+    {
+      "employeeId": "emp-001",
+      "employeeCode": "E001",
+      "engineVersion": "0.2.0",
+      "inputHash": "5178f567353fadc3676e001c16f78a5a9bc771d6a944da70650ef797cd4985b3",
+      "outputHash": "2870e060c43d37c4a183dff2696bd2dd5347dc56c3cf31397761cd6c129910d7",
+      "periodMath": {
+        "payableDays": "31",
+        "lopDays": "0",
+        "factor": "1"
+      },
+      "wages": {
+        "statutory": {
+          "paise": 2000000,
+          "rupee": "₹20,000.00"
+        },
+        "payment": {
+          "paise": 2000000,
+          "rupee": "₹20,000.00"
+        },
+        "addBack": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        },
+        "lopImpact": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        }
+      },
+      "lines": [
+        {
+          "code": "BASIC",
+          "name": "Basic",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 1200000,
+            "rupee": "₹12,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "SPECIAL_ALLOWANCE",
+          "name": "Special Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 800000,
+            "rupee": "₹8,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "PF_EMPLOYEE",
+          "name": "Provident Fund (Employee)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 240000,
+            "rupee": "₹2,400.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × employeeRate)"
+        },
+        {
+          "code": "PF_EMPLOYER_EPS",
+          "name": "Pension Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 166600,
+            "rupee": "₹1,666.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, epsCeiling) × epsRate) — EPS members only"
+        },
+        {
+          "code": "PF_EMPLOYER_EPF",
+          "name": "Provident Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 73400,
+            "rupee": "₹734.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "employerTotal − EPS"
+        },
+        {
+          "code": "EDLI",
+          "name": "EDLI Contribution",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 10000,
+            "rupee": "₹100.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, edliCeiling) × edliRate)"
+        },
+        {
+          "code": "PF_ADMIN",
+          "name": "EPF Admin Charges",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 10000,
+            "rupee": "₹100.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × adminRate)"
+        },
+        {
+          "code": "ESI_EMPLOYEE",
+          "name": "ESI (Employee)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 15000,
+            "rupee": "₹150.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "ESI",
+          "formula": "Σ segments ceil_rupee(wages × rate)"
+        },
+        {
+          "code": "ESI_EMPLOYER",
+          "name": "ESI (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 65000,
+            "rupee": "₹650.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "ESI",
+          "formula": "Σ segments ceil_rupee(wages × rate)"
+        },
+        {
+          "code": "PT",
+          "name": "Professional Tax",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 0,
+            "rupee": "₹0.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PT.slab",
+          "formula": "slab(GROSS × 1)"
+        },
+        {
+          "code": "GRATUITY_PROVISION",
+          "name": "Gratuity Provision",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 96200,
+            "rupee": "₹962.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "GRATUITY.provision",
+          "formula": "round(wages × 0.0481)"
+        },
+        {
+          "code": "BONUS_PROVISION",
+          "name": "Statutory Bonus Provision",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 58310,
+            "rupee": "₹583.10"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "BONUS.provision",
+          "formula": "round(bonusBase × 0.0833)"
+        }
+      ],
+      "totals": {
+        "gross": {
+          "paise": 2000000,
+          "rupee": "₹20,000.00"
+        },
+        "employeeDeductions": {
+          "paise": 255000,
+          "rupee": "₹2,550.00"
+        },
+        "net": {
+          "paise": 1745000,
+          "rupee": "₹17,450.00"
+        },
+        "employerContributions": {
+          "paise": 479510,
+          "rupee": "₹4,795.10"
+        }
+      },
+      "rulePackVersions": {
+        "WAGES": "2025.11.21",
+        "TDS": "FY2026-27",
+        "PT": "2025.04.01@KA",
+        "LWF": "2026.01.07@KA",
+        "GRATUITY": "2025.11.21",
+        "BONUS": "2026.08.25",
+        "PF": "2026.09.17",
+        "ESI": "2019.07.01"
+      },
+      "exceptions": [
+        {
+          "code": "TDS_INPUT_MISSING",
+          "severity": "WARNING",
+          "message": "Employee has taxable salary but no TDS declaration — no tax deducted this period."
+        }
+      ]
+    }
+  ],
+  "run": null,
+  "arrears": null
+}

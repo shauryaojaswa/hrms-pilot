@@ -1,0 +1,327 @@
+{
+  "scenario": "arrears-pay-increase",
+  "title": "Arrears — a backdated salary revision that INCREASES the pay",
+  "covers": [
+    "arrears: a locked August run recomputed with a higher basic",
+    "arrears: the deltas, and the one-time entries they become",
+    "arrears: an earning that moved up becomes an EARNING entry",
+    "arrears: a DEDUCTION that moved up (PF) becomes a DEDUCTION entry, not a payment",
+    "arrears: the entries reproduce the net delta exactly"
+  ],
+  "engineVersion": "0.2.0",
+  "period": {
+    "periodStart": "2026-11-01",
+    "periodEnd": "2026-11-30",
+    "financialYear": "2026-27"
+  },
+  "employees": [
+    {
+      "employeeId": "emp-001",
+      "employeeCode": "E001",
+      "engineVersion": "0.2.0",
+      "inputHash": "081e26c8896a3eb409c7f50ca48fb2d584627546f10d6899e4d0fb3c35b61bf3",
+      "outputHash": "ff425c19a8ea92eacb4f0b401372dbb6f91813582cd617457970e60116545d32",
+      "periodMath": {
+        "payableDays": "30",
+        "lopDays": "0",
+        "factor": "1"
+      },
+      "wages": {
+        "statutory": {
+          "paise": 2760000,
+          "rupee": "₹27,600.00"
+        },
+        "payment": {
+          "paise": 3420000,
+          "rupee": "₹34,200.00"
+        },
+        "addBack": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        },
+        "lopImpact": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        }
+      },
+      "lines": [
+        {
+          "code": "BASIC",
+          "name": "Basic",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 1650000,
+            "rupee": "₹16,500.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "HRA",
+          "name": "House Rent Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 660000,
+            "rupee": "₹6,600.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.formula",
+          "formula": "0.40 * BASIC"
+        },
+        {
+          "code": "SPECIAL_ALLOWANCE",
+          "name": "Special Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 900000,
+            "rupee": "₹9,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "ARREARS_BASIC",
+          "name": "Arrears — Basic (August 2026)",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 150000,
+            "rupee": "₹1,500.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "ARREARS",
+          "formula": "revised - paid"
+        },
+        {
+          "code": "ARREARS_HRA",
+          "name": "Arrears — House Rent Allowance (August 2026)",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 60000,
+            "rupee": "₹600.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "ARREARS",
+          "formula": "revised - paid"
+        },
+        {
+          "code": "PF_EMPLOYEE",
+          "name": "Provident Fund (Employee)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 300000,
+            "rupee": "₹3,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × employeeRate)"
+        },
+        {
+          "code": "PF_EMPLOYER_EPS",
+          "name": "Pension Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 208300,
+            "rupee": "₹2,083.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, epsCeiling) × epsRate) — EPS members only"
+        },
+        {
+          "code": "PF_EMPLOYER_EPF",
+          "name": "Provident Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 91700,
+            "rupee": "₹917.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "employerTotal − EPS"
+        },
+        {
+          "code": "EDLI",
+          "name": "EDLI Contribution",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 12500,
+            "rupee": "₹125.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, edliCeiling) × edliRate)"
+        },
+        {
+          "code": "PF_ADMIN",
+          "name": "EPF Admin Charges",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 12500,
+            "rupee": "₹125.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × adminRate)"
+        },
+        {
+          "code": "PT",
+          "name": "Professional Tax",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 20000,
+            "rupee": "₹200.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PT.slab",
+          "formula": "slab(GROSS × 1)"
+        },
+        {
+          "code": "GRATUITY_PROVISION",
+          "name": "Gratuity Provision",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 132756,
+            "rupee": "₹1,327.56"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "GRATUITY.provision",
+          "formula": "round(wages × 0.0481)"
+        }
+      ],
+      "totals": {
+        "gross": {
+          "paise": 3420000,
+          "rupee": "₹34,200.00"
+        },
+        "employeeDeductions": {
+          "paise": 320000,
+          "rupee": "₹3,200.00"
+        },
+        "net": {
+          "paise": 3100000,
+          "rupee": "₹31,000.00"
+        },
+        "employerContributions": {
+          "paise": 457756,
+          "rupee": "₹4,577.56"
+        }
+      },
+      "rulePackVersions": {
+        "WAGES": "2025.11.21",
+        "TDS": "FY2026-27",
+        "PT": "2025.04.01@KA",
+        "LWF": "2026.01.07@KA",
+        "GRATUITY": "2025.11.21",
+        "BONUS": "2026.08.25",
+        "PF": "2026.09.17",
+        "ESI": "2019.07.01"
+      },
+      "exceptions": [
+        {
+          "code": "TDS_INPUT_MISSING",
+          "severity": "WARNING",
+          "message": "Employee has taxable salary but no TDS declaration — no tax deducted this period."
+        }
+      ]
+    }
+  ],
+  "run": null,
+  "arrears": {
+    "sourcePeriod": {
+      "periodStart": "2026-08-01",
+      "periodEnd": "2026-08-31",
+      "financialYear": "2026-27"
+    },
+    "deltas": [
+      {
+        "code": "BASIC",
+        "name": "Basic",
+        "kind": "EARNING",
+        "before": {
+          "paise": 1500000,
+          "rupee": "₹15,000.00"
+        },
+        "after": {
+          "paise": 1650000,
+          "rupee": "₹16,500.00"
+        },
+        "delta": {
+          "paise": 150000,
+          "rupee": "₹1,500.00"
+        }
+      },
+      {
+        "code": "HRA",
+        "name": "House Rent Allowance",
+        "kind": "EARNING",
+        "before": {
+          "paise": 600000,
+          "rupee": "₹6,000.00"
+        },
+        "after": {
+          "paise": 660000,
+          "rupee": "₹6,600.00"
+        },
+        "delta": {
+          "paise": 60000,
+          "rupee": "₹600.00"
+        }
+      },
+      {
+        "code": "GRATUITY_PROVISION",
+        "name": "Gratuity Provision",
+        "kind": "EMPLOYER",
+        "before": {
+          "paise": 115440,
+          "rupee": "₹1,154.40"
+        },
+        "after": {
+          "paise": 122655,
+          "rupee": "₹1,226.55"
+        },
+        "delta": {
+          "paise": 7215,
+          "rupee": "₹72.15"
+        }
+      }
+    ],
+    "netDelta": {
+      "paise": 210000,
+      "rupee": "₹2,100.00"
+    },
+    "entries": [
+      {
+        "code": "ARREARS_BASIC",
+        "name": "Arrears — Basic (August 2026)",
+        "kind": "EARNING",
+        "amount": {
+          "paise": 150000,
+          "rupee": "₹1,500.00"
+        }
+      },
+      {
+        "code": "ARREARS_HRA",
+        "name": "Arrears — House Rent Allowance (August 2026)",
+        "kind": "EARNING",
+        "amount": {
+          "paise": 60000,
+          "rupee": "₹600.00"
+        }
+      }
+    ]
+  }
+}

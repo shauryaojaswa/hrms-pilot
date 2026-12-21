@@ -1,0 +1,230 @@
+{
+  "scenario": "loss-of-pay-proration",
+  "title": "Loss of pay — two absent days and one half day prorate every component",
+  "covers": [
+    "proration: factor = 1 − (2 absent + 0.5 half) ÷ 30",
+    "LOP_IMPACT: the cost of the loss, shown but never deducted twice",
+    "PF: the wage base falls with the earnings",
+    "rounding reconciliation: component sums tie out to the proration target"
+  ],
+  "engineVersion": "0.2.0",
+  "period": {
+    "periodStart": "2026-11-01",
+    "periodEnd": "2026-11-30",
+    "financialYear": "2026-27"
+  },
+  "employees": [
+    {
+      "employeeId": "emp-001",
+      "employeeCode": "E001",
+      "engineVersion": "0.2.0",
+      "inputHash": "47c52703dc745c70148147c6720c49d55a6081fb24974c552fb024d961606b7e",
+      "outputHash": "be9fa77fb8a346e91b40c7f2f9c4a824acb1cbd0bb5273002eb31d371915a204",
+      "periodMath": {
+        "payableDays": "27.5",
+        "lopDays": "2.5",
+        "factor": "0.91666666666666666666666666666666666666666666666667"
+      },
+      "wages": {
+        "statutory": {
+          "paise": 2200000,
+          "rupee": "₹22,000.00"
+        },
+        "payment": {
+          "paise": 2750000,
+          "rupee": "₹27,500.00"
+        },
+        "addBack": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        },
+        "lopImpact": {
+          "paise": 250000,
+          "rupee": "₹2,500.00"
+        }
+      },
+      "lines": [
+        {
+          "code": "BASIC",
+          "name": "Basic",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 1375000,
+            "rupee": "₹13,750.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "HRA",
+          "name": "House Rent Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 550000,
+            "rupee": "₹5,500.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.formula",
+          "formula": "0.40 * BASIC"
+        },
+        {
+          "code": "SPECIAL_ALLOWANCE",
+          "name": "Special Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 825000,
+            "rupee": "₹8,250.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "PF_EMPLOYEE",
+          "name": "Provident Fund (Employee)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 264000,
+            "rupee": "₹2,640.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × employeeRate)"
+        },
+        {
+          "code": "PF_EMPLOYER_EPS",
+          "name": "Pension Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 183300,
+            "rupee": "₹1,833.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, epsCeiling) × epsRate) — EPS members only"
+        },
+        {
+          "code": "PF_EMPLOYER_EPF",
+          "name": "Provident Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 80700,
+            "rupee": "₹807.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "employerTotal − EPS"
+        },
+        {
+          "code": "EDLI",
+          "name": "EDLI Contribution",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 11000,
+            "rupee": "₹110.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, edliCeiling) × edliRate)"
+        },
+        {
+          "code": "PF_ADMIN",
+          "name": "EPF Admin Charges",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 11000,
+            "rupee": "₹110.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × adminRate)"
+        },
+        {
+          "code": "PT",
+          "name": "Professional Tax",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 20000,
+            "rupee": "₹200.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PT.slab",
+          "formula": "slab(GROSS × 1)"
+        },
+        {
+          "code": "GRATUITY_PROVISION",
+          "name": "Gratuity Provision",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 105820,
+            "rupee": "₹1,058.20"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "GRATUITY.provision",
+          "formula": "round(wages × 0.0481)"
+        },
+        {
+          "code": "LOP_IMPACT",
+          "name": "Loss of Pay (impact)",
+          "kind": "INFORMATIONAL",
+          "amount": {
+            "paise": 250000,
+            "rupee": "₹2,500.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PRORATION.lop",
+          "formula": "Σ(monthly − prorated) over proratable earnings"
+        }
+      ],
+      "totals": {
+        "gross": {
+          "paise": 2750000,
+          "rupee": "₹27,500.00"
+        },
+        "employeeDeductions": {
+          "paise": 284000,
+          "rupee": "₹2,840.00"
+        },
+        "net": {
+          "paise": 2466000,
+          "rupee": "₹24,660.00"
+        },
+        "employerContributions": {
+          "paise": 391820,
+          "rupee": "₹3,918.20"
+        }
+      },
+      "rulePackVersions": {
+        "WAGES": "2025.11.21",
+        "TDS": "FY2026-27",
+        "PT": "2025.04.01@KA",
+        "LWF": "2026.01.07@KA",
+        "GRATUITY": "2025.11.21",
+        "BONUS": "2026.08.25",
+        "PF": "2026.09.17",
+        "ESI": "2019.07.01"
+      },
+      "exceptions": [
+        {
+          "code": "TDS_INPUT_MISSING",
+          "severity": "WARNING",
+          "message": "Employee has taxable salary but no TDS declaration — no tax deducted this period."
+        }
+      ]
+    }
+  ],
+  "run": null,
+  "arrears": null
+}

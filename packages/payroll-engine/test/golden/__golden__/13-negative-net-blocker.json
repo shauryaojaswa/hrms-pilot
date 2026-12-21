@@ -1,0 +1,252 @@
+{
+  "scenario": "negative-net-blocker",
+  "title": "A negative net pay is a BLOCKER, not a negative cheque",
+  "covers": [
+    "negative net: the run is BLOCKED, the number is still reported",
+    "deduction cap: s.18(3) — the excess is carried forward, never silently absorbed",
+    "deduction cap: the excess is an INFORMATIONAL line, not a deduction"
+  ],
+  "engineVersion": "0.2.0",
+  "period": {
+    "periodStart": "2026-11-01",
+    "periodEnd": "2026-11-30",
+    "financialYear": "2026-27"
+  },
+  "employees": [
+    {
+      "employeeId": "emp-001",
+      "employeeCode": "E001",
+      "engineVersion": "0.2.0",
+      "inputHash": "4e22677629f9bde1d30986fba6177dcebda8f423124e70cc76f4574fc6a22aa2",
+      "outputHash": "52e42eee39b05bde3eb574dfc3f53d3b893dfb9adbcfb9516df12a358ce74800",
+      "periodMath": {
+        "payableDays": "30",
+        "lopDays": "0",
+        "factor": "1"
+      },
+      "wages": {
+        "statutory": {
+          "paise": 2400000,
+          "rupee": "₹24,000.00"
+        },
+        "payment": {
+          "paise": 3000000,
+          "rupee": "₹30,000.00"
+        },
+        "addBack": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        },
+        "lopImpact": {
+          "paise": 0,
+          "rupee": "₹0.00"
+        }
+      },
+      "lines": [
+        {
+          "code": "BASIC",
+          "name": "Basic",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 1500000,
+            "rupee": "₹15,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "HRA",
+          "name": "House Rent Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 600000,
+            "rupee": "₹6,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.formula",
+          "formula": "0.40 * BASIC"
+        },
+        {
+          "code": "SPECIAL_ALLOWANCE",
+          "name": "Special Allowance",
+          "kind": "EARNING",
+          "amount": {
+            "paise": 900000,
+            "rupee": "₹9,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "EARNING.fixed",
+          "formula": null
+        },
+        {
+          "code": "PF_EMPLOYEE",
+          "name": "Provident Fund (Employee)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 288000,
+            "rupee": "₹2,880.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × employeeRate)"
+        },
+        {
+          "code": "PF_EMPLOYER_EPS",
+          "name": "Pension Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 199900,
+            "rupee": "₹1,999.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, epsCeiling) × epsRate) — EPS members only"
+        },
+        {
+          "code": "PF_EMPLOYER_EPF",
+          "name": "Provident Fund (Employer)",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 88100,
+            "rupee": "₹881.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "employerTotal − EPS"
+        },
+        {
+          "code": "EDLI",
+          "name": "EDLI Contribution",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 12000,
+            "rupee": "₹120.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(min(wages, edliCeiling) × edliRate)"
+        },
+        {
+          "code": "PF_ADMIN",
+          "name": "EPF Admin Charges",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 12000,
+            "rupee": "₹120.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PF",
+          "formula": "Σ segments round(contributionWage × adminRate)"
+        },
+        {
+          "code": "PT",
+          "name": "Professional Tax",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 20000,
+            "rupee": "₹200.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "PT.slab",
+          "formula": "slab(GROSS × 1)"
+        },
+        {
+          "code": "LOAN_EMI",
+          "name": "Loan EMI",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 4000000,
+            "rupee": "₹40,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "LOAN.emi",
+          "formula": null
+        },
+        {
+          "code": "DEDUCTION_CARRY_FORWARD",
+          "name": "Deduction Carry-forward (excess over cap)",
+          "kind": "INFORMATIONAL",
+          "amount": {
+            "paise": 2800000,
+            "rupee": "₹28,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "WAGES.deductionCap",
+          "formula": null
+        },
+        {
+          "code": "GRATUITY_PROVISION",
+          "name": "Gratuity Provision",
+          "kind": "EMPLOYER",
+          "amount": {
+            "paise": 115440,
+            "rupee": "₹1,154.40"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "GRATUITY.provision",
+          "formula": "round(wages × 0.0481)"
+        }
+      ],
+      "totals": {
+        "gross": {
+          "paise": 3000000,
+          "rupee": "₹30,000.00"
+        },
+        "employeeDeductions": {
+          "paise": 4308000,
+          "rupee": "₹43,080.00"
+        },
+        "net": {
+          "paise": -1308000,
+          "rupee": "-₹13,080.00"
+        },
+        "employerContributions": {
+          "paise": 427440,
+          "rupee": "₹4,274.40"
+        }
+      },
+      "rulePackVersions": {
+        "WAGES": "2025.11.21",
+        "TDS": "FY2026-27",
+        "PT": "2025.04.01@KA",
+        "LWF": "2026.01.07@KA",
+        "GRATUITY": "2025.11.21",
+        "BONUS": "2026.08.25",
+        "PF": "2026.09.17",
+        "ESI": "2019.07.01"
+      },
+      "exceptions": [
+        {
+          "code": "TDS_INPUT_MISSING",
+          "severity": "WARNING",
+          "message": "Employee has taxable salary but no TDS declaration — no tax deducted this period."
+        },
+        {
+          "code": "DEDUCTION_CAP_EXCEEDED",
+          "severity": "WARNING",
+          "message": "Non-statutory deductions (4000000 paise) exceed the 0.5 cap on wages (1200000 paise). Carry 2800000 paise forward — s.18(3) read with Rule 13, Wages (Central) Rules 2026."
+        },
+        {
+          "code": "NEGATIVE_NET",
+          "severity": "BLOCKER",
+          "message": "Net pay is negative (-1308000 paise). Deductions exceed earnings."
+        }
+      ]
+    }
+  ],
+  "run": null,
+  "arrears": null
+}

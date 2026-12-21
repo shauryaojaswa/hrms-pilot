@@ -131,7 +131,7 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 | Secret scanning | **no new secrets** in history or index - `npm run lint:secrets` (Gitleaks) |
 | Containers | api/worker, web and db-tools all build and push - `infra/scripts/push-images.ps1`, `push-db-tools.ps1` |
 | Web app | **20 routes build** - `cd apps/web && npx next build` |
-| Browser journeys | **26/26 passed (5.0m)** against a production build, with the payroll worker running (4 jobs done, 0 failed) - `cd apps/web && npx playwright test` |
+| Browser journeys | **26/26 passed (5.0m)** against a LOCAL production build, with the payroll worker running (4 jobs done, 0 failed) - `cd apps/web && npx playwright test`. **These do not exercise the deployed instance** - see the note below |
 | Isolation proof | **two full suites at the same time** - one database, one API, one web server; each run with its own tenants, users, worker and context file. Verified at 21/21 each when the suite was 21 journeys; **not re-verified since the suite grew to 26**, so that number is owed |
 | Deployed checks | **39/40** - `node tools/deployed-check.mjs`. The single failure is DELIBERATE: the alarms topic has no subscriber |
 | Agent readiness | **59/100 (C)** - agentrail-cli against the live CloudFront URL (discovery 100, access 98) |
@@ -731,6 +731,46 @@ Two lessons worth keeping:
 
 Both were found by refusing to accept "the test is wrong" on the agent's word - the claim was
 checked against the code, and only then acted on.
+
+## 7e. What was actually proved about the DEPLOYED stack (21 Dec 2026)
+
+A table that mixes local and deployed evidence is misleading, so they are separated here.
+
+**Proved against the deployed instance:**
+
+| Evidence | How |
+|---|---|
+| Migrations 0049-0052 applied | the migration task reported `applied 4 migration(s)` |
+| RLS isolation | `verify-rls.mjs` run IN the VPC: **123 checks, 0 failures** |
+| Configuration and reachability | `node tools/deployed-check.mjs`: **39/40** (the failure is the alarm subscriber) |
+| Agent surface | agentrail-cli against the live CloudFront URL: **59/100 (C)** |
+| The new routes are live and deny-by-default | `GET /v1/payroll/payslips/:id/pdf` → **401**, `POST /v1/importers/xlsx` → **401**, `GET /v1/exports/esi.xlsx` → **401** |
+
+**Not proved against the deployed instance:**
+
+- **The 26 browser journeys run against a LOCAL production build.** No browser has driven the
+  deployed application since the new capabilities shipped.
+- A **401 proves a route exists and is guarded** - it does not prove the PDF renders correctly in
+  the deployed container. The rupee-sign bug (U+20B9 encoding to `0xB9`, which WinAnsi reads as a
+  superscript one) is exactly this class of failure, and it would not show up as a status code.
+- The new email capability is **not configured** in the deployed stack - see below.
+
+### A silent failure on the payslip delivery path
+
+`apps/api/src/release/release-channel.ts` has two defects that combine into a payroll incident:
+
+1. `FileDeliveryAdapter` defaults its root to a **Windows development path**
+   (`D:/code/cache/temp/opencode/hrms-payslips`). `DOCUMENT_STORE_PATH` is set in local compose
+   and in tests, and **nowhere in Terraform**.
+2. `buildAdapter` **silently degrades**: asked for an EMAIL channel with no `SMTP_HOST`, it returns
+   a file adapter instead of failing.
+
+So a payslip released on the EMAIL channel in production is written to a Windows path inside an
+ephemeral Fargate container, is destroyed when the task is replaced, and **the caller is told the
+delivery succeeded**. The employee never receives their payslip and nobody is told.
+
+The intended destination is already provisioned and unused: `aws_s3_bucket.documents` exists and
+`iam.tf` grants `payslips/*`, but nothing writes to it.
 
 
 ## 8. Files worth knowing
