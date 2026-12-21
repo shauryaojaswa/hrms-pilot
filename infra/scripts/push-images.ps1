@@ -40,7 +40,13 @@ param(
   [string]$WebAuthMode = 'jwt'
 )
 
-$ErrorActionPreference = 'Stop'
+# 'Continue', not 'Stop': on Windows PowerShell 5.1 any bytes a NATIVE command
+# writes to stderr arrive as an ErrorRecord, and 'Stop' turns the first of them
+# into a fatal error. Docker writes its build progress there, so 'Stop' aborted
+# a perfectly healthy build at its first progress line (it did exactly that
+# mid-deploy). Native failures are not hidden by this: every call below checks
+# $LASTEXITCODE and throws.
+$ErrorActionPreference = 'Continue'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Push-Location $repo
 
