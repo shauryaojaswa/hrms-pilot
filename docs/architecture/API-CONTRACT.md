@@ -198,6 +198,40 @@ that MATCHES the run: what refuses a run is a `BLOCKER`, what the run warns abou
 never runs payroll. The stored reports are append-only, so "this was wrong yesterday and is
 still wrong today" is answerable.
 
+### The release, and the channels it can be delivered on
+
+```
+POST   /v1/payroll/runs/:id/release  { "channel": "EMAIL" | "SMTP" | "FILE" | "S3" | "NOOP" }
+                                     (payroll.approve)
+                                     → 201 { release, deliveries[], summary }
+GET    /v1/payroll/runs/:id/release  → { release, deliveries[], summary }
+POST   /v1/payroll/runs/:id/release/retry → retry the failed deliveries
+```
+
+**A channel that cannot deliver is REFUSED, and the release does not happen.** There is no
+fallback and no default store: an EMAIL release on a deployment with no `SMTP_HOST` is
+answered with **503** and the message that says which configuration is missing. Nothing is
+written - no release row, no delivery row - and the run stays LOCKED, so it can still be
+released once the deployment is fixed. A channel that does not exist is a **400**.
+
+**A failed delivery is never a delivered payslip.** The response carries the truth three
+ways: every delivery has its own `status` (`SENT`, `FAILED`, `PENDING`, `DEAD_LETTERED`) and
+its `last_error`; the release has a `status` of its own (`COMPLETED`, `PARTIAL`, `FAILED`);
+and `summary` counts the whole release:
+
+```json
+{ "total": 12, "sent": 11, "failed": 1, "pending": 0, "deadLettered": 0, "delivered": false }
+```
+
+**The channels, and what each one needs.**
+
+| channel | delivers to | needs |
+| --- | --- | --- |
+| `EMAIL` / `SMTP` | the mail server | `SMTP_HOST` (plus `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` as needed) |
+| `S3` | the documents bucket, under `payslips/<tenant>/...` | `S3_BUCKET`, `AWS_REGION` |
+| `FILE` | a document store on disk | `DOCUMENT_STORE_PATH` |
+| `NOOP` | nothing - the run is recorded, no payslip is delivered | nothing |
+
 ## Health
 
 ```

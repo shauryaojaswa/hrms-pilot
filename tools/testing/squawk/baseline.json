@@ -1390,5 +1390,17 @@
     "line": 30,
     "rule_name": "constraint-missing-not-valid",
     "message": "by default new constraints require a table scan and block writes to the table while that scan occurs"
+  },
+  {
+    "file": "db\\migrations\\0053_release_s3_channel.sql",
+    "line": 44,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0053_release_s3_channel.sql",
+    "line": 54,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
   }
 ]

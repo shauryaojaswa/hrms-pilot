@@ -1,9 +1,16 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { payslipFileName, renderPayslipHtml, renderPayslipPdf } from '@hrms/payslip';
 import { DatabaseService } from '../db/database.service.js';
 import { PayslipService } from '../payslips/payslip.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
-import { buildAdapter, type DeliveryAdapter, type ReleaseAttachment } from './release-channel.js';
+import {
+  buildAdapter,
+  normalizeChannel,
+  type DeliveryAdapter,
+  type DeliveryChannel,
+  type ReleaseAttachment,
+} from './release-channel.js';
+import { DeliveryConfigurationError, UnknownDeliveryChannelError } from './delivery-errors.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 const MAX_ERROR = 1000;
@@ -48,7 +55,16 @@ export class ReleaseService {
       return r.rows.map((x) => x.employee_id);
     });
 
-    const adapter: DeliveryAdapter = buildAdapter(channel);
+    // The channel is resolved BEFORE anything is written.
+    //
+    // A channel that cannot deliver - a mail server that is not configured, a
+    // document store that is not configured, a bucket that is not configured
+    // - REFUSES here, and the refusal stops the release before a single row
+    // is written. The alternative is what this code used to do: fall back to
+    // another channel, write the payslip somewhere nobody reads it, and
+    // report every delivery as SENT.
+    const channelName = normalizeChannel(channel);
+    const adapter: DeliveryAdapter = this.adapterFor(channelName);
 
     const releaseId = await this.db.withTenant(tenantId, async (client) => {
       const r = await client.query<{ id: string }>(
@@ -59,6 +75,7 @@ export class ReleaseService {
     });
 
     let anyFailed = false;
+    let sentCount = 0;
     for (const employeeId of employees) {
       let payslipHtml = '';
       let attachments: ReleaseAttachment[] = [];
@@ -98,7 +115,7 @@ export class ReleaseService {
            VALUES ($1,$2,$3,$4,$5,'PENDING')
            ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING
            RETURNING id`,
-          [tenantId, releaseId, runId, employeeId, channel],
+          [tenantId, releaseId, runId, employeeId, channelName],
         );
         if (r.rows[0]) return r.rows[0].id;
         const ex = await client.query<{ id: string }>(
@@ -140,7 +157,7 @@ export class ReleaseService {
           subject: 'Payslip',
           body: payslipHtml,
           attachments,
-          channel: channel as any,
+          channel: channelName as DeliveryChannel,
         });
         await this.db.withTenant(tenantId, async (client) => {
           await client.query(
@@ -148,6 +165,7 @@ export class ReleaseService {
             [tenantId, deliveryId],
           );
         });
+        sentCount += 1;
       } catch (e) {
         anyFailed = true;
         const text = e instanceof Error ? e.message : String(e);
@@ -168,8 +186,16 @@ export class ReleaseService {
     });
 
     if (anyFailed) {
+      // A release that delivered nothing is FAILED, not PARTIAL. 'PARTIAL'
+      // says "some of it worked"; when nothing was delivered that is a lie,
+      // and it is the same lie the silent fallback told.
+      const releaseStatus = sentCount === 0 ? 'FAILED' : 'PARTIAL';
       await this.db.withTenant(tenantId, async (client) => {
-        await client.query(`UPDATE payroll_releases SET status='PARTIAL' WHERE tenant_id=$1 AND run_id=$2`, [tenantId, runId]);
+        await client.query(`UPDATE payroll_releases SET status=$3 WHERE tenant_id=$1 AND run_id=$2`, [
+          tenantId,
+          runId,
+          releaseStatus,
+        ]);
       });
     }
 
@@ -194,7 +220,61 @@ export class ReleaseService {
       );
       return r.rows;
     });
-    return { release, deliveries };
+    return { release, deliveries, summary: this.summarise(deliveries) };
+  }
+
+  /**
+   * What the release actually did, counted.
+   *
+   * The delivery rows already say, per employee, whether the payslip was
+   * delivered. This says it once for the whole release, so a caller cannot
+   * mistake "the release finished" for "the payslips were delivered": a
+   * release whose deliveries all failed is not a successful release, and it
+   * must not read like one.
+   */
+  private summarise(deliveries: any[]): {
+    total: number;
+    sent: number;
+    failed: number;
+    pending: number;
+    deadLettered: number;
+    delivered: boolean;
+  } {
+    const count = (status: string) => deliveries.filter((d) => d?.status === status).length;
+    const sent = count('SENT');
+    const failed = count('FAILED');
+    const pending = count('PENDING');
+    const deadLettered = count('DEAD_LETTERED');
+    return {
+      total: deliveries.length,
+      sent,
+      failed,
+      pending,
+      deadLettered,
+      delivered: deliveries.length > 0 && sent === deliveries.length,
+    };
+  }
+
+  /**
+   * The adapter for a channel, or the honest reason there is none.
+   *
+   * A channel that is not configured is the deployment's problem: 503, with
+   * the configuration that is missing in the message. A channel that does
+   * not exist is the request's problem: 400. Neither of them may be turned
+   * into a delivery.
+   */
+  private adapterFor(channel: string): DeliveryAdapter {
+    try {
+      return buildAdapter(channel);
+    } catch (error) {
+      if (error instanceof UnknownDeliveryChannelError) {
+        throw new BadRequestException(error.message);
+      }
+      if (error instanceof DeliveryConfigurationError) {
+        throw new ServiceUnavailableException(error.message);
+      }
+      throw error;
+    }
   }
 
   async retry(context: TenantContext, runId: string, deliveryId?: string): Promise<any> {
@@ -211,8 +291,18 @@ export class ReleaseService {
     });
 
     for (const row of rows) {
-      const channel = row.channel;
-      const ad = buildAdapter(channel);
+      const channel = normalizeChannel(row.channel);
+      let ad: DeliveryAdapter;
+      try {
+        ad = this.adapterFor(channel);
+      } catch (error) {
+        // The channel of this one delivery is not configured. It cannot be
+        // made now, and saying so on the delivery row is the point - but the
+        // other deliveries are retried anyway.
+        const text = error instanceof Error ? error.message : String(error);
+        await this.markFailed(tenantId, row.id, text, row.attempts + 1, false);
+        continue;
+      }
       let html = '';
       let attachments: ReleaseAttachment[] = [];
       let recipient = '';
@@ -252,7 +342,8 @@ export class ReleaseService {
           subject: 'Payslip',
           body: html,
           attachments,
-          channel,
+          // The database constrains the channel to the known set.
+          channel: channel as DeliveryChannel,
         });
         await this.db.withTenant(tenantId, async (client) => {
           await client.query(

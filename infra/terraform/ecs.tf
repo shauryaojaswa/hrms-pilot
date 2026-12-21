@@ -160,6 +160,11 @@ resource "aws_ecs_task_definition" "api" {
         { name = "PORT", value = tostring(var.api_container_port) },
         { name = "AWS_REGION", value = var.aws_region },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
+        # The key the payslip objects are encrypted with. The bucket policy
+        # DENIES any upload that does not carry `aws:kms` (s3.tf), and the
+        # task role may use this key and no other (iam.tf), so the object
+        # store is told which key to use rather than being left to guess.
+        { name = "S3_KMS_KEY_ID", value = aws_kms_key.s3.arn },
         { name = "AUTH_MODE", value = "jwt" },
         { name = "COGNITO_USER_POOL_ID", value = aws_cognito_user_pool.main.id },
         { name = "COGNITO_CLIENT_ID", value = aws_cognito_user_pool_client.spa.id },

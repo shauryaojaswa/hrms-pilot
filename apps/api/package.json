@@ -11,6 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
     "@hrms/payroll-engine": "*",
     "@hrms/payroll-runner": "*",
     "@nestjs/common": "^11.0.0",
