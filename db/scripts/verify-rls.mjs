@@ -113,11 +113,15 @@ try {
   // + 1 (0047: onboarding_templates)
   // + 1 (0046: rate_limit_buckets). 0044 is indexes only, no table.
   // 0026 added columns to payroll_runs, not a table.
+  // 0055 (the self principal) added NO table: it added a setting, a reader
+  // and four narrowed policies.
+  // + 4 (0057-0059: document_requirements, employee_documents,
+  //      employee_document_events, document_verification_evidence)
   // `tenants` uses `id` as its tenant key and is covered by the isolation checks
   // below. The identity tables (app_sessions, oauth_auth_requests) are NOT tenant
   // tables: they are listed and checked separately. Update this constant in the
   // same PR as any new table.
-  check(structure.rows.length === 64, `found ${structure.rows.length} tenant-scoped tables (expected 64)`);
+  check(structure.rows.length === 68, `found ${structure.rows.length} tenant-scoped tables (expected 68)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
@@ -160,6 +164,43 @@ try {
   const allowedGlobal = new Set(['schema_migrations', 'rule_packs', 'tenants', 'oauth_auth_requests']);
   for (const row of globalTables.rows) {
     check(allowedGlobal.has(row.table_name), `non-tenant table ${row.table_name} is an expected global table`);
+  }
+
+  // The self principal's own objects (0055).
+  //
+  // The reader is a plain STABLE function, like app_current_tenant(). The
+  // tenant lookup is a narrow SECURITY DEFINER function - the one door
+  // through row-level security that answers a question about a row in another
+  // tenant - so it must NOT be executable by PUBLIC: it returns a tenant id,
+  // and the answer is only useful to somebody who is already inside a
+  // tenant. A PUBLIC grant appears in the ACL as `=X/owner` (an empty
+  // grantee).
+  {
+    const { rows } = await db.query(
+      `SELECT p.proname, p.prosecdef, p.provolatile, COALESCE(p.proacl::text, '') AS acl
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname IN ('app_current_employee', 'app_employee_tenant')`,
+    );
+    const byName = new Map(rows.map((r) => [r.proname, r]));
+    const reader = byName.get('app_current_employee');
+    check(Boolean(reader), 'app_current_employee() exists');
+    check(reader?.provolatile === 's', `app_current_employee() is STABLE (got ${reader?.provolatile})`);
+    const lookup = byName.get('app_employee_tenant');
+    check(Boolean(lookup), 'app_employee_tenant(uuid) exists');
+    check(
+      lookup?.prosecdef === true,
+      'app_employee_tenant(uuid) is SECURITY DEFINER - it has to see across tenants to answer',
+    );
+    check(
+      !/(^|,)=X\//.test(String(lookup?.acl ?? '')),
+      `app_employee_tenant(uuid) is not executable by PUBLIC (acl: ${lookup?.acl})`,
+    );
+    const granted = await db.query(
+      `SELECT has_function_privilege('hrms_app', 'app_employee_tenant(uuid)', 'EXECUTE') AS ok`,
+    );
+    check(granted.rows[0].ok === true, 'hrms_app may execute app_employee_tenant(uuid)');
   }
 
   // ── 2. ISOLATION — one transaction, rolled back at the end ────
@@ -220,9 +261,22 @@ try {
       `INSERT INTO jobs (tenant_id, queue, payload) VALUES ($1, 'verify.queue', $2::jsonb)`,
       [tenant, JSON.stringify({ tag })],
     );
+    // One document per employee, so the vault has rows to isolate.
+    const document = (
+      await db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, s3_key, sha256)
+         VALUES ($1, $2, 'AADHAAR', 'UPLOADED', $3, 'verify-sha') RETURNING id`,
+        [tenant, employee, `documents/${tenant}/${employee}/verify/aadhaar.pdf`],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO employee_document_events (tenant_id, document_id, employee_id, event, detail)
+       VALUES ($1, $2, $3, 'UPLOADED', '{}'::jsonb)`,
+      [tenant, document, employee],
+    );
     return { entity, location, employee, period, run };
   };
-  await seed(tenantA, 'A');
+  const a = await seed(tenantA, 'A');
   const b = await seed(tenantB, 'B');
   await db.query(
     `INSERT INTO rule_packs (tenant_id, code, state, version, effective_from, payload)
@@ -233,7 +287,7 @@ try {
   await db.query('SET LOCAL ROLE hrms_app');
 
   // 2a. No tenant context → zero rows everywhere.
-  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches']) {
+  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     check(rows[0].n === 0, `no context: ${table} returns 0 rows (got ${rows[0].n})`);
   }
@@ -251,9 +305,17 @@ try {
 
   // 2b. Context = A → only A's rows.
   await setTenant(tenantA);
-  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs']) {
+  const expectedRows = {
+    // own private pack + global PF pack
+    rule_packs: 2,
+    // the requirement catalogue is tenant data and nothing has created one
+    document_requirements: 0,
+    // no provider has ever verified anything, so there is no evidence
+    document_verification_evidence: 0,
+  };
+  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
-    const expected = table === 'rule_packs' ? 2 : 1; // own private pack + global PF pack
+    const expected = expectedRows[table] ?? 1;
     check(rows[0].n === expected, `tenant A context: ${table} has ${expected} row(s) (got ${rows[0].n})`);
   }
   {
@@ -433,6 +495,311 @@ try {
     }
     await db.query(`SELECT set_config('app.oauth_state', $1, true)`, ['']);
     await db.query(`SELECT set_config('app.session_id', $1, true)`, ['']);
+  }
+
+  // 2j. THE SELF PRINCIPAL: employee A vs employee B, one level down from
+  //     the tenant proof above.
+  //
+  //     The tenant proof shows that tenant A cannot see tenant B. It says
+  //     NOTHING about employee A vs employee B inside ONE tenant - and that
+  //     is the boundary the self-service surface depends on: an employee
+  //     acting on their own record must reach their own row and no other.
+  //
+  //     The narrowing is carried by a transaction-local setting,
+  //     `app.employee_id`. When it is SET, the policies see one employee; when
+  //     it is NOT set, they reduce to the ordinary tenant policy and an
+  //     administrator sees the tenant exactly as before.
+  console.log('\nSELF PRINCIPAL');
+  {
+    // A second employee in tenant A, with a row of their own in one of the
+    // narrowed tables. The seed above already made employee A's row.
+    const colleague = (
+      await db.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1, 'E-A2', 'Employee A2', '1990-01-01', 'MALE', '2024-01-01', $2) RETURNING id`,
+        [tenantA, a.location],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO payroll_statements (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa, output_hash)
+       VALUES ($1, $2, $3, 7000000, 700000, 6300000, 'colleague')`,
+      [tenantA, a.run, colleague],
+    );
+    // Employee A's own statement on the same run: the seed above creates
+    // payroll LINES, not statements, so the two rows are made here.
+    await db.query(
+      `INSERT INTO payroll_statements (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa, output_hash)
+       VALUES ($1, $2, $3, 5000000, 500000, 4500000, 'self')`,
+      [tenantA, a.run, a.employee],
+    );
+
+    await setTenant(tenantA);
+
+    // The ADMIN case: no employee in context. The narrowing is inert, and the
+    // tenant is whole. This is the "an admin sees exactly what it saw
+    // before" property, proved at the database layer.
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM employees`);
+      check(rows[0].n === 2, `no employee in context: the tenant still shows both employees (got ${rows[0].n})`);
+      const statements = await db.query(`SELECT count(*)::int AS n FROM payroll_statements`);
+      check(statements.rows[0].n === 2, `no employee in context: the tenant still shows both statements (got ${statements.rows[0].n})`);
+    }
+
+    // The SELF case: the transaction names employee A. Only employee A's rows
+    // are visible - the colleague's are not.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [a.employee]);
+    {
+      const { rows } = await db.query(`SELECT id FROM employees`);
+      check(
+        rows.length === 1 && rows[0].id === a.employee,
+        'employee A in context: exactly one employee is visible, and it is employee A',
+      );
+      const statements = await db.query(`SELECT employee_id FROM payroll_statements`);
+      check(
+        statements.rows.length === 1 && statements.rows[0].employee_id === a.employee,
+        'employee A in context: only employee A\'s statement is visible',
+      );
+      const others = await db.query(`SELECT count(*)::int AS n FROM payroll_statements WHERE employee_id <> $1`, [a.employee]);
+      check(others.rows[0].n === 0, `employee A in context: the colleague's statement is invisible (got ${others.rows[0].n})`);
+    }
+
+    // The narrowing is not "the first employee": naming the colleague shows
+    // the colleague and hides employee A.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [colleague]);
+    {
+      const { rows } = await db.query(`SELECT id FROM employees`);
+      check(
+        rows.length === 1 && rows[0].id === colleague,
+        'the colleague in context: exactly one employee is visible, and it is the colleague',
+      );
+      const statements = await db.query(`SELECT employee_id FROM payroll_statements`);
+      check(
+        statements.rows.length === 1 && statements.rows[0].employee_id === colleague,
+        'the colleague in context: only the colleague\'s statement is visible',
+      );
+    }
+
+    // The two dimensions AND each other: employee B's id in tenant A's
+    // context sees NOTHING. A cross-tenant employee is not a widening.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [b.employee]);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM employees`);
+      check(rows[0].n === 0, `tenant A context + tenant B's employee: no employee is visible (got ${rows[0].n})`);
+      const statements = await db.query(`SELECT count(*)::int AS n FROM payroll_statements`);
+      check(statements.rows[0].n === 0, `tenant A context + tenant B's employee: no statement is visible (got ${statements.rows[0].n})`);
+    }
+
+    // A self transaction cannot WRITE a row for somebody else: the narrowing
+    // is in WITH CHECK too, not only in USING.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [a.employee]);
+    await expectError(
+      () => db.query(
+        `INSERT INTO payroll_statements (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa, output_hash)
+         VALUES ($1, $2, $3, 1, 1, 1, 'smuggled')`,
+        [tenantA, a.run, colleague],
+      ),
+      /row-level security/i,
+      'a self transaction cannot INSERT a statement for another employee (with-check)',
+    );
+
+    // Unsetting the setting restores the administrator's view. The setting is
+    // transaction-local, so a pooled connection cannot carry it over.
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM employees`);
+      check(rows[0].n === 2, `the employee setting cleared: the tenant is whole again (got ${rows[0].n})`);
+    }
+
+    // The one sanctioned question about an employee id: which tenant owns it.
+    {
+      const { rows } = await db.query(`SELECT app_employee_tenant($1) AS tenant_id`, [a.employee]);
+      check(rows[0].tenant_id === tenantA, 'app_employee_tenant() names the owner of an employee');
+      const foreign = await db.query(`SELECT app_employee_tenant($1) AS tenant_id`, [b.employee]);
+      check(
+        foreign.rows[0].tenant_id === tenantB,
+        'app_employee_tenant() names the OTHER tenant for another tenant\'s employee',
+      );
+      const unknown = await db.query(`SELECT app_employee_tenant($1) AS tenant_id`, [
+        '00000000-0000-4000-8000-000000000000',
+      ]);
+      check(unknown.rows[0].tenant_id === null, 'app_employee_tenant() answers NULL for an id that owns nothing');
+    }
+
+    // The binding itself is tenant-safe: a membership may not name another
+    // tenant's employee. This is the first line of defence; the self
+    // principal refusing to follow such a binding is the second.
+    {
+      const user = (
+        await db.query(
+          `INSERT INTO users (tenant_id, full_name, email) VALUES ($1, 'Cross Tenant Binding', 'cross@verify.test')
+           RETURNING id`,
+          [tenantA],
+        )
+      ).rows[0].id;
+      await expectError(
+        () => db.query(
+          `INSERT INTO memberships (tenant_id, user_id, employee_id) VALUES ($1, $2, $3)`,
+          [tenantA, user, b.employee],
+        ),
+        /foreign key|row-level security/i,
+        'a membership cannot be bound to another tenant\'s employee',
+      );
+    }
+  }
+
+  // 2k. THE DOCUMENT VAULT: the tenant boundary AND the employee boundary.
+  //
+  //     A document belongs to a tenant AND an employee. The tenant proof
+  //     above shows tenant A cannot reach tenant B's rows; this section
+  //     shows the same for the vault, and then goes ONE LEVEL DOWN and shows
+  //     that employee A cannot reach employee B's documents inside tenant A.
+  //
+  //     It also proves the VERIFICATION LOCK at the database layer: a
+  //     VERIFIED document cannot be written without a real provider id, not
+  //     even by raw SQL. That is the lock that makes the seam incapable of
+  //     claiming a verification nobody performed.
+  console.log('\nDOCUMENT VAULT');
+  {
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    await setTenant(tenantA);
+
+    // The requirement catalogue is tenant data: one ACTIVE requirement per
+    // document type.
+    await db.query(
+      `INSERT INTO document_requirements (tenant_id, document_type, label, required)
+       VALUES ($1, 'AADHAAR', 'Aadhaar', true)`,
+      [tenantA],
+    );
+    await expectError(
+      () => db.query(
+        `INSERT INTO document_requirements (tenant_id, document_type, label, required)
+         VALUES ($1, 'AADHAAR', 'Aadhaar again', true)`,
+        [tenantA],
+      ),
+      /duplicate key|unique/i,
+      'a tenant cannot have two active requirements for the same document type',
+    );
+
+    // Tenant A cannot stamp a document as tenant B.
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, s3_key, sha256)
+         VALUES ($1, $2, 'PAN', 'UPLOADED', 'documents/x', 'sha')`,
+        [tenantB, a.employee],
+      ),
+      /row-level security/i,
+      'tenant A cannot INSERT a document stamped tenant B (with-check)',
+    );
+
+    // Tenant A cannot attach a document to tenant B's employee.
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, s3_key, sha256)
+         VALUES ($1, $2, 'PAN', 'UPLOADED', 'documents/x', 'sha')`,
+        [tenantA, b.employee],
+      ),
+      /foreign key|row-level security/i,
+      "tenant A cannot attach a document to tenant B's employee",
+    );
+
+    // Tenant A cannot read, update or delete tenant B's documents.
+    {
+      const seen = await db.query(`SELECT count(*)::int AS n FROM employee_documents WHERE tenant_id = $1`, [tenantB]);
+      check(seen.rows[0].n === 0, "tenant A cannot see tenant B's documents");
+      const upd = await db.query(`UPDATE employee_documents SET file_name = 'hacked' WHERE tenant_id = $1`, [tenantB]);
+      check(upd.rowCount === 0, 'tenant A UPDATE on tenant B documents affects 0 rows');
+    }
+
+    // The ledger is append-only, and the application cannot delete a
+    // document at all - in either tenant: a document is evidence, and the
+    // erasure path is the sanctioned privacy workflow.
+    await expectError(
+      () => db.query(`UPDATE employee_document_events SET event = 'UPLOADED' WHERE tenant_id = $1`, [tenantA]),
+      /append-only|permission denied/i,
+      'UPDATE on employee_document_events is rejected',
+    );
+    await expectError(
+      () => db.query(`DELETE FROM employee_documents WHERE tenant_id = $1`, [tenantB]),
+      /permission denied/i,
+      'the application cannot DELETE a document',
+    );
+
+    // THE VERIFICATION LOCK, by raw SQL.
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, verification_status, s3_key, sha256)
+         VALUES ($1, $2, 'PAN', 'UPLOADED', 'VERIFIED', 'documents/x', 'sha')`,
+        [tenantA, a.employee],
+      ),
+      /check constraint/i,
+      'a VERIFIED document cannot be written without a provider id',
+    );
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, verification_status, provider_id, s3_key, sha256)
+         VALUES ($1, $2, 'PAN', 'UPLOADED', 'VERIFIED', 'none', 'documents/x', 'sha')`,
+        [tenantA, a.employee],
+      ),
+      /check constraint/i,
+      "the noop's provider id ('none') cannot verify a document",
+    );
+    await expectError(
+      () => db.query(
+        `INSERT INTO document_verification_evidence (tenant_id, document_id, employee_id, provider_id, outcome)
+         SELECT $1, id, employee_id, 'none', 'VERIFIED' FROM employee_documents WHERE tenant_id = $1 LIMIT 1`,
+        [tenantA],
+      ),
+      /check constraint/i,
+      "evidence from the noop's provider id is refused",
+    );
+
+    // THE EMPLOYEE BOUNDARY, one level down.
+    {
+      const colleague = (
+        await db.query(
+          `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+           VALUES ($1, 'E-A3', 'Employee A3', '1990-01-01', 'MALE', '2024-01-01', $2) RETURNING id`,
+          [tenantA, a.location],
+        )
+      ).rows[0].id;
+      await db.query(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, s3_key, sha256)
+         VALUES ($1, $2, 'PAN', 'UPLOADED', 'documents/y', 'sha')`,
+        [tenantA, colleague],
+      );
+
+      // With employee A in context, the colleague's document is invisible -
+      // even though the query names no employee at all.
+      await db.query(`SELECT set_config('app.employee_id', $1, true)`, [a.employee]);
+      {
+        const { rows } = await db.query(`SELECT employee_id FROM employee_documents`);
+        check(
+          rows.length === 1 && rows[0].employee_id === a.employee,
+          "employee A in context: only employee A's document is visible",
+        );
+      }
+      // With the colleague in context, employee A's document is invisible.
+      await db.query(`SELECT set_config('app.employee_id', $1, true)`, [colleague]);
+      {
+        const { rows } = await db.query(`SELECT employee_id FROM employee_documents`);
+        check(
+          rows.length === 1 && rows[0].employee_id === colleague,
+          "the colleague in context: only the colleague's document is visible",
+        );
+      }
+      // A cross-tenant employee id sees nothing at all.
+      await db.query(`SELECT set_config('app.employee_id', $1, true)`, [b.employee]);
+      {
+        const { rows } = await db.query(`SELECT count(*)::int AS n FROM employee_documents`);
+        check(rows[0].n === 0, "tenant A context + tenant B's employee: no document is visible");
+      }
+      // Clearing the setting restores the administrator's view.
+      await db.query(`SELECT set_config('app.employee_id', '', true)`);
+      {
+        const { rows } = await db.query(`SELECT count(*)::int AS n FROM employee_documents`);
+        check(rows[0].n === 2, `the employee setting cleared: the tenant's documents are whole again (got ${rows[0].n})`);
+      }
+    }
   }
 
   // 2h. Privilege boundaries.

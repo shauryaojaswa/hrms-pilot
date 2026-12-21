@@ -15,6 +15,7 @@ import { BrandingModule } from './branding/branding.module.js';
 import { ComplianceModule } from './compliance/compliance.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { DatabaseModule } from './db/database.module.js';
+import { DocumentsModule } from './documents/documents.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -66,6 +67,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     ReleaseModule,
     AuditModule,
     RateLimitModule,
+    DocumentsModule,
   ],
   providers: [
     // One filter for every module: a validation mistake is 400, unencoded law

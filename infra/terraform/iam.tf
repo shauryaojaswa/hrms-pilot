@@ -124,6 +124,24 @@ data "aws_iam_policy_document" "api" {
     resources = ["${aws_s3_bucket.documents.arn}/payslips/*"]
   }
 
+  # The employee document vault (design §2.2).
+  #
+  # The objects live under `documents/<tenant>/<employee>/<documentId>/<name>`
+  # in the same bucket. The grant is on the PREFIX, not on the bucket: the
+  # api task may read and write employee documents, and nothing else. There
+  # is no lifecycle rule on `documents/` - a prefix that expires is an
+  # evidence that disappears - and the bucket policy still denies any upload
+  # that does not carry the KMS encryption.
+  statement {
+    sid    = "ReadWriteEmployeeDocuments"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+    ]
+    resources = ["${aws_s3_bucket.documents.arn}/documents/*"]
+  }
+
   statement {
     sid    = "UseDocumentsKey"
     effect = "Allow"

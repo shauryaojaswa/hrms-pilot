@@ -30,6 +30,9 @@ import { DeliveryConfigurationError } from './delivery-errors.js';
 /** Every payslip object lives under this prefix. */
 export const PAYSLIP_PREFIX = 'payslips/';
 
+/** Every employee-document object lives under this prefix (design §2.2). */
+export const DOCUMENTS_PREFIX = 'documents/';
+
 export interface StoredObject {
   /** The full object key, tenant prefix included. */
   readonly key: string;
@@ -49,6 +52,24 @@ export interface TenantDocumentStore {
 }
 
 /**
+ * The same store, addressed by PREFIX as well as by tenant.
+ *
+ * The payslip path is the only thing that used `payslips/`, and the key
+ * builder baked that prefix into the class (design §2.2). The employee
+ * document vault needs `documents/<tenant>/<employee>/<documentId>/<name>`,
+ * and it needs it through THIS store - one S3 client, one set of refusals -
+ * rather than through a second client that would have to be audited again.
+ *
+ * The prefix is validated the same way the tenant and the name are: one safe
+ * path segment, and nothing that can climb out of it.
+ */
+export interface TenantObjectStore {
+  readonly name: string;
+  putObject(tenantId: string, prefix: string, name: string, body: Buffer, contentType: string): Promise<StoredObject>;
+  getObject(tenantId: string, prefix: string, name: string): Promise<StoredObjectContent>;
+}
+
+/**
  * A tenant id is a uuid. It becomes a path segment, so it may not contain a
  * separator, a dot or anything else that could change what the key means.
  */
@@ -58,24 +79,53 @@ const TENANT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_NAME = 512;
 
 /**
- * The object key of one tenant's object.
+ * An object prefix: exactly one safe path segment, ending in '/'.
  *
- * The tenant id is validated, the name is validated, and the result is
- * checked against the tenant's own prefix. The last check cannot fail for a
- * name that passed the second one - it is there so that a change to either
- * validator cannot quietly open a hole.
+ * One segment is enough for what this store holds - `payslips/`,
+ * `documents/` - and it removes a whole class of question: a prefix can
+ * never be absolute, can never climb out with '..', and can never name a
+ * second tenant's space.
  */
-export function payslipObjectKey(tenantId: string, name: string): string {
+const PREFIX = /^[A-Za-z0-9_-]+\/$/;
+
+function assertPrefix(prefix: string): string {
+  const value = String(prefix ?? '');
+  if (!PREFIX.test(value)) {
+    throw new Error(`invalid object prefix: '${prefix}'`);
+  }
+  return value;
+}
+
+/**
+ * The object key of one tenant's object under one prefix.
+ *
+ * The tenant id is validated, the prefix is validated, the name is validated,
+ * and the result is checked against the tenant's own prefix. The last check
+ * cannot fail for a name that passed the second one - it is there so that a
+ * change to either validator cannot quietly open a hole.
+ */
+export function tenantObjectKey(tenantId: string, prefix: string, name: string): string {
   const tenant = String(tenantId ?? '').trim();
   if (!TENANT_ID.test(tenant)) {
     throw new Error(`invalid tenant id for an object key: '${tenantId}'`);
   }
+  const safePrefix = assertPrefix(prefix);
   const safeName = assertObjectName(name);
-  const key = `${PAYSLIP_PREFIX}${tenant}/${safeName}`;
-  if (!key.startsWith(`${PAYSLIP_PREFIX}${tenant}/`)) {
+  const key = `${safePrefix}${tenant}/${safeName}`;
+  if (!key.startsWith(`${safePrefix}${tenant}/`)) {
     throw new Error(`refusing an object key outside the tenant prefix: '${key}'`);
   }
   return key;
+}
+
+/**
+ * The object key of one tenant's payslip.
+ *
+ * A wrapper around the general builder, kept so that the payslip path - and
+ * the tests that pin it - do not change.
+ */
+export function payslipObjectKey(tenantId: string, name: string): string {
+  return tenantObjectKey(tenantId, PAYSLIP_PREFIX, name);
 }
 
 /**
@@ -127,7 +177,7 @@ export interface S3DocumentStoreOptions {
  * The key id is the customer-managed key when it is known; without it S3
  * falls back to the bucket's own default key.
  */
-export class S3DocumentStore implements TenantDocumentStore {
+export class S3DocumentStore implements TenantDocumentStore, TenantObjectStore {
   readonly name = 's3';
   private readonly bucket: string;
   private readonly client: S3Client;
@@ -176,6 +226,43 @@ export class S3DocumentStore implements TenantDocumentStore {
 
   async get(tenantId: string, name: string): Promise<StoredObjectContent> {
     const key = payslipObjectKey(tenantId, name);
+    const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    const bytes = await result.Body?.transformToByteArray();
+    return { body: Buffer.from(bytes ?? []), contentType: result.ContentType };
+  }
+
+  /**
+   * The same store, addressed by prefix.
+   *
+   * The encryption is the same: `aws:kms` server-side encryption on every
+   * write, because the bucket policy DENIES an upload that does not carry it
+   * (infra/terraform/s3.tf). There is one client and one set of refusals; a
+   * second store would have to be audited again.
+   */
+  async putObject(
+    tenantId: string,
+    prefix: string,
+    name: string,
+    body: Buffer,
+    contentType: string,
+  ): Promise<StoredObject> {
+    const key = tenantObjectKey(tenantId, prefix, name);
+    const result = await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        // The bucket policy denies an upload without it.
+        ServerSideEncryption: 'aws:kms',
+        SSEKMSKeyId: this.kmsKeyId,
+      }),
+    );
+    return { key, etag: result.ETag };
+  }
+
+  async getObject(tenantId: string, prefix: string, name: string): Promise<StoredObjectContent> {
+    const key = tenantObjectKey(tenantId, prefix, name);
     const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     const bytes = await result.Body?.transformToByteArray();
     return { body: Buffer.from(bytes ?? []), contentType: result.ContentType };

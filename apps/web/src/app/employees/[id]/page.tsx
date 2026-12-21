@@ -83,6 +83,9 @@ export default function EmployeeDetailPage() {
               <Button size="sm" variant="secondary" onClick={() => router.push(`/employees/${id}/tds`)}>
                 TDS
               </Button>
+              <Button size="sm" variant="secondary" onClick={() => router.push(`/employees/${id}/documents`)}>
+                Documents
+              </Button>
             </>
           ) : null
         }
