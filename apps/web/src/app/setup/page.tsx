@@ -32,6 +32,7 @@ const ITEMS: ChecklistItem[] = [
   { key: 'employees', label: 'Employees', href: '/employees', description: 'Everyone on payroll, with their statutory flags.' },
   { key: 'salary', label: 'Salary structures', href: '/employees', description: 'At least one employee needs a salary version before payroll can run.' },
   { key: 'attendance', label: 'Attendance', href: '/attendance', description: 'This month’s sheet needs rows before the period can be locked.' },
+  { key: 'branding', label: 'Company logo', href: '/setup/branding', description: 'The logo on every screen of this tenant — the administrator’s and the employee’s.' },
 ];
 
 function badgeFor(state: CheckState | undefined) {
@@ -97,6 +98,13 @@ export default function SetupPage() {
         return days > 0
           ? { status: 'done', count: days }
           : { status: 'pending', detail: 'No rows this month' };
+      }]);
+
+      probes.push(['branding', async () => {
+        const branding = await api.get<{ logo?: unknown }>('/v1/branding');
+        return branding?.logo
+          ? { status: 'done', count: 1 }
+          : { status: 'pending', detail: 'No logo yet' };
       }]);
 
       await Promise.all(

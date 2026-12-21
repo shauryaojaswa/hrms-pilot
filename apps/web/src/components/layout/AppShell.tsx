@@ -6,6 +6,7 @@ import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
 import { PeriodContext, periodValue } from './PeriodContext';
+import { BrandingProvider, type Branding } from './BrandingContext';
 
 /**
  * The pages that make up the product's public reading surface.
@@ -19,6 +20,13 @@ const PUBLIC = ['/login', '/about', '/contact', '/privacy'];
 
 export interface AppShellProps {
   children: React.ReactNode;
+  /**
+   * The branding to draw, when it is already known.
+   *
+   * The shell loads it itself when it is not given one; a caller that has it
+   * (a server render, a test) can hand it over instead.
+   */
+  branding?: Branding;
 }
 
 /**
@@ -34,7 +42,7 @@ export interface AppShellProps {
  * The children are always rendered, including during SSR. That is the point:
  * the page's own content must reach a reader that never runs a script.
  */
-export function AppShell({ children }: AppShellProps) {
+export function AppShell({ children, branding }: AppShellProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [period, setPeriod] = useState(() => {
@@ -59,7 +67,7 @@ export function AppShell({ children }: AppShellProps) {
   const wrapped = (
     <ToastProvider>
       <PeriodContext.Provider value={periodValue(period, setPeriod)}>
-        {children}
+        <BrandingProvider branding={branding}>{children}</BrandingProvider>
       </PeriodContext.Provider>
     </ToastProvider>
   );
@@ -69,13 +77,15 @@ export function AppShell({ children }: AppShellProps) {
   return (
     <ToastProvider>
       <PeriodContext.Provider value={periodValue(period, setPeriod)}>
-        <div className="min-h-screen flex">
-          <Sidebar />
-          <div className="flex-1 flex flex-col min-w-0">
-            <TopBar tenantName={tenantName} userName={userName} period={period} onPeriodChange={setPeriod} />
-            <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
+        <BrandingProvider branding={branding}>
+          <div className="min-h-screen flex">
+            <Sidebar />
+            <div className="flex-1 flex flex-col min-w-0">
+              <TopBar tenantName={tenantName} userName={userName} period={period} onPeriodChange={setPeriod} />
+              <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
+            </div>
           </div>
-        </div>
+        </BrandingProvider>
       </PeriodContext.Provider>
     </ToastProvider>
   );

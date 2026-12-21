@@ -88,12 +88,41 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
     const rowNo = idx + 2;
     const code = col(rec, 'Employee Code', 'EmpCode', 'EmployeeCode', 'Code', 'employee_code', 'code');
     if (!code) { errors.push({ row: rowNo, message: 'missing employee_code' }); return; }
-    if (!employeesMap.has(code)) {
-      const name = col(rec, 'Employee Name', 'Name', 'employee_name');
-      const doj = col(rec, 'DOJ', 'Date of Joining', 'date_of_joining');
-      const dob = col(rec, 'DOB', 'Date of Birth', 'date_of_birth');
-      const gender = col(rec, 'Gender', 'gender');
-      const state = col(rec, 'State', 'State Code', 'state_code');
+
+    const name = col(rec, 'Employee Name', 'Name', 'employee_name');
+    const doj = col(rec, 'DOJ', 'Date of Joining', 'date_of_joining');
+    const dob = col(rec, 'DOB', 'Date of Birth', 'date_of_birth');
+    const gender = col(rec, 'Gender', 'gender');
+    const state = col(rec, 'State', 'State Code', 'state_code');
+    const ctcRaw = col(rec, 'CTC', 'Annual CTC', 'ctc', 'ctc_paise');
+    const accountNumber = col(rec, 'Account Number', 'AccountNumber', 'account_number', 'accountNumber');
+    const ifsc = col(rec, 'IFSC Code', 'IFSC', 'ifsc', 'ifsc_code', 'IFSCCode');
+    const regimeRaw = col(rec, 'Regime', 'regime', 'Tax Regime', 'tax_regime');
+    const fyRaw = col(rec, 'Financial Year', 'financial_year', 'FY', 'fy');
+    const rentRaw = col(rec, 'Declared Rent', 'hra_monthly_rent_paisa', 'HRA Rent', 'rent', 'hra_monthly_rent');
+    const childrenRaw = col(rec, 'Children Count', 'children_count', 'Children', 'children');
+    const prevIncomeRaw = col(rec, 'Previous Employer Income', 'previous_employer_income_paisa', 'Prev Employer Income', 'prev_employer_income');
+    const prevTdsRaw = col(rec, 'Previous Employer TDS', 'previous_employer_tds_paisa', 'Prev Employer TDS', 'prev_employer_tds');
+    const npsRaw = col(rec, 'Employer NPS', 'annual_employer_nps_paisa', 'NPS Contribution', 'employer_nps');
+    const cityRaw = col(rec, 'HRA City', 'hra_city', 'City', 'city');
+    const claimsRaw = col(rec, 'Annual Claims', 'annual_claims', 'Claims', 'claims');
+    const hasTds = regimeRaw || fyRaw || rentRaw || childrenRaw || prevIncomeRaw || prevTdsRaw || npsRaw || claimsRaw ||
+      col(rec, 'Section 80C', 'section_80c', '80C', 'section80CPaise');
+
+    // A row that carries NO employee detail is an ATTENDANCE row: it NAMES an
+    // employee, it does not DESCRIBE one.
+    //
+    // This is where a phantom employee used to be born. The importer created
+    // an employee for every code it saw, so a mistyped code in an attendance
+    // sheet - one character off - matched nobody, so the importer invented
+    // somebody, and the invented somebody then joined the payroll with a name
+    // made of the code. An attendance row creates NOBODY: its code must match
+    // an employee that already exists, or the API reports the row as an error
+    // (naming the row) and writes nothing.
+    const describesAnEmployee =
+      Boolean(name || doj || dob || gender || state || ctcRaw || accountNumber || ifsc || hasTds);
+
+    if (!employeesMap.has(code) && describesAnEmployee) {
       const emp: any = { employeeCode: code, employee_code: code };
       if (name) emp.name = name;
       if (doj) { emp.dateOfJoining = doj; emp.date_of_joining = doj; }
@@ -104,7 +133,6 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
 
       // The annual CTC, in rupees, becomes a paise salary version. Without it
       // the employee has no salary and cannot be paid.
-      const ctcRaw = col(rec, 'CTC', 'Annual CTC', 'ctc', 'ctc_paise');
       if (ctcRaw) {
         // Exactly, with BigInt: a float would lose a paisa on a large CTC.
         const ctcPaise = isPaiseColumn(colKey(rec, 'CTC', 'Annual CTC', 'ctc', 'ctc_paise'))
@@ -128,9 +156,7 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
       }
 
       // Bank account (optional). Never fabricate: require IFSC if a number is given.
-      const accountNumber = col(rec, 'Account Number', 'AccountNumber', 'account_number', 'accountNumber');
       if (accountNumber) {
-        const ifsc = col(rec, 'IFSC Code', 'IFSC', 'ifsc', 'ifsc_code', 'IFSCCode');
         const holder = col(rec, 'Account Holder', 'AccountHolder', 'account_holder', 'accountHolder') || name || code;
         if (!ifsc) {
           errors.push({ row: rowNo, message: `bank account for ${code} has no IFSC code` });
@@ -154,17 +180,6 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
       }
 
       // TDS declaration (optional). Validate lazily in service; here just shape.
-      const regimeRaw = col(rec, 'Regime', 'regime', 'Tax Regime', 'tax_regime');
-      const fyRaw = col(rec, 'Financial Year', 'financial_year', 'FY', 'fy');
-      const rentRaw = col(rec, 'Declared Rent', 'hra_monthly_rent_paisa', 'HRA Rent', 'rent', 'hra_monthly_rent');
-      const childrenRaw = col(rec, 'Children Count', 'children_count', 'Children', 'children');
-      const prevIncomeRaw = col(rec, 'Previous Employer Income', 'previous_employer_income_paisa', 'Prev Employer Income', 'prev_employer_income');
-      const prevTdsRaw = col(rec, 'Previous Employer TDS', 'previous_employer_tds_paisa', 'Prev Employer TDS', 'prev_employer_tds');
-      const npsRaw = col(rec, 'Employer NPS', 'annual_employer_nps_paisa', 'NPS Contribution', 'employer_nps');
-      const cityRaw = col(rec, 'HRA City', 'hra_city', 'City', 'city');
-      const claimsRaw = col(rec, 'Annual Claims', 'annual_claims', 'Claims', 'claims');
-      const hasTds = regimeRaw || fyRaw || rentRaw || childrenRaw || prevIncomeRaw || prevTdsRaw || npsRaw || claimsRaw ||
-        col(rec, 'Section 80C', 'section_80c', '80C', 'section80CPaise');
       if (hasTds) {
         const tds: any = { employeeCode: code, employee_code: code };
         // A declaration with an unreadable amount is NOT carried forward: the
@@ -260,6 +275,10 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
           otMinutes: ot, ot_minutes: ot,
           firstIn, first_in: firstIn,
           lastOut, last_out: lastOut,
+          // The row of the FILE this day came from. An attendance row that
+          // matches no employee is reported to the operator by its row, so
+          // the row has to travel with it.
+          row: rowNo,
         });
       }
     }

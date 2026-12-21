@@ -1,6 +1,8 @@
 ﻿import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { DayStatus } from '@hrms/payroll-engine';
+import { readSheetContents, type SheetContents } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { isDateString, isUuid } from '../common/validation.js';
 
@@ -60,6 +62,23 @@ export interface CreateRegularizationRequest {
   workedMinutes: number;
   otMinutes?: number;
   reason: string;
+}
+
+/**
+ * What an attendance import did.
+ *
+ * `inserted` - day rows that did not exist.
+ * `updated`   - day rows whose value CHANGED (a corrected cell, not a
+ *               duplicate). The import is an upsert, so a correction lands.
+ * `duplicates`- day rows that were already there and said the same thing.
+ * `rejected`  - rows that were refused, each with a reason naming the row.
+ */
+export interface AttendanceImportResult {
+  inserted: number;
+  updated: number;
+  duplicates: number;
+  rejected: number;
+  errors: { row: number; message: string }[];
 }
 
 @Injectable()
@@ -150,89 +169,320 @@ export class AttendanceService {
     });
   }
 
-  async importCsv(context: TenantContext, csv: string): Promise<{ inserted: number; duplicates: number; rejected: number; errors: { row: number; message: string }[] }> {
-    const parsed = parseCsvLocal(csv);
-    const headers = parsed.headers;
-    const records = parsed.records;
+  async importCsv(context: TenantContext, csv: string): Promise<AttendanceImportResult> {
+    const { headers, records } = parseCsvLocal(csv);
+    return this.importRecords(context, headers, records);
+  }
 
-    // validate header
-    const lower = headers.map((h) => h.toLowerCase());
-    if (!lower.includes('employee_code') && !lower.includes('employee code') && !lower.includes('employeecode')) {
-      throw new BadRequestException('CSV header must contain employee_code');
+  /**
+   * The same import, from a real workbook.
+   *
+   * The workbook is read into the SAME records the CSV parser produces, so
+   * from there the two are one implementation: the same column mappings, the
+   * same validation, the same counts, the same errors - and the same refusal
+   * to create an employee that does not exist.
+   */
+  async importXlsx(context: TenantContext, workbook: Buffer): Promise<AttendanceImportResult> {
+    if (!Buffer.isBuffer(workbook) || workbook.length === 0) {
+      throw new BadRequestException('an .xlsx body is required (send the workbook itself)');
     }
-    if (!lower.includes('date')) throw new BadRequestException('CSV header must contain date');
-    if (!lower.includes('status')) throw new BadRequestException('CSV header must contain status');
+    let contents: SheetContents;
+    try {
+      contents = await readSheetContents(workbook);
+    } catch (error) {
+      throw new BadRequestException(
+        `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return this.importRecords(context, contents.headers, contents.records);
+  }
 
-    // employee code lookup
-    const codeToId = new Map<string, string>();
+  /**
+   * The attendance import itself.
+   *
+   * THE RULE: an attendance file creates NOBODY. Every row is matched against
+   * the employees the tenant already has, by their employee code, and a row
+   * that matches none is an ERROR naming the row - not a new employee.
+   *
+   * The generic importer (`POST /v1/importers/:source`) creates employees on
+   * purpose: that is how 200 employees arrive at once. But an ATTENDANCE file
+   * is not an employee file, and a mistyped code in it must not become a
+   * person who then joins the payroll. The employee master is the only place
+   * an employee may be created.
+   *
+   * The write is an UPSERT, not `DO NOTHING`: a corrected cell used to be
+   * skipped silently, which is how a wrong day stayed wrong for a whole
+   * month. A locked day may only be unlocked (the database says so), so a row
+   * that touches one is refused, naming the day.
+   */
+  private async importRecords(
+    context: TenantContext,
+    headers: string[],
+    records: Record<string, string>[],
+  ): Promise<AttendanceImportResult> {
+    // The header decides which columns the file carries. The names are
+    // compared with the spaces and underscores removed, so "Employee Code",
+    // "employee_code" and "EmployeeCode" are the same column.
+    const normalised = headers.map((header) => header.trim().toLowerCase().replace(/[\s_]/g, ''));
+    const hasColumn = (name: string): boolean => normalised.includes(name);
+    if (!hasColumn('employeecode')) {
+      throw new BadRequestException('the file header must contain employee_code');
+    }
+    if (!hasColumn('date')) {
+      throw new BadRequestException('the file header must contain date');
+    }
+    if (!hasColumn('status')) {
+      throw new BadRequestException('the file header must contain status');
+    }
+
     const errors: { row: number; message: string }[] = [];
     let inserted = 0;
+    let updated = 0;
     let duplicates = 0;
     let rejected = 0;
 
-    // Preload employees
+    // The codes the file names, resolved against the employees that ALREADY
+    // EXIST. Nothing is created here.
     const codes = new Set<string>();
-    for (const rec of records) {
-      const c = getField(rec, 'employee_code', 'employee code', 'employeecode');
-      if (c) codes.add(c);
+    for (const record of records) {
+      const code = getField(record, 'employee_code', 'employee code', 'employeecode');
+      if (code) codes.add(code);
     }
-    await this.db.withTenant(context.tenantId, async (client) => {
-      if (codes.size > 0) {
+    const codeToId = new Map<string, string>();
+    if (codes.size > 0) {
+      await this.db.withTenant(context.tenantId, async (client) => {
         const { rows } = await client.query<{ id: string; employee_code: string }>(
-          `SELECT id, employee_code FROM employees WHERE employee_code = ANY($1::text[])`,
-          [[...codes]],
+          `SELECT id, employee_code FROM employees
+            WHERE tenant_id = $1 AND employee_code = ANY($2::text[])`,
+          [context.tenantId, [...codes]],
         );
-        for (const r of rows) codeToId.set(r.employee_code, r.id);
+        for (const row of rows) codeToId.set(row.employee_code, row.id);
+      });
+    }
+
+    // Every row is checked before anything is written: one bad row must not
+    // take the rest of the file with it.
+    interface DayToWrite {
+      row: number;
+      employeeCode: string;
+      employeeId: string;
+      date: string;
+      status: DayStatus;
+      workedMinutes: number;
+      otMinutes: number;
+      firstIn: string | null;
+      lastOut: string | null;
+    }
+    const toWrite: DayToWrite[] = [];
+    const claimed = new Map<string, number>();
+
+    records.forEach((record, index) => {
+      // The header is row 1, so the first record is row 2.
+      const rowNo = index + 2;
+      const code = getField(record, 'employee_code', 'employee code', 'employeecode');
+      const date = getField(record, 'date');
+      const statusRaw = getField(record, 'status');
+      if (!code) { errors.push({ row: rowNo, message: 'missing employee_code' }); rejected++; return; }
+      if (!date) { errors.push({ row: rowNo, message: 'missing date' }); rejected++; return; }
+      if (!statusRaw) { errors.push({ row: rowNo, message: 'missing status' }); rejected++; return; }
+
+      const employeeId = codeToId.get(code);
+      if (!employeeId) {
+        errors.push({
+          row: rowNo,
+          message:
+            `unknown employee_code "${code}" - no employee of this tenant carries that code. ` +
+            'The row was NOT imported and no employee was created.',
+        });
+        rejected++;
+        return;
       }
+      if (!saneDate(date)) { errors.push({ row: rowNo, message: `invalid date "${date}"` }); rejected++; return; }
+
+      // The engine's exact vocabulary. "Present " or "P" is a row error, not
+      // a guess: a guess about a day is a guess about a day's pay.
+      const status = statusRaw.trim().toUpperCase() as DayStatus;
+      if (!isValidDayStatus(status)) {
+        errors.push({ row: rowNo, message: `unknown status "${statusRaw}"` });
+        rejected++;
+        return;
+      }
+
+      const workedRaw = getField(record, 'worked_minutes', 'worked minutes', 'workedminutes');
+      const otRaw = getField(record, 'ot_minutes', 'ot minutes', 'otminutes');
+      const workedMinutes = workedRaw === '' ? 0 : Number(workedRaw);
+      const otMinutes = otRaw === '' ? 0 : Number(otRaw);
+      if (!Number.isInteger(workedMinutes) || workedMinutes < 0) {
+        errors.push({ row: rowNo, message: `invalid worked_minutes "${workedRaw}"` });
+        rejected++;
+        return;
+      }
+      if (!Number.isInteger(otMinutes) || otMinutes < 0) {
+        errors.push({ row: rowNo, message: `invalid ot_minutes "${otRaw}"` });
+        rejected++;
+        return;
+      }
+
+      const firstInRaw = getField(record, 'first_in', 'first in', 'firstin');
+      const lastOutRaw = getField(record, 'last_out', 'last out', 'lastout');
+      const firstIn = firstInRaw ? localTimeOn(date, firstInRaw) : null;
+      if (firstInRaw && !firstIn) {
+        errors.push({ row: rowNo, message: `invalid first_in "${firstInRaw}" (expected HH:mm)` });
+        rejected++;
+        return;
+      }
+      const lastOut = lastOutRaw ? localTimeOn(date, lastOutRaw) : null;
+      if (lastOutRaw && !lastOut) {
+        errors.push({ row: rowNo, message: `invalid last_out "${lastOutRaw}" (expected HH:mm)` });
+        rejected++;
+        return;
+      }
+
+      // Two rows for the same employee and date is an operator mistake, and a
+      // mistake that silently picks a winner is a mistake that is paid for.
+      const key = `${employeeId}|${date}`;
+      const firstRow = claimed.get(key);
+      if (firstRow !== undefined) {
+        errors.push({
+          row: rowNo,
+          message: `the file carries two rows for ${code} on ${date} (the first is row ${firstRow})`,
+        });
+        rejected++;
+        return;
+      }
+      claimed.set(key, rowNo);
+      toWrite.push({
+        row: rowNo,
+        employeeCode: code,
+        employeeId,
+        date,
+        status,
+        workedMinutes,
+        otMinutes,
+        firstIn,
+        lastOut,
+      });
     });
 
-    // process rows
-    for (let i = 0; i < records.length; i++) {
-      const rec = records[i]!;
-      const rowNo = i + 2;
-      const code = getField(rec, 'employee_code', 'employee code', 'employeecode');
-      const date = getField(rec, 'date');
-      const statusRaw = getField(rec, 'status');
-      if (!code) { errors.push({ row: rowNo, message: 'missing employee_code' }); rejected++; continue; }
-      if (!date) { errors.push({ row: rowNo, message: 'missing date' }); rejected++; continue; }
-      if (!statusRaw) { errors.push({ row: rowNo, message: 'missing status' }); rejected++; continue; }
-      const empId = codeToId.get(code);
-      if (!empId) { errors.push({ row: rowNo, message: `unknown employee_code "${code}"` }); rejected++; continue; }
-      if (!saneDate(date)) { errors.push({ row: rowNo, message: `invalid date "${date}"` }); rejected++; continue; }
-      if (!isValidDayStatus(statusRaw.toUpperCase() as any) && !isValidDayStatus(statusRaw as any)) {
-        // try map? statuses must be exact DayStatus; but allow case-insensitive match to allowed
-        const upper = statusRaw.toUpperCase();
-        if (!(DAY_STATUSES as string[]).includes(upper)) {
-          errors.push({ row: rowNo, message: `unknown status "${statusRaw}"` }); rejected++; continue;
-        }
-      }
-      const status = statusRaw.toUpperCase() as DayStatus;
-      const workedStr = getField(rec, 'worked_minutes', 'worked minutes', 'workedminutes');
-      const otStr = getField(rec, 'ot_minutes', 'ot minutes', 'otminutes');
-      const workedMinutes = workedStr === '' ? 0 : Number(workedStr);
-      const otMinutes = otStr === '' ? 0 : Number(otStr);
-      if (!Number.isInteger(workedMinutes) || workedMinutes < 0) { errors.push({ row: rowNo, message: `invalid worked_minutes "${workedStr}"` }); rejected++; continue; }
-      if (!Number.isInteger(otMinutes) || otMinutes < 0) { errors.push({ row: rowNo, message: `invalid ot_minutes "${otStr}"` }); rejected++; continue; }
-      const firstIn = getField(rec, 'first_in', 'first in', 'firstin') || null;
-      const lastOut = getField(rec, 'last_out', 'last out', 'lastout') || null;
-
-      // insert
-      const res = await this.db.withTenant(context.tenantId, async (client) => {
-        const r = await client.query<{ id: string }>(
-          `INSERT INTO attendance_days
-             (tenant_id, employee_id, day_date, status, first_in_at, last_out_at, worked_minutes, ot_minutes, computed_version, computed_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'import',now())
-           ON CONFLICT (tenant_id, employee_id, day_date) DO NOTHING
-           RETURNING id`,
-          [context.tenantId, empId, date, status, firstIn, lastOut, workedMinutes, otMinutes],
+    if (toWrite.length > 0) {
+      await this.db.withTenant(context.tenantId, async (client) => {
+        // What the tenant already has for these employees and dates: the
+        // locked days (which may not be changed) and the values before the
+        // import (which the audit names).
+        const employeeIds = [...new Set(toWrite.map((day) => day.employeeId))];
+        const dates = toWrite.map((day) => day.date).sort();
+        const { rows: existing } = await client.query<{
+          employee_id: string;
+          day_date: string;
+          status: string;
+          worked_minutes: number;
+          ot_minutes: number;
+          first_in_at: string | null;
+          last_out_at: string | null;
+          locked_at: string | null;
+        }>(
+          `SELECT employee_id, day_date, status, worked_minutes, ot_minutes,
+                  first_in_at, last_out_at, locked_at
+             FROM attendance_days
+            WHERE tenant_id = $1
+              AND employee_id = ANY($2::uuid[])
+              AND day_date BETWEEN $3::date AND $4::date`,
+          [context.tenantId, employeeIds, dates[0], dates[dates.length - 1]],
         );
-        return r.rowCount ?? 0;
+        const before = new Map<string, (typeof existing)[number]>();
+        for (const row of existing) before.set(`${row.employee_id}|${row.day_date}`, row);
+
+        const changed: { employeeCode: string; date: string; from: string | null; to: string }[] = [];
+
+        for (const day of toWrite) {
+          const key = `${day.employeeId}|${day.date}`;
+          const previous = before.get(key);
+          if (previous && previous.locked_at) {
+            errors.push({
+              row: day.row,
+              message:
+                `the day ${day.date} for ${day.employeeCode} is locked - a locked day may only be ` +
+                'unlocked, so the row was NOT imported',
+            });
+            rejected++;
+            continue;
+          }
+
+          // One statement: a new day is inserted, a changed day is updated, and
+          // an unchanged day is left alone. `xmax = 0` is how a row that was
+          // INSERTED tells itself apart from one that was UPDATED.
+          const written = await client.query<{ inserted: boolean }>(
+            `INSERT INTO attendance_days
+               (tenant_id, employee_id, day_date, status, first_in_at, last_out_at,
+                worked_minutes, ot_minutes, computed_version, computed_at)
+             VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, 'import', now())
+             ON CONFLICT (tenant_id, employee_id, day_date) DO UPDATE SET
+               status = EXCLUDED.status,
+               first_in_at = EXCLUDED.first_in_at,
+               last_out_at = EXCLUDED.last_out_at,
+               worked_minutes = EXCLUDED.worked_minutes,
+               ot_minutes = EXCLUDED.ot_minutes,
+               computed_version = 'import',
+               computed_at = now()
+             WHERE (attendance_days.status, attendance_days.worked_minutes, attendance_days.ot_minutes,
+                    attendance_days.first_in_at, attendance_days.last_out_at)
+                   IS DISTINCT FROM
+                   (EXCLUDED.status, EXCLUDED.worked_minutes, EXCLUDED.ot_minutes,
+                    EXCLUDED.first_in_at, EXCLUDED.last_out_at)
+             RETURNING (xmax = 0) AS inserted`,
+            [
+              context.tenantId,
+              day.employeeId,
+              day.date,
+              day.status,
+              day.firstIn,
+              day.lastOut,
+              day.workedMinutes,
+              day.otMinutes,
+            ],
+          );
+
+          if (written.rowCount === 0) {
+            // The row was already there and says the same thing.
+            duplicates += 1;
+            continue;
+          }
+          if (written.rows[0]!.inserted) {
+            inserted += 1;
+            continue;
+          }
+          updated += 1;
+          changed.push({
+            employeeCode: day.employeeCode,
+            date: day.date,
+            from: previous ? `${previous.status}` : null,
+            to: day.status,
+          });
+        }
+
+        // A day that changed is money that changed: the audit row is written
+        // in the SAME transaction as the change, so the two cannot drift.
+        if (changed.length > 0) {
+          await writeAuditLog(client, {
+            tenantId: context.tenantId,
+            actorId: context.userId,
+            action: 'attendance.import.applied',
+            entity: 'attendance_import',
+            entityId: null,
+            before: null,
+            after: {
+              inserted,
+              updated,
+              duplicates,
+              changed: changed.slice(0, 100),
+              changedCount: changed.length,
+            },
+          });
+        }
       });
-      if (res === 0) duplicates++;
-      else inserted++;
     }
 
-    return { inserted, duplicates, rejected, errors };
+    return { inserted, updated, duplicates, rejected, errors };
   }
 
   async getPunches(context: TenantContext, employeeId: string, from: string, to: string) {
@@ -700,8 +950,15 @@ function countDays(start: string, end: string): number {
   return Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
 }
 
+/**
+ * The rows of a CSV.
+ *
+ * A row that is entirely empty is NOT a record: a file usually ends with a
+ * few of them, and a workbook drops them too - so the two formats number
+ * their rows the same way and the same file gives the same answer whichever
+ * way it arrives.
+ */
 function parseCsvLocal(csv: string): { headers: string[]; records: Record<string, string>[] } {
-  // robust csv parse
   const rows = parseCsvRaw(csv);
   if (rows.length === 0) return { headers: [], records: [] };
   const headers = rows[0]!.map((h) => h.trim());
@@ -709,7 +966,7 @@ function parseCsvLocal(csv: string): { headers: string[]; records: Record<string
     const rec: Record<string, string> = {};
     headers.forEach((h, idx) => { rec[h] = (r[idx] ?? '').trim(); });
     return rec;
-  });
+  }).filter((rec) => Object.values(rec).some((value) => value !== ''));
   return { headers, records };
 }
 
@@ -739,6 +996,30 @@ function parseCsvRaw(text: string): string[][] {
   if (field !== '' || row.length > 0) { row.push(field); rows.push(row); }
   while (rows.length > 0 && rows[rows.length - 1]!.every((c) => c.trim() === '')) rows.pop();
   return rows;
+}
+
+/**
+ * A punch time on a day, as the timestamp the database stores.
+ *
+ * A file says "09:12"; the column is a timestamp. India is a single time
+ * zone (UTC+05:30, no daylight saving), so the local wall-clock time of a
+ * work location is that offset - the conversion is exact, and it is the
+ * conversion the attendance sheet makes too.
+ *
+ * Returns null for a time that is not a time, so the caller can refuse the
+ * ROW instead of writing a wrong punch.
+ */
+function localTimeOn(day: string, time: string): string | null {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(time).trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3] ?? '0');
+  if (hours > 23 || minutes > 59 || seconds > 59) return null;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return `${day}T${hh}:${mm}:${ss}+05:30`;
 }
 
 export function summarizeAttendanceDays(days: { status: DayStatus; otMinutes: number }[]): {

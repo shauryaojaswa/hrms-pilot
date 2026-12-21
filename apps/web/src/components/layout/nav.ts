@@ -32,6 +32,7 @@ export const NAV: NavItem[] = [
   { href: '/audit', label: 'Audit trail', roles: ['payroll.view'] },
   { href: '/self', label: 'My details' },
   { href: '/setup', label: 'Setup', roles: ['hr.write'] },
+  { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'] },
   { href: '/admin', label: 'Admin', roles: ['hr.write'] },
 ];
 

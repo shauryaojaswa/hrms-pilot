@@ -11,6 +11,7 @@ import { AttendanceModule } from './attendance/attendance.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { BankModule } from './bank/bank.module.js';
+import { BrandingModule } from './branding/branding.module.js';
 import { ComplianceModule } from './compliance/compliance.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { DatabaseModule } from './db/database.module.js';
@@ -55,6 +56,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     TdsModule,
     ExportsModule,
     BankModule,
+    BrandingModule,
     ComplianceModule,
     DevicesModule,
     ReconciliationModule,

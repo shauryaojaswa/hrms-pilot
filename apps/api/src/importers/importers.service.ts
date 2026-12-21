@@ -291,7 +291,22 @@ export class ImportersService {
       for (const day of result.attendanceDays) {
         const code = String(day.employeeCode ?? day.employee_code ?? '').trim();
         const employeeId = employeeIdByCode.get(code);
-        if (!employeeId) continue;
+        if (!employeeId) {
+          // An attendance row that matches no employee is a ROW ERROR, not a
+          // silent skip and never a new employee. A mistyped code used to
+          // become a person here: the importer created an employee for every
+          // code it saw, so one character off in a sheet produced somebody
+          // who then joined the payroll. The employee master is the only place
+          // an employee may be created, and this row names the file row that
+          // has to be fixed.
+          errors.push({
+            row: Number(day.row ?? 0),
+            message:
+              `attendance for "${code}" matches no employee - the row was NOT imported ` +
+              'and no employee was created. Fix the employee_code in the file.',
+          });
+          continue;
+        }
         const written = await client.query(
           `INSERT INTO attendance_days
              (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version)

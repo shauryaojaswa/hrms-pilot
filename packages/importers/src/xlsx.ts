@@ -73,3 +73,26 @@ export async function importXlsx(data: Buffer | ArrayBuffer | Uint8Array): Promi
   const rows = await readSheet(data);
   return importRecords(sheetToRecords(rows));
 }
+
+/**
+ * The rows of a sheet, with the header row kept apart.
+ *
+ * The attendance import needs the HEADER to say which columns the file
+ * carries, and the RECORDS to be read exactly as the CSV import reads them -
+ * one shape, two file formats. A workbook that says "Employee Code" and a CSV
+ * that says "employee_code" are the same file to the importer.
+ */
+export interface SheetContents {
+  headers: string[];
+  records: Record<string, string>[];
+}
+
+export async function readSheetContents(
+  data: Buffer | ArrayBuffer | Uint8Array,
+): Promise<SheetContents> {
+  const rows = await readSheet(data);
+  return {
+    headers: (rows[0] ?? []).map((header) => cellToString(header)),
+    records: sheetToRecords(rows),
+  };
+}

@@ -57,6 +57,9 @@ export function importKeka(csv: string): ImportResult {
           otMinutes: ot, ot_minutes: ot,
           firstIn, first_in: firstIn,
           lastOut, last_out: lastOut,
+          // The row of the file this day came from, so an attendance row that
+          // matches no employee can be reported by its row.
+          row: rowNo,
         });
       }
     }

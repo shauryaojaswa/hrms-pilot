@@ -90,7 +90,8 @@ previousEmployerIncomePaise?, previousEmployerTdsPaise?, annualEmployerNpsPaise?
 ```
 GET    /v1/attendance/sheet?employeeId=&periodStart=&periodEnd=   → { days: AttendanceDay[], summary }
 POST   /v1/attendance/days           (hr.write) → { written: n }
-POST   /v1/attendance/import         (hr.write) → { inserted, duplicates, rejected, errors[] }
+POST   /v1/attendance/import         (hr.write) → { inserted, updated, duplicates, rejected, errors[] }
+POST   /v1/attendance/import/xlsx    (hr.write) → { inserted, updated, duplicates, rejected, errors[] }
 GET    /v1/attendance/punches?employeeId=&from=&to=
 POST   /v1/attendance/lock           (hr.write) → { locked: n }
 ```
@@ -100,7 +101,21 @@ POST   /v1/attendance/lock           (hr.write) → { locked: n }
 PAID_LEAVE | LOP_LEAVE | ON_DUTY | WFH | MATERNITY`. Do NOT invent other values.
 `POST /v1/attendance/import` accepts `multipart/form-data` with a CSV file; the CSV has a header row
 with at least `employee_code,date,status` and optional `worked_minutes,ot_minutes,first_in,last_out`.
+`POST /v1/attendance/import/xlsx` accepts the same file as a real `.xlsx` workbook (multipart
+`file` part, or the workbook as the request body) and reaches the SAME rows, the SAME validation and
+the SAME counts as the CSV - one implementation, two file formats.
 `POST /v1/attendance/days` body: `{ days: [{ employeeId, date, status, workedMinutes, otMinutes }] }`.
+
+**An attendance file creates NO employee.** Every row is matched against the employees the tenant
+already has, by their `employee_code`; a row that matches none is an ERROR naming the row
+(`{ row, message }`), and the employee master is the only place an employee may be created. The
+generic importer (`POST /v1/importers/:source`) creates employees on purpose - that is how 200
+employees arrive at once - but an ATTENDANCE row never creates one, in either importer.
+
+The import is an UPSERT: a day that was not there is `inserted`, a day whose value CHANGED is
+`updated` (and is audited, in the same transaction as the change), and a day that was already there
+and says the same thing is `duplicates`. A LOCKED day may only be unlocked, so a row that touches
+one is refused, naming the day.
 
 ## Payroll
 
@@ -265,6 +280,38 @@ tenants through `claim_pending_notifications` (0054) - the one cross-tenant door
 shape as `claim_next_job` - and delivers each one inside that tenant's own transaction,
 where row-level security applies. A notification is therefore never read, sent or marked
 in another tenant's context.
+
+## Branding
+
+```
+GET    /v1/branding             → { tenantName, logo }
+GET    /v1/branding/logo        → the logo's bytes (image/png | image/jpeg)
+PUT    /v1/branding/logo        (hr.write, unrestricted scope) → { tenantName, logo }
+DELETE /v1/branding/logo        (hr.write, unrestricted scope) → { tenantName, logo }
+```
+
+`logo { name, key, fileName, contentType, sha256, sizeBytes, width, height, uploadedAt }` or `null`
+when the tenant has no logo.
+
+**The READ is open to every principal of the tenant** - the administrator AND the employee bound to
+their own record. An employee looking at their own payslip sees their employer's logo exactly as
+the administrator does, and the web app draws it in the ONE shell both ends share.
+
+**The WRITE is a tenant-wide setting**, so it needs `hr.write` and an unrestricted scope (no
+employee binding, no entity binding) - the same rule the tenant administration API applies. It is
+audited in the same transaction as the row it describes.
+
+An upload is checked BEFORE a byte of it is stored: the type is decided by the **magic bytes**
+(not by what the client says it is), SVG is refused (it can carry script), the size is capped at
+200 KB, the dimensions are read out of the file and capped (a 200 KB file can claim to be
+100000x100000), and the file name may not be a path - a name that could climb out of the tenant's
+prefix is REFUSED, not repaired. A file that fails any of these is refused and NOTHING is stored.
+
+The bytes live in the documents bucket, under the tenant's own prefix, through the ONE
+tenant-scoped object store this product has (`apps/api/src/release/s3-document-store.ts`): the key
+is `payslips/<tenant>/branding/<file>`, SSE-KMS on every write, and the store's own refusals
+apply to the name. The reference to the object lives in the tenant's `tenant_settings` row under
+the key `branding.logo` (effective-dated, like every other tenant setting in this product).
 
 ## Health
 

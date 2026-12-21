@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { clearDevContext, AUTH_MODE, getDevContext } from '@/lib/api';
 import { logout } from '@/lib/session.client';
 import { visibleNav, isActive } from './nav';
+import { BrandMark } from './BrandMark';
 
 export interface TopBarProps {
   tenantName?: string;
@@ -44,7 +45,9 @@ export function TopBar({ tenantName = 'Tenant', userName = 'User', period, onPer
         >
           ☰
         </button>
-        <div className="text-sm font-semibold md:hidden">HRMS</div>
+        <div className="md:hidden">
+          <BrandMark className="text-sm" />
+        </div>
         <div className="hidden sm:block text-sm font-medium">{tenantName}</div>
         <div className="spacer" />
         {period !== undefined && onPeriodChange && (

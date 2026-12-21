@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { Body, BadRequestException, Controller, Get, Headers, Inject, Param, Post, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { toJsonSafe } from '../common/serialize.js';
@@ -6,6 +7,26 @@ import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { AttendanceService } from './attendance.service.js';
+
+/**
+ * The most a workbook may weigh on the way in.
+ *
+ * The service refuses a file that is not a sane size anyway; this bound stops
+ * a huge upload being held in memory before anyone has looked at it.
+ */
+const MAX_ATTENDANCE_UPLOAD = 5 * 1024 * 1024;
+
+/**
+ * The bytes of the workbook, wherever they arrived.
+ *
+ * A multipart upload puts them in the file part; a raw request body puts
+ * them in the body. Both are the same workbook.
+ */
+function workbookBytes(file?: { buffer?: Buffer }, body?: unknown): Buffer | null {
+  if (file?.buffer && file.buffer.length > 0) return file.buffer;
+  if (Buffer.isBuffer(body) && body.length > 0) return body;
+  return null;
+}
 
 @Controller('v1/attendance')
 @UseGuards(TenantGuard)
@@ -57,6 +78,37 @@ export class AttendanceController {
     }
     if (!key) return toJsonSafe(await this.svc.importCsv(context, csv));
     const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/import', { csv }), async () => ({ status: 201, body: await this.svc.importCsv(context, csv) }), { route: 'POST /v1/attendance/import', actorId: context.userId });
+    return toJsonSafe(r.body);
+  }
+
+  /**
+   * POST /v1/attendance/import/xlsx   (hr.write)
+   *
+   * The same import, from a real workbook.
+   *
+   * The attendance file NEVER creates an employee: every row is matched
+   * against the employees the tenant already has, by their employee code, and
+   * a row that matches none is an error naming the row. That is the whole
+   * difference from the generic importer, which creates employees on purpose.
+   */
+  @Post('import/xlsx')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_ATTENDANCE_UPLOAD } }))
+  async importXlsx(
+    @Tenant() context: TenantContext,
+    @UploadedFile() file?: { buffer: Buffer },
+    @Body() body?: unknown,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    const workbook = workbookBytes(file, body);
+    if (!workbook) {
+      throw new BadRequestException(
+        'an .xlsx workbook is required (send it as a multipart "file" part, or as the request body)',
+      );
+    }
+    const fingerprint = { sha256: createHash('sha256').update(workbook).digest('hex') };
+    if (!key) return toJsonSafe(await this.svc.importXlsx(context, workbook));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/attendance/import/xlsx', fingerprint), async () => ({ status: 201, body: await this.svc.importXlsx(context, workbook) }), { route: 'POST /v1/attendance/import/xlsx', actorId: context.userId });
     return toJsonSafe(r.body);
   }
 
