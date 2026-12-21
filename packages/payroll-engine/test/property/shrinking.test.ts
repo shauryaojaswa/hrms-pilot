@@ -31,11 +31,20 @@ interface Failure<T> {
 async function captureFailure<T extends unknown[]>(
   property: fc.Property<T>,
   numRuns: number,
+  /**
+   * A PINNED seed. These tests assert an exact shrinking outcome (the smallest
+   * counterexample, and that at least one shrink happened), and fast-check
+   * draws a fresh random seed per run: with an unpinned seed the search can
+   * land on an already-minimal failing case first, which then shrinks zero
+   * times and the assertion fails at random. The seed makes the run
+   * reproducible - the assertions themselves are unchanged.
+   */
+  seed: number,
 ): Promise<Failure<T>> {
   try {
     // fast-check v5's `assert` is declared as returning a promise; awaiting it
     // catches the failure whether it is thrown synchronously or rejected.
-    await fc.assert(property, { numRuns });
+    await fc.assert(property, { numRuns, seed });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const counterexample = /Counterexample:\s*(\[[^\n]*\])/.exec(message);
@@ -64,6 +73,7 @@ describe('shrinking', () => {
     const failure = await captureFailure(
       fc.property(fc.integer({ min: 0, max: 1000 }), (n) => n < 5),
       200,
+      1001,
     );
     expect(failure.counterexample[0]).toBe(5);
     expect(failure.numShrinks).toBeGreaterThan(0);
@@ -77,6 +87,7 @@ describe('shrinking', () => {
         (a, b) => a + b < 12,
       ),
       500,
+      2002,
     );
     const [a, b] = failure.counterexample as [number, number];
     expect(a + b).toBe(12);
@@ -87,6 +98,7 @@ describe('shrinking', () => {
     const failure = await captureFailure(
       fc.property(snapshotSpecArb, (spec) => grossOf(spec) > MINIMUM_GROSS),
       3000,
+      3003,
     );
     const spec = failure.counterexample[0] as SnapshotSpec;
     expect(failure.numShrinks).toBeGreaterThan(0);
