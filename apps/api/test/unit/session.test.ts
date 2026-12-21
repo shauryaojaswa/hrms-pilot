@@ -3,6 +3,7 @@ import {
   SessionService,
   sessionSecret,
   isProductionEnv,
+  SESSION_TTL_MS,
 } from '../../src/session/session.service.js';
 import type { SessionRow, SessionStore } from '../../src/session/session.store.js';
 import { contextFromClaims } from '../../src/auth/tenant-claims.js';
@@ -132,6 +133,54 @@ describe('SessionService', () => {
   it('cookie carries the shared parent domain when given one', () => {
     const attrs = service().cookieAttributes(true, '.example.com');
     expect(attrs).toContain('Domain=.example.com');
+  });
+
+  /**
+   * The session cookie must live exactly as long as the session it signs.
+   *
+   * What bit: Express's `maxAge` is in MILLISECONDS, and the value handed to
+   * it was divided by 1000 as one writes a raw Set-Cookie header. The cookie
+   * carried `Max-Age=28` where 8 hours was meant: the app signed a person in
+   * and refused them every request half a minute later. The signed value
+   * inside the cookie said 8 hours - the attribute did not - so the session
+   * and its cookie disagreed about the same lifetime.
+   */
+  describe('the session cookie lifetime (Express maxAge is milliseconds)', () => {
+    it('is the session lifetime in MILLISECONDS, not seconds', async () => {
+      const s = service();
+      const rec = await s.createSession({ tenantId: TENANT, userId: USER, roles: [] });
+      const opts = s.sessionCookieOptions(rec.expiresAt, true);
+      const lifetimeMs = rec.expiresAt - Date.now();
+      // The exact value: the cookie dies when the session dies.
+      expect(opts.maxAge).toBeGreaterThan(lifetimeMs - 5000);
+      expect(opts.maxAge).toBeLessThan(lifetimeMs + 1000);
+      // And the unit: a division by 1000 anywhere puts this under 30 seconds.
+      expect(opts.maxAge).toBeGreaterThan(7 * 60 * 60 * 1000);
+    });
+
+    it('never returns a negative lifetime', () => {
+      const opts = service().sessionCookieOptions(Date.now() - 60_000, true);
+      expect(opts.maxAge).toBe(0);
+    });
+
+    it('has the flags the session needs', () => {
+      const opts = service().sessionCookieOptions(Date.now() + 1000, true);
+      expect(opts.httpOnly).toBe(true);
+      expect(opts.sameSite).toBe('lax');
+      expect(opts.path).toBe('/');
+      expect(opts.secure).toBe(true);
+      expect(service().sessionCookieOptions(Date.now() + 1000, false).secure).toBe(false);
+    });
+
+    it('agrees with the raw-header form, which is in seconds', () => {
+      // Two spellings of one cookie: if they ever disagree about the unit
+      // again, this fails before a person has to notice it in a browser.
+      const s = service();
+      const attrs = s.cookieAttributes(true);
+      const headerSeconds = Number(/Max-Age=(\d+)/.exec(attrs)![1]);
+      const opts = s.sessionCookieOptions(Date.now() + SESSION_TTL_MS, true);
+      expect(Math.round(opts.maxAge / 1000)).toBe(headerSeconds);
+    });
   });
 
   it('PKCE: rejects unknown state', async () => {

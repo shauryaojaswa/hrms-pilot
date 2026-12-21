@@ -1,10 +1,16 @@
 'use client';
 
+import { useEffect } from 'react';
+import { reloadForChunkError } from '@/lib/chunk-recovery';
+
 /**
  * The last resort: the root layout itself failed, so this component replaces
  * it and must render its own <html> and <body>. Keep it dependency-free - a
  * global error page that needs the app's providers can fail the same way the
  * app did.
+ *
+ * The chunk-load recovery it calls is pure browser JavaScript with no imports
+ * of its own, so it is safe to depend on here.
  */
 export default function GlobalError({
   error,
@@ -13,6 +19,10 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    reloadForChunkError(error);
+  }, [error]);
+
   return (
     <html lang="en">
       <body

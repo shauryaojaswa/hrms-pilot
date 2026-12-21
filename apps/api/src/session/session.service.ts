@@ -138,13 +138,52 @@ export class SessionService {
     return { sessionId, expiresAt };
   }
 
+  /**
+   * The options handed to Express's `res.cookie` for the session cookie.
+   *
+   * EXPRESS'S `maxAge` IS IN MILLISECONDS. That is the whole comment, and it
+   * is here because of a bug: the session cookie once carried `Max-Age=28` -
+   * 28 SECONDS - where 8 hours was meant, because a lifetime in milliseconds
+   * was divided by 1000 (as one writes in a raw `Set-Cookie` header) before
+   * being handed to Express. The app signed a person in and then refused them
+   * every request half a minute later, forever. The value below is the
+   * lifetime in milliseconds and is never divided.
+   *
+   * `cookieAttributes` builds the same cookie as a raw header string, where
+   * `Max-Age` IS in seconds - the one place the conversion belongs.
+   */
+  sessionCookieOptions(
+    expiresAt: number,
+    secure: boolean,
+    domain?: string | null,
+  ): {
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: 'lax';
+    path: string;
+    maxAge: number;
+    domain?: string;
+  } {
+    return {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: Math.max(0, expiresAt - Date.now()),
+      ...(domain && domain.length > 0 ? { domain } : {}),
+    };
+  }
+
   cookieAttributes(secure: boolean, domain?: string | null): string {
+    // Built from the SAME options as the Express path. The raw header writes
+    // Max-Age in seconds, so the single conversion lives here.
+    const opts = this.sessionCookieOptions(Date.now() + SESSION_TTL_MS, secure, domain);
     const parts = [
       `${SESSION_COOKIE_NAME}=`,
       'HttpOnly',
       'Path=/',
       'SameSite=Lax',
-      `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+      `Max-Age=${Math.floor(opts.maxAge / 1000)}`,
     ];
     if (secure) parts.push('Secure');
     // A shared parent domain lets the web app and the API see the same

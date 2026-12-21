@@ -212,14 +212,14 @@ export class AuthController {
     const rec = await this.session.createSession(ctx);
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
     const secure = this.isSecure(req);
-    res.cookie(SESSION_COOKIE_NAME, cookieValue, {
-      httpOnly: true,
-      secure,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: Math.floor((rec.expiresAt - Date.now()) / 1000),
-      ...(this.cookieDomain() ? { domain: this.cookieDomain()! } : {}),
-    });
+    // The lifetime is handed over in the unit Express expects (milliseconds) -
+    // see the note on sessionCookieOptions. The cookie must live exactly as
+    // long as the session it signs: they are one credential.
+    res.cookie(
+      SESSION_COOKIE_NAME,
+      cookieValue,
+      this.session.sessionCookieOptions(rec.expiresAt, secure, this.cookieDomain()),
+    );
     res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/v1/auth' });
 
     const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
