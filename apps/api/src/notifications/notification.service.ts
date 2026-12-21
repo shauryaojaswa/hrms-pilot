@@ -1,21 +1,25 @@
 /**
  * Notification fan-out.
  *
- * Producers queue a message; a worker-side send delivers it. Two properties
- * matter more than features here:
+ * Producers queue a message; a worker-side send delivers it. Three
+ * properties matter more than features here:
  *
  *   • idempotency: a producer retry must not send twice. A non-NULL
  *     idempotency_key is unique per tenant (partial unique index in 0010), and
  *     queue() uses INSERT ... ON CONFLICT DO NOTHING, returning the EXISTING row
  *     when the key is already present. Two callers with the same key produce
  *     exactly one row.
- *   • at-least-once delivery: sendPending() only flips QUEUED rows, and only
+ *   • at-least-once delivery: the outbox only flips QUEUED rows, and only
  *     after the transport succeeded; a failed send is recorded as FAILED with
  *     the error, never silently dropped.
+ *   • HONESTY: a message that was not delivered is never recorded as
+ *     delivered. The transport refuses when the deployment cannot send, and
+ *     the refusal is recorded on the row (still QUEUED, with the reason)
+ *     instead of a status that says "sent".
  *
- * v1 runs the send inline. A production worker would lease rows
- * (FOR UPDATE SKIP LOCKED) and plug in a real NotificationTransport behind the
- * same interface.
+ * The delivery itself lives in `notification-outbox.ts`, which has no
+ * framework imports: the worker drains the same outbox, in the same process
+ * that runs the payroll job loop, and both paths write the same status.
  */
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../db/database.service.js';
@@ -23,9 +27,9 @@ import {
   NOTIFICATION_CHANNELS,
   NOTIFICATION_TRANSPORT,
   type NotificationChannel,
-  type NotificationMessage,
   type NotificationTransport,
 } from './notification-transport.js';
+import { NotificationOutbox, type DrainResult } from './notification-outbox.js';
 
 export interface QueueNotificationInput {
   channel: NotificationChannel;
@@ -44,30 +48,31 @@ export interface QueuedNotification {
   deduplicated: boolean;
 }
 
+/**
+ * The summary of one drain pass.
+ *
+ * `failed` counts messages a provider refused - dead. A message the
+ * deployment could not send is NOT failed: it is still QUEUED, and it is
+ * counted by `drainPending()` as `refused`, with the reason that is missing.
+ */
 export interface SendPendingResult {
   considered: number;
   sent: number;
   failed: number;
 }
 
-interface PendingRow {
-  id: string;
-  channel: NotificationChannel;
-  recipient: string;
-  subject: string | null;
-  body: string;
-  template: string | null;
-}
-
 const MAX_IDEMPOTENCY_KEY = 200;
-const MAX_ERROR_LENGTH = 1000;
 
 @Injectable()
 export class NotificationService {
+  private readonly outbox: NotificationOutbox;
+
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(NOTIFICATION_TRANSPORT) private readonly transport: NotificationTransport,
-  ) {}
+  ) {
+    this.outbox = new NotificationOutbox(this.db, this.transport);
+  }
 
   /** Queue one message. Same idempotencyKey twice → the same row, once. */
   async queue(tenantId: string, input: QueueNotificationInput): Promise<QueuedNotification> {
@@ -131,60 +136,33 @@ export class NotificationService {
     });
   }
 
-  /** Deliver QUEUED messages for one tenant through the configured transport. */
+  /**
+   * Deliver QUEUED messages for one tenant through the configured transport.
+   *
+   * The summary says what happened: how many rows were looked at, how many a
+   * provider accepted, and how many a provider refused. A message the
+   * DEPLOYMENT could not send is not in `failed` - it is still QUEUED, and
+   * `drainPending()` counts it as `refused`.
+   */
   async sendPending(tenantId: string, limit = 100): Promise<SendPendingResult> {
-    const bounded = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 500) : 100;
+    const outcome = await this.outbox.drain(tenantId, limit);
+    return {
+      considered: outcome.considered,
+      sent: outcome.sent,
+      failed: outcome.failed,
+    };
+  }
 
-    const pending = await this.db.withTenant(tenantId, async (client) => {
-      const result = await client.query<PendingRow>(
-        `SELECT id, channel, recipient, subject, body, template
-           FROM notifications
-          WHERE tenant_id = $1 AND status = 'QUEUED'
-          ORDER BY created_at, id
-          LIMIT $2`,
-        [tenantId, bounded],
-      );
-      return result.rows;
-    });
-
-    let sent = 0;
-    let failed = 0;
-    for (const row of pending) {
-      const message: NotificationMessage = {
-        id: row.id,
-        channel: row.channel,
-        recipient: row.recipient,
-        subject: row.subject,
-        body: row.body,
-        template: row.template,
-      };
-      try {
-        await this.transport.send(message);
-        const updated = await this.db.withTenant(tenantId, (client) =>
-          client.query(
-            `UPDATE notifications
-                SET status = 'SENT', sent_at = now(), error = NULL
-              WHERE tenant_id = $1 AND id = $2 AND status = 'QUEUED'`,
-            [tenantId, row.id],
-          ),
-        );
-        // rowCount 0 = another sender got there first; not a success of ours.
-        if (updated.rowCount === 1) sent += 1;
-      } catch (error) {
-        const text = error instanceof Error ? error.message : String(error);
-        failed += 1;
-        await this.db.withTenant(tenantId, (client) =>
-          client.query(
-            `UPDATE notifications
-                SET status = 'FAILED', error = $3
-              WHERE tenant_id = $1 AND id = $2 AND status = 'QUEUED'`,
-            [tenantId, row.id, text.slice(0, MAX_ERROR_LENGTH)],
-          ),
-        );
-      }
-    }
-
-    return { considered: pending.length, sent, failed };
+  /**
+   * The FULL outcome of one drain pass, including the refusals.
+   *
+   * `refused` is the count of messages the deployment could not send, and
+   * `refusal` says why - the configuration that is missing. A caller that
+   * only sees `sent` can still tell that nothing went out; a caller that
+   * sees `refused` can tell that the deployment is the problem.
+   */
+  async drainPending(tenantId: string, limit = 100): Promise<DrainResult> {
+    return this.outbox.drain(tenantId, limit);
   }
 
   private normalizeKey(value: string | null | undefined): string | null {

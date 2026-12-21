@@ -13,6 +13,8 @@ import {
   loadEffectivePacks,
   recordStep,
 } from '@hrms/payroll-runner';
+import { NotificationOutbox } from '../../api/src/notifications/notification-outbox.js';
+import { buildNotificationTransport } from '../../api/src/notifications/notification-transport.js';
 
 configurePgDateParsers();
 
@@ -39,6 +41,8 @@ const config = {
   maxAttempts: Number(process.env.WORKER_MAX_ATTEMPTS ?? 5),
   poolMax: Number(process.env.PG_POOL_MAX ?? 4),
   chunkSize: Number(process.env.WORKER_CHUNK_SIZE ?? 25),
+  /** How many notifications one drain pass may claim. */
+  notificationBatchSize: Number(process.env.NOTIFICATION_BATCH_SIZE ?? 50),
 };
 
 const DEFAULT_POLICY: PayrollPolicy = {
@@ -187,6 +191,37 @@ class WorkerDatabase {
         [jobId.toString(), tenantId],
       );
     });
+  }
+
+  /**
+   * The notification outbox claim.
+   *
+   * This is the ONE cross-tenant door for notifications, exactly like
+   * `claim_next_job` is for payroll jobs: a SECURITY DEFINER function that
+   * leases a bounded number of due rows across every tenant and returns
+   * their tenant, so the worker can then open a normal tenant transaction and
+   * do the work under row-level security.
+   *
+   * It returns the id and the tenant of each claimed row and NOTHING ELSE -
+   * no recipient, no subject, no body. The message is read afterwards, in
+   * the tenant's own transaction, so a notification can never be read in
+   * another tenant's context.
+   */
+  async claimPendingNotifications(limit: number): Promise<{ id: string; tenantId: string }[]> {
+    const client = await this.pool.connect();
+    try {
+      const { rows } = await client.query<{
+        notification_id: string;
+        notification_tenant_id: string;
+      }>(`SELECT * FROM claim_pending_notifications($1, $2, $3)`, [
+        config.workerId,
+        config.leaseSeconds,
+        limit,
+      ]);
+      return rows.map((row) => ({ id: row.notification_id, tenantId: row.notification_tenant_id }));
+    } finally {
+      client.release();
+    }
   }
 
   async close(): Promise<void> {
@@ -610,6 +645,10 @@ async function runPayrollJob(
 
 async function main(): Promise<void> {
   const db = new WorkerDatabase(config.appDatabaseUrl);
+  // The transport this deployment uses. With no provider configured it
+  // REFUSES, and the refusal is recorded on the notification - which stays
+  // QUEUED, still owed - instead of a status that says "sent".
+  const notificationOutbox = new NotificationOutbox(db, buildNotificationTransport());
   log('info', 'worker starting', { workerId: config.workerId, queue: config.queue });
 
   let running = true;
@@ -634,6 +673,33 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => shutdown('SIGINT'));
 
   while (running) {
+    // The notification outbox drains on EVERY pass of the loop, not only
+    // when the payroll queue is empty. It used to be reachable only through
+    // an HTTP endpoint, so in production nothing drained it: a queued
+    // notification could sit QUEUED for ever, and a payslip notice or a
+    // compliance mail would never be sent.
+    //
+    // The drain cannot take the worker down: a failure here is logged and
+    // the payroll loop carries on.
+    try {
+      const drained = await drainNotificationOutbox(
+        db,
+        notificationOutbox,
+        config.notificationBatchSize,
+      );
+      if (drained.claimed > 0) {
+        log('info', 'notification outbox drained', {
+          workerId: config.workerId,
+          ...drained,
+        });
+      }
+    } catch (error) {
+      log('error', 'notification drain failed', {
+        workerId: config.workerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
     const processed = await processNextJob(db, (job) => (current = job));
     if (!processed) {
       await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
@@ -645,6 +711,44 @@ async function main(): Promise<void> {
   clearInterval(alive);
   await db.close();
   log('info', 'worker stopped');
+}
+
+/**
+ * Drain the notification outbox.
+ *
+ * The claim is cross-tenant (one SECURITY DEFINER function, the same shape as
+ * `claim_next_job`); the delivery is not. Every claimed row is delivered
+ * inside its own tenant's transaction, so the message is read, sent and
+ * marked under row-level security.
+ *
+ * The counts are the honest ones: `sent` is what a provider accepted,
+ * `failed` is what a provider refused, and `refused` is what the DEPLOYMENT
+ * could not send - those rows stay QUEUED, with the reason on them.
+ */
+export async function drainNotificationOutbox(
+  db: WorkerDatabase,
+  outbox: NotificationOutbox,
+  limit = 50,
+): Promise<{
+  claimed: number;
+  sent: number;
+  failed: number;
+  refused: number;
+  skipped: number;
+}> {
+  const claimed = await db.claimPendingNotifications(limit);
+  let sent = 0;
+  let failed = 0;
+  let refused = 0;
+  let skipped = 0;
+  for (const row of claimed) {
+    const outcome = await outbox.sendClaimed(row.tenantId, row.id, config.workerId);
+    if (outcome === 'sent') sent += 1;
+    else if (outcome === 'failed') failed += 1;
+    else if (outcome === 'refused') refused += 1;
+    else skipped += 1;
+  }
+  return { claimed: claimed.length, sent, failed, refused, skipped };
 }
 
 export async function processNextJob(

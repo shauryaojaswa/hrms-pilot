@@ -232,6 +232,38 @@ and `summary` counts the whole release:
 | `FILE` | a document store on disk | `DOCUMENT_STORE_PATH` |
 | `NOOP` | nothing - the run is recorded, no payslip is delivered | nothing |
 
+### Notifications, and the outbox that delivers them
+
+```
+POST /v1/notifications/send → 200 { considered, sent, failed, refused, refusal }
+                             → 503 { message, considered, sent, failed, refused }
+                             (payroll.export)
+```
+
+**A notification that was not sent is never recorded as sent.** The transport owns the
+delivery and the service owns the status, and the status is only ever written AFTER a
+provider accepted the message. A transport that cannot deliver - there is no provider, or
+no provider for that channel - **REFUSES**, and the refusal is a different thing from a
+delivery failure:
+
+| outcome | the row | the count | who fixes it |
+| --- | --- | --- | --- |
+| a provider accepted the message | `SENT`, with `sent_at` | `sent` | - |
+| a provider refused the message | `FAILED`, with the reason | `failed` | whoever owns the address |
+| the deployment cannot send it | `QUEUED`, with the reason | `refused` | an operator |
+
+`refused` is not `failed`: a refused message is still **owed**, so it stays `QUEUED` and
+is tried again, and the reason on the row names the configuration that is missing. When a
+deployment cannot deliver anything at all, the endpoint answers **503** with that reason -
+not 200 with a row of zeros.
+
+**The outbox is drained by the worker.** `notifications` (0010) is the outbox: a producer
+INSERTs a `QUEUED` row and the worker delivers it. The worker claims due rows across
+tenants through `claim_pending_notifications` (0054) - the one cross-tenant door, the same
+shape as `claim_next_job` - and delivers each one inside that tenant's own transaction,
+where row-level security applies. A notification is therefore never read, sent or marked
+in another tenant's context.
+
 ## Health
 
 ```

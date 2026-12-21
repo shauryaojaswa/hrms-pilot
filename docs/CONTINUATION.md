@@ -814,7 +814,7 @@ The intended destination was already provisioned and unused: `aws_s3_bucket.docu
 **Still not proven against real S3** at the time of writing - the path was exercised against a
 faked S3 client, because the agent had no AWS access. That gap is being closed.
 
-### The same defect, one route over
+### The same defect, one route over - FIXED
 
 `apps/api/src/notifications/notification-transport.ts` had the identical shape on a neighbouring
 path: `LoggingNotificationTransport` logged the message and returned
@@ -822,6 +822,29 @@ path: `LoggingNotificationTransport` logged the message and returned
 and it is the **default binding in production** (`notifications.module.ts:14`). A second gap
 sat behind it: `sendPending()` was only reachable from a controller endpoint, so in production
 nothing drained the notification outbox on a schedule.
+
+**Fixed.** The refusal shape follows the release path, and it lands in the same place: **before**
+anything records a success.
+
+- The transport REFUSES. `LoggingNotificationTransport` now logs what *would* be sent and throws
+  `NotificationConfigurationError` - it is structurally incapable of returning a provider message
+  id, so no code path can turn it into a `SENT` row. `buildNotificationTransport()` is the seam a
+  real provider plugs into (`NOTIFICATION_PROVIDER`); a provider this build does not have is
+  refused by name.
+- **A configuration refusal is not a delivery failure**, and the two are different classes and
+  different persisted states: a provider that refused the message is `FAILED` (dead, with the
+  provider's reason); a deployment that cannot send at all leaves the row `QUEUED` (still owed,
+  with the missing configuration on the row) and the drain counts it as `refused`. The endpoint
+  answers **503** with the reason when nothing at all could be sent - never 200 with a row of
+  zeros.
+- **The outbox drains.** Migration `0054` gives `notifications` the lease columns the `jobs`
+  table already has and adds `claim_pending_notifications(...)`: the one cross-tenant door,
+  exactly like `claim_next_job`. The worker calls it on every pass of its existing job loop and
+  delivers each claimed row inside that tenant's own transaction, where RLS applies. The claim
+  returns only `(id, tenant_id)` - never a recipient, a subject or a body.
+- Tenant isolation is proved, not assumed: a claimed row that is read in the wrong tenant's
+  context is simply not there (`skipped`), the app role without a tenant context sees no
+  notification at all, and tenant B's drain cannot move tenant A's row.
 
 
 ## 8. Files worth knowing
