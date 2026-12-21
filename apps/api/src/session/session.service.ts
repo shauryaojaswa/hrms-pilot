@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { TenantContext } from '../tenancy/tenant-context.js';
-import type { SessionRow, SessionStore } from './session.store.js';
+import type { SessionIdentity, SessionRow, SessionStore } from './session.store.js';
 
 export const SESSION_COOKIE_NAME = 'hrms_session';
 export const OAUTH_STATE_COOKIE_NAME = 'hrms_oauth_state';
@@ -9,7 +9,7 @@ export const PENDING_TTL_MS = 10 * 60 * 1000;
 
 export interface SessionRecord {
   id: string;
-  ctx: TenantContext;
+  ctx: SessionIdentity;
   createdAt: number;
   expiresAt: number;
 }
@@ -55,7 +55,7 @@ export class SessionService {
   }
 
   async createSession(
-    ctx: TenantContext,
+    ctx: SessionIdentity,
     ttlMs: number = SESSION_TTL_MS,
   ): Promise<SessionRecord> {
     const id = this.newSessionId();
@@ -90,7 +90,18 @@ export class SessionService {
     const row = await this.store.read(verified.sessionId);
     if (!row) return null;
     if (verified.expiresAt !== row.expiresAt) return null;
-    return { tenantId: row.tenantId, userId: row.userId, roles: row.roles, employeeId: null, entityIds: null };
+    // A session names a TENANT USER. The employee a self-service request acts
+    // on is resolved separately, from the membership, by the self principal
+    // guard - never from the session row and never from the request.
+    return {
+      tenantId: row.tenantId,
+      userId: row.userId,
+      roles: row.roles,
+      employeeId: null,
+      entityIds: null,
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
+    };
   }
 
   signSessionCookie(sessionId: string, expiresAt: number): string {

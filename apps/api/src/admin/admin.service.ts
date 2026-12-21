@@ -1,4 +1,5 @@
-import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 import { invalidateScope } from '../tenancy/scope.js';
@@ -89,6 +90,15 @@ export class AdminService {
     if (!/^[0-9a-f-]{36}$/i.test(userId)) throw new ForbiddenException('userId must be a uuid');
 
     return this.db.withTenant(context.tenantId, async (client) => {
+      // The binding must name an employee of THIS tenant.
+      //
+      // A binding is the self principal: it is what says "this user acts on
+      // this employee". A binding that named another tenant's employee would
+      // be a cross-tenant link, and the database now refuses to create one
+      // (the composite foreign key on memberships, 0055). The check here is
+      // the first line of that defence, so the answer is a clear refusal
+      // rather than a database error.
+      await this.assertEmployeeOfTenant(client, context.tenantId, employeeId);
       // before snapshot
       const before = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
       await client.query(
@@ -137,6 +147,9 @@ export class AdminService {
       const newRoles = Array.isArray(body?.roles) ? body.roles.map((r: any) => String(r)) : (Array.isArray(b.roles) ? b.roles : []);
       const newEmployeeId = body && Object.prototype.hasOwnProperty.call(body, 'employeeId') ? (body.employeeId ? String(body.employeeId) : null) : b.employee_id;
       const newEntityId = body && Object.prototype.hasOwnProperty.call(body, 'entityId') ? (body.entityId ? String(body.entityId) : null) : b.entity_id;
+
+      // The binding must name an employee of THIS tenant - see bindUser.
+      await this.assertEmployeeOfTenant(client, context.tenantId, newEmployeeId);
 
       await client.query(`UPDATE users SET status=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [context.tenantId, userId, newStatus]);
       await client.query(
@@ -208,6 +221,37 @@ export class AdminService {
       const { rows } = await client.query<{ feature_flags: Record<string, unknown> }>(`SELECT feature_flags FROM tenants WHERE id=$1`, [context.tenantId]);
       return rows[0]?.feature_flags ?? {};
     });
+  }
+
+  /**
+   * A binding may only name an employee of the caller's own tenant.
+   *
+   * The binding IS the self principal: it says "this user acts on this
+   * employee". A binding that named another tenant's employee would be a
+   * cross-tenant link - and the database refuses to create one (the
+   * composite foreign key on `memberships`, 0055). This check is the first
+   * line of that defence, so the caller gets a clear answer instead of a
+   * database error, and the reason is written into the audit trail.
+   *
+   * The lookup is inside the tenant's own context, so row-level security
+   * answers it too: another tenant's employee is simply not there.
+   */
+  private async assertEmployeeOfTenant(
+    client: pg.PoolClient,
+    tenantId: string,
+    employeeId: string | null,
+  ): Promise<void> {
+    if (!employeeId) return;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) {
+      throw new BadRequestException('employeeId must be a uuid');
+    }
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT id FROM employees WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, employeeId],
+    );
+    if (rows.length === 0) {
+      throw new BadRequestException('employeeId is not an employee of this tenant');
+    }
   }
 
   async patchFeatureFlags(context: TenantContext, body: any): Promise<Record<string, unknown>> {

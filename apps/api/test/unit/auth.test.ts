@@ -28,6 +28,11 @@ describe('contextFromClaims', () => {
       // The scope: a user may be bound to an employee or to a legal entity.
       employeeId: null,
       entityIds: null,
+      // A verified token names a TENANT USER. It never names a self
+      // principal: the employee a self-service request acts on is resolved
+      // from the membership, inside the tenant, by the self principal guard.
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
     });
   });
 
@@ -125,6 +130,9 @@ describe('AuthService.verify', () => {
       // The scope: a user may be bound to an employee or to a legal entity.
       employeeId: null,
       entityIds: null,
+      // A verified token names a TENANT USER, and only that.
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
     });
   });
 });

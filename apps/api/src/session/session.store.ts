@@ -37,9 +37,21 @@ export interface SessionRow {
   expiresAt: number;
 }
 
+/**
+ * What a session carries: a tenant, a user and a role list.
+ *
+ * It does NOT carry a principal kind, and it cannot: a session names a
+ * tenant and a user, and that is all. WHICH KIND of principal a request is
+ * (a tenant user, or an employee acting on their own record) is decided per
+ * request by the guard for that route, and the employee a self-service
+ * request acts on is resolved from the membership, inside the tenant - never
+ * from the session row and never from the request.
+ */
+export type SessionIdentity = Pick<TenantContext, 'tenantId' | 'userId' | 'roles'>;
+
 /** Everything the session service needs from storage. */
 export interface SessionStore {
-  create(ctx: TenantContext, id: string, expiresAt: number): Promise<SessionRow>;
+  create(ctx: SessionIdentity, id: string, expiresAt: number): Promise<SessionRow>;
   read(id: string): Promise<SessionRow | null>;
   destroy(id: string): Promise<void>;
   /** Records a pending authorisation request; the state is single use. */
@@ -79,7 +91,7 @@ function toSessionRow(row: SessionDbRow): SessionRow {
 export class PostgresSessionStore implements SessionStore {
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
 
-  async create(ctx: TenantContext, id: string, expiresAt: number): Promise<SessionRow> {
+  async create(ctx: SessionIdentity, id: string, expiresAt: number): Promise<SessionRow> {
     // The INSERT policy requires the tenant in context, and the RETURNING
     // clause re-checks the SELECT policy, which requires the session id:
     // the caller has to be the identity it just created.

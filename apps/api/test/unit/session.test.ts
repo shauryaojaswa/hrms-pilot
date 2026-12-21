@@ -95,6 +95,11 @@ describe('SessionService', () => {
       roles: ['r'],
       employeeId: null,
       entityIds: null,
+      // A session names a TENANT USER. It never names a self principal: the
+      // employee a self-service request acts on is resolved from the
+      // membership, inside the tenant, by the self principal guard.
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
     });
   });
 
@@ -171,6 +176,9 @@ describe('SessionService', () => {
       roles: ['a', 'b'],
       employeeId: null,
       entityIds: null,
+      // A verified token names a TENANT USER, and only that.
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
     });
   });
 });

@@ -64,6 +64,8 @@ describe('the session guard when the session store cannot be reached', () => {
       roles: ['payroll.view'],
       employeeId: null,
       entityIds: null,
+      actorKind: 'TENANT_USER' as const,
+      selfEmployeeId: null,
     };
     const guard = guardWith(async () => ctx);
 

@@ -23,7 +23,18 @@ export function contextFromClaims(claims: CognitoClaims): TenantContext | null {
   if (typeof sub !== 'string' || sub.length === 0) return null;
 
   const roles = parseRoles(claims['custom:roles']);
-  return { tenantId, userId: sub, roles, employeeId: null, entityIds: null };
+  // A verified token names a TENANT USER. It never names a self principal:
+  // the employee a request acts on is resolved from the membership, inside
+  // the tenant, by the self principal guard.
+  return {
+    tenantId,
+    userId: sub,
+    roles,
+    employeeId: null,
+    entityIds: null,
+    actorKind: 'TENANT_USER',
+    selfEmployeeId: null,
+  };
 }
 
 function parseRoles(raw: unknown): string[] {

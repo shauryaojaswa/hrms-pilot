@@ -33,6 +33,7 @@ import { ReleaseModule } from './release/release.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
 import { RulePacksModule } from './rule-packs/rule-packs.module.js';
+import { SelfModule } from './self/self.module.js';
 import { TdsModule } from './tds/tds.module.js';
 import { ValidationModule } from './validation/validation.module.js';
 import { HttpExceptionFilter } from './common/error.filter.js';
@@ -54,6 +55,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     AttendanceModule,
     ReferenceModule,
     EmployeesModule,
+    SelfModule,
     TdsModule,
     ExportsModule,
     BankModule,

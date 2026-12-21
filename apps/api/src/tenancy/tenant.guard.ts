@@ -143,7 +143,18 @@ export class TenantGuard implements CanActivate {
       const scope = await resolveScope(this.db, identity.tenantId, identity.userId, {
         allowHeaderFallback: false,
       });
-      return { ...identity, employeeId: scope.employeeId, entityIds: scope.entityIds, reportIds: scope.reportIds };
+      // A TENANT USER, until the self principal guard says otherwise. The
+      // guard that turns a request into a self principal runs later, on the
+      // self surface only, and it resolves the employee from the membership
+      // itself - not from this scope.
+      return {
+        ...identity,
+        employeeId: scope.employeeId,
+        entityIds: scope.entityIds,
+        reportIds: scope.reportIds,
+        actorKind: 'TENANT_USER',
+        selfEmployeeId: null,
+      };
     }
 
     const tenantId = header(TENANT_HEADER);
@@ -165,7 +176,24 @@ export class TenantGuard implements CanActivate {
       // missing binding. They never may in production.
       allowHeaderFallback: true,
     });
-    return { tenantId, userId, roles, employeeId: scope.employeeId, entityIds: scope.entityIds, reportIds: scope.reportIds };
+    // A TENANT USER, until the self principal guard says otherwise.
+    //
+    // The dev-mode `x-employee-id` header lands in `employeeId`, which is the
+    // MANAGER anchor, not a self principal. The self surface never reads it:
+    // the employee a self request acts on is resolved from the membership,
+    // inside the tenant, by the self principal guard. A header is something
+    // the caller typed, and a self-service caller must not be able to NAME
+    // anyone - not even in development.
+    return {
+      tenantId,
+      userId,
+      roles,
+      employeeId: scope.employeeId,
+      entityIds: scope.entityIds,
+      reportIds: scope.reportIds,
+      actorKind: 'TENANT_USER',
+      selfEmployeeId: null,
+    };
   }
 }
 
