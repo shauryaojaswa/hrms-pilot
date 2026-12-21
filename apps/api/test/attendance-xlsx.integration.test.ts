@@ -380,6 +380,34 @@ describe('attendance from a workbook', () => {
     expect(JSON.stringify(audit.rows[0].after)).toContain('ATT-PARITY');
   });
 
+  it('a row that names an employee and describes nothing is REPORTED', async () => {
+    // A file whose rows carry an employee code and nothing else used to
+    // create an employee named after the code. It creates none now - and it
+    // says so, because importing nothing quietly is not an answer an operator
+    // can act on.
+    const book = await workbook([['employee_code'], ['ONLY-A-CODE']]);
+
+    const res = await call('/v1/importers/xlsx', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['hr.write'],
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      body: book,
+    });
+
+    expect(res.status, res.text).toBe(201);
+    expect(res.json.imported.employees).toBe(0);
+
+    const employees = await owner.query(
+      `SELECT id FROM employees WHERE tenant_id = $1 AND employee_code = 'ONLY-A-CODE'`,
+      [tenantA],
+    );
+    expect(employees.rows).toHaveLength(0);
+
+    expect(res.json.errors.some((e: any) => e.message.includes('ONLY-A-CODE'))).toBe(true);
+  });
+
   it('the generic importer does not create an employee out of an attendance row', async () => {
     const book = await workbook([
       ['employee_code', 'date', 'status'],

@@ -83,11 +83,16 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
   const bankAccounts: any[] = [];
   const tdsDeclarations: any[] = [];
   const errors: { row: number; message: string }[] = [];
+  /** Every code the file names, and the row it was named on. */
+  const seenCodes = new Map<string, number>();
+  /** The codes that carry at least one day of attendance. */
+  const attendanceCodes = new Set<string>();
 
   records.forEach((rec, idx) => {
     const rowNo = idx + 2;
     const code = col(rec, 'Employee Code', 'EmpCode', 'EmployeeCode', 'Code', 'employee_code', 'code');
     if (!code) { errors.push({ row: rowNo, message: 'missing employee_code' }); return; }
+    if (!seenCodes.has(code)) seenCodes.set(code, rowNo);
 
     const name = col(rec, 'Employee Name', 'Name', 'employee_name');
     const doj = col(rec, 'DOJ', 'Date of Joining', 'date_of_joining');
@@ -256,6 +261,7 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
     const date = col(rec, 'Date', 'date');
     const statusRaw = col(rec, 'Status', 'status');
     if (date && statusRaw) {
+      attendanceCodes.add(code);
       const status = mapStatus(statusRaw);
       if (!status) errors.push({ row: rowNo, message: `unknown status "${statusRaw}"` });
       else {
@@ -283,6 +289,21 @@ export function importRecords(records: Record<string, string>[]): ImportResult {
       }
     }
   });
+
+  // A code that names neither an employee nor a day is a row that says
+  // nothing: the file names an employee and describes neither one. It used to
+  // become an employee named after the code; now it is REPORTED, because
+  // importing nothing quietly is not an answer an operator can act on.
+  for (const [code, row] of seenCodes) {
+    if (employeesMap.has(code)) continue;
+    if (attendanceCodes.has(code)) continue;
+    errors.push({
+      row,
+      message:
+        `employee "${code}" carries no name and no other detail, so there was nothing to import. ` +
+        'The row was NOT imported and no employee was created.',
+    });
+  }
 
   return { employees: [...employeesMap.values()], salaryVersions, attendanceDays, bankAccounts, tdsDeclarations, errors };
 }
