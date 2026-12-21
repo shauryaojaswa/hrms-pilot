@@ -97,6 +97,35 @@ export interface UploadInput {
   consentId?: string | null;
 }
 
+/**
+ * WHY the processing gate may be open.
+ *
+ * Three answers, and they are never the same fact (design §2.3):
+ *
+ *   DOCUMENTS_PRESENT  every required document is on file;
+ *   DOCUMENTS_MISSING  something is missing and nothing excuses it;
+ *   OVERRIDE           something is missing and an ADMIN said so, in writing.
+ *
+ * The third one is a DECISION, not a document status: it changes nothing
+ * about the documents and nothing about the identity.
+ */
+export type ProcessingBasis = 'DOCUMENTS_PRESENT' | 'DOCUMENTS_MISSING' | 'OVERRIDE';
+
+/**
+ * An audited admin override, as the gate needs to see it.
+ *
+ * The override row itself lives in the onboarding module's table; the gate
+ * only needs the facts that decide whether it is still in force.
+ */
+export interface GateOverride {
+  id: string;
+  actorId: string;
+  reason: string;
+  grantedAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
 /** The three gates, as three answers (design §2.3). */
 export interface DocumentGates {
   presence: {
@@ -116,11 +145,19 @@ export interface DocumentGates {
   };
   processing: {
     allowed: boolean;
-    basis: 'DOCUMENTS_PRESENT' | 'DOCUMENTS_MISSING';
+    basis: ProcessingBasis;
     /** Whether the identity itself is confirmed. Never inferred from presence. */
     identityVerified: boolean;
     reason: string;
     label: string;
+    /** The override this decision rests on, when there is one. */
+    override: {
+      id: string;
+      actorId: string;
+      reason: string;
+      grantedAt: string;
+      expiresAt: string | null;
+    } | null;
   };
 }
 
@@ -280,8 +317,20 @@ export class DocumentsService {
    * A replacement is a NEW row: the previous document of the same type moves
    * to SUPERSEDED and keeps its own key, its own digest and its own history,
    * so an auditor's "what did we see at the time" answer survives.
+   *
+   * `scope` decides which transaction the row is written in. On the SELF
+   * surface the scope is `EMPLOYEE`: the transaction names the employee as
+   * well as the tenant, so the row-level-security policy narrows the write
+   * to that employee. A self request therefore cannot write a document for a
+   * colleague - not because the service checked, but because the database
+   * refuses the row (design §2.1).
    */
-  async upload(context: TenantContext, employeeId: string, input: UploadInput): Promise<any> {
+  async upload(
+    context: TenantContext,
+    employeeId: string,
+    input: UploadInput,
+    scope: 'TENANT' | 'EMPLOYEE' = 'TENANT',
+  ): Promise<any> {
     const documentType = String(input.documentType ?? '').trim();
     if (!isDocumentType(documentType)) {
       throw new BadRequestException('documentType must be one of the known document types');
@@ -335,7 +384,7 @@ export class DocumentsService {
       consentId = await this.requireConsent(context.tenantId, employeeId, input.consentId ?? null);
     }
 
-    return this.db.withTenant(context.tenantId, async (client) => {
+    return this.transaction(context.tenantId, employeeId, scope, async (client) => {
       const employee = await client.query(
         `SELECT id FROM employees WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, employeeId],
@@ -705,15 +754,20 @@ export class DocumentsService {
    * `scope` decides whether the transaction names the EMPLOYEE as well as the
    * tenant. On the self surface it does, and the policy narrows the rows to
    * that employee.
+   *
+   * `override` is an audited admin decision (design §3.7). It opens the
+   * THIRD gate - processing - and it does not touch the second one: the
+   * identity of a person whose documents are missing is still NOT verified.
    */
   async checklist(
     context: TenantContext,
     employeeId: string,
     scope: 'TENANT' | 'EMPLOYEE' = 'TENANT',
+    override: GateOverride | null = null,
   ): Promise<any> {
     const requirements = await this.db.withTenant(context.tenantId, async (client) => {
       const r = await client.query(
-        `SELECT document_type, label, required FROM document_requirements
+        `SELECT id, document_type, label, required FROM document_requirements
           WHERE tenant_id = $1 AND active ORDER BY required DESC, document_type`,
         [context.tenantId],
       );
@@ -723,7 +777,7 @@ export class DocumentsService {
       scope === 'EMPLOYEE'
         ? await this.withEmployee(context.tenantId, employeeId, async (client) => {
             const r = await client.query(
-              `SELECT document_type, status, verification_status, format_check, provider_id, verified_at,
+              `SELECT id, document_type, status, verification_status, format_check, provider_id, verified_at,
                       identifier_masked
                  FROM employee_documents
                 WHERE tenant_id = $1
@@ -734,7 +788,7 @@ export class DocumentsService {
           })
         : await this.db.withTenant(context.tenantId, async (client) => {
             const r = await client.query(
-              `SELECT document_type, status, verification_status, format_check, provider_id, verified_at,
+              `SELECT id, document_type, status, verification_status, format_check, provider_id, verified_at,
                       identifier_masked
                  FROM employee_documents
                 WHERE tenant_id = $1 AND employee_id = $2 AND status = 'UPLOADED'`,
@@ -742,15 +796,17 @@ export class DocumentsService {
             );
             return r.rows;
           });
-    const gates = computeGates(requirements, documents, this.verifier);
+    const gates = computeGates(requirements, documents, this.verifier, override);
     return {
       employeeId,
       requirements: requirements.map((row) => ({
+        id: row.id,
         documentType: row.document_type,
         label: row.label,
         required: row.required,
       })),
       documents: documents.map((row) => ({
+        id: row.id,
         documentType: row.document_type,
         status: row.status,
         verificationStatus: row.verification_status,
@@ -780,6 +836,25 @@ export class DocumentsService {
     fn: (client: pg.PoolClient) => Promise<T>,
   ): Promise<T> {
     return this.db.withSelf(tenantId, employeeId, fn);
+  }
+
+  /**
+   * The transaction a write happens in, chosen by the scope.
+   *
+   * `EMPLOYEE` is the self principal's transaction and `TENANT` is the
+   * administrator's. Nothing else changes between them: the same queries,
+   * the same events, the same audit rows. The only difference is the second
+   * dimension the policy reads, and that is the whole point of it.
+   */
+  private transaction<T>(
+    tenantId: string,
+    employeeId: string,
+    scope: 'TENANT' | 'EMPLOYEE',
+    fn: (client: pg.PoolClient) => Promise<T>,
+  ): Promise<T> {
+    return scope === 'EMPLOYEE'
+      ? this.withEmployee(tenantId, employeeId, fn)
+      : this.db.withTenant(tenantId, fn);
   }
 
   /** The consent that covers the collection of an identity document. */
@@ -856,6 +931,15 @@ export class DocumentsService {
  * The three gates, computed (design §2.3).
  *
  * Kept as a pure function so it can be pinned by a test without a database.
+ *
+ * THE OVERRIDE IS NOT A VERIFICATION
+ *
+ * The `override` argument opens the THIRD gate - processing - and touches
+ * nothing else. The verification answer is computed from the documents and
+ * the verifier alone, exactly as it was before an override existed, and the
+ * identity of a person whose documents are missing is still NOT confirmed.
+ * A caller that passes an override cannot make `verification.state` read
+ * `VERIFIED`: there is no code path from the override to that field.
  */
 export function computeGates(
   requirements: Array<{ document_type: string; label?: string; required?: boolean }>,
@@ -867,6 +951,8 @@ export function computeGates(
     verified_at?: string | null;
   }>,
   verifier?: { providerId: string },
+  override?: GateOverride | null,
+  now: Date = new Date(),
 ): DocumentGates {
   const required = requirements.filter((r) => r.required !== false);
   const present = new Set(
@@ -925,12 +1011,33 @@ export function computeGates(
   // reported beside it and never merged into it. With no provider
   // configured, a complete checklist is still "not verified", and the reason
   // says exactly that.
-  const basis: 'DOCUMENTS_PRESENT' | 'DOCUMENTS_MISSING' = missing.length === 0
-    ? 'DOCUMENTS_PRESENT'
-    : 'DOCUMENTS_MISSING';
+  //
+  // An override is IN FORCE when it has not been revoked and has not
+  // expired. An expired override is a decision that ran out, and a run must
+  // not be excused by it.
+  const overrideInForce =
+    override !== undefined &&
+    override !== null &&
+    !override.revokedAt &&
+    (override.expiresAt === null || new Date(override.expiresAt).getTime() > now.getTime());
+  const basis: ProcessingBasis =
+    missing.length === 0 ? 'DOCUMENTS_PRESENT' : overrideInForce ? 'OVERRIDE' : 'DOCUMENTS_MISSING';
   const identityVerified = verificationState === 'VERIFIED';
+  const overrideFacts =
+    basis === 'OVERRIDE' && override
+      ? {
+          id: override.id,
+          actorId: override.actorId,
+          reason: override.reason,
+          grantedAt: override.grantedAt,
+          expiresAt: override.expiresAt,
+        }
+      : null;
+  const identityWords = identityVerified
+    ? 'The identity was confirmed by a provider.'
+    : 'The identity is NOT verified: no verification service is configured.';
   const processing = {
-    allowed: basis === 'DOCUMENTS_PRESENT',
+    allowed: basis === 'DOCUMENTS_PRESENT' || basis === 'OVERRIDE',
     basis,
     identityVerified,
     reason:
@@ -938,11 +1045,18 @@ export function computeGates(
         ? identityVerified
           ? 'All required documents are on file and the identity was confirmed by a provider.'
           : 'All required documents are on file. This is NOT an identity verification: no verification service is configured.'
-        : `Missing required document(s): ${missing.join(', ')}.`,
+        : basis === 'OVERRIDE'
+          ? `Processing allowed by override - identity ${identityVerified ? 'confirmed by a provider' : 'NOT verified'}. ` +
+            `Override ${overrideFacts!.id} was granted by ${overrideFacts!.actorId} on ${overrideFacts!.grantedAt}: ` +
+            `${overrideFacts!.reason} ${identityWords}`
+          : `Missing required document(s): ${missing.join(', ')}.`,
     label:
       basis === 'DOCUMENTS_PRESENT'
         ? 'Payroll processing: allowed on documents on file'
-        : 'Payroll processing: not allowed - required documents are missing',
+        : basis === 'OVERRIDE'
+          ? `Payroll processing: allowed by override - identity ${identityVerified ? 'confirmed by a provider' : 'NOT verified'}`
+          : 'Payroll processing: not allowed - required documents are missing',
+    override: overrideFacts,
   };
 
   return { presence, verification, processing };

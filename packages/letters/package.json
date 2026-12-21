@@ -1,0 +1,20 @@
+{
+  "name": "@hrms/letters",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@hrms/money": "*",
+    "@hrms/payslip": "*",
+    "pdfkit": "^0.21.0"
+  },
+  "devDependencies": {
+    "@types/pdfkit": "^0.17.7",
+    "vitest": "^3.0.0"
+  }
+}

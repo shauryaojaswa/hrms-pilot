@@ -171,7 +171,25 @@ export function formatCheckLine(formatCheck: string | null | undefined): string 
 export interface GateSummary {
   presence?: { requiredCount?: number; presentCount?: number; missing?: string[]; complete?: boolean };
   verification?: { state?: string; providerId?: string | null; verifiedAt?: string | null; available?: boolean };
-  processing?: { allowed?: boolean; basis?: string; identityVerified?: boolean; reason?: string };
+  processing?: {
+    allowed?: boolean;
+    basis?: string;
+    identityVerified?: boolean;
+    reason?: string;
+    /**
+     * The audited admin override the decision rests on (design §3.7).
+     *
+     * It is a DECISION about processing. It is never a verification, and it
+     * never changes what the identity card says.
+     */
+    override?: {
+      id?: string;
+      actorId?: string;
+      reason?: string;
+      grantedAt?: string;
+      expiresAt?: string | null;
+    } | null;
+  };
 }
 
 /**
@@ -200,6 +218,13 @@ export function checklistHeadline(gates: GateSummary | null | undefined): string
  * The third gate is a decision, and it is never merged with the other two:
  * "allowed on documents on file" says nothing about the identity, and the
  * identity's own line says nothing about the decision.
+ *
+ * AN OVERRIDE SAYS WHAT IT IS (design §3.7)
+ *
+ * When the decision rests on an audited admin override, the line says so -
+ * and it says that the identity is NOT verified, because an override is an
+ * authorisation decision and never a verification. There is no branch in
+ * which an override produces a verified-looking badge.
  */
 export function processingLine(gates: GateSummary | null | undefined): string {
   const processing = gates?.processing;
@@ -207,7 +232,26 @@ export function processingLine(gates: GateSummary | null | undefined): string {
   if (!processing.allowed) {
     return `Payroll processing: not allowed - ${processing.reason ?? 'required documents are missing'}`;
   }
+  if (processing.basis === 'OVERRIDE') {
+    return processing.identityVerified
+      ? 'Payroll processing: allowed by override - identity confirmed by a provider'
+      : 'Payroll processing: allowed by override - identity NOT verified';
+  }
   return processing.identityVerified
     ? 'Payroll processing: allowed - documents on file and the identity confirmed by a provider'
     : 'Payroll processing: allowed on documents on file - this is not an identity verification';
+}
+
+/**
+ * The override's own line: who, when, why (design §5(d)).
+ *
+ * Null when there is no override - the screen then shows nothing about one.
+ */
+export function overrideLine(gates: GateSummary | null | undefined): string | null {
+  const override = gates?.processing?.override;
+  if (!override) return null;
+  const when = override.grantedAt ? formatDate(override.grantedAt) : 'an unknown date';
+  const who = override.actorId ?? 'an unknown administrator';
+  const why = override.reason ?? 'no reason was recorded';
+  return `Allowed by override ${override.id ?? '(unknown)'} - granted by ${who} on ${when}: ${why}`;
 }

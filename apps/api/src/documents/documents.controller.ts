@@ -144,6 +144,11 @@ export class DocumentsController {
  * The route lives under the employee because the ADMIN's view is "one
  * employee's onboarding". The employee's own view is the self surface, which
  * carries no employee id at all.
+ *
+ * The CHECKLIST and the three gates are NOT here: they live in the
+ * onboarding module (design §3.7), because the third gate - "may payroll
+ * proceed" - also depends on the audited admin override, and a gate that
+ * lived in two places would be a gate that could be answered two ways.
  */
 @Controller('v1/employees')
 @UseGuards(TenantGuard)
@@ -169,22 +174,6 @@ export class EmployeeDocumentsController {
     }
     requireRoles(context, 'hr.view');
     return toJsonSafe(await this.documents.list(context, id));
-  }
-
-  /**
-   * The checklist and the THREE gates.
-   *
-   * Three answers, three sets of words: what is on file, what a provider has
-   * confirmed, and whether payroll may proceed. They are never merged.
-   */
-  @Get(':id/onboarding')
-  async onboarding(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
-    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
-    if (context.selfEmployeeId === id || context.employeeId === id) {
-      return toJsonSafe(await this.documents.checklist(context, id, 'EMPLOYEE'));
-    }
-    requireRoles(context, 'hr.view');
-    return toJsonSafe(await this.documents.checklist(context, id, 'TENANT'));
   }
 
   /**

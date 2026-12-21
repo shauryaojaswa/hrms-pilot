@@ -13,6 +13,7 @@ import { VerificationBadge } from '../../../documents/_components/VerificationBa
 import {
   checklistHeadline,
   formatCheckLine,
+  overrideLine,
   processingLine,
   type GateSummary,
 } from '../../../documents/_components/verification-badge';
@@ -69,6 +70,7 @@ export default function EmployeeDocumentsPage() {
 
   const gates = checklist.data?.gates;
   const items = documents.data?.items ?? [];
+  const override = overrideLine(gates);
 
   async function upload(file: File, documentType: string) {
     setUploading(true);
@@ -138,6 +140,9 @@ export default function EmployeeDocumentsPage() {
                 ? 'The identity was confirmed by a provider.'
                 : 'This says nothing about the identity.'}
             </p>
+            {override && (
+              <p className="mt-2 text-xs text-[var(--muted)]">{override}</p>
+            )}
           </Card>
         </div>
       )}

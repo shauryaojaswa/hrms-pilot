@@ -33,10 +33,27 @@ function toJson(value: unknown): string | null {
   return JSON.stringify(value, bigintReplacer);
 }
 
-export async function writeAuditLog(client: pg.PoolClient, input: AuditWriteInput): Promise<void> {
-  await client.query(
+/**
+ * Write one row into the hash-chained audit log.
+ *
+ * The row is written through the caller's ALREADY-OPEN client, so it commits
+ * (or rolls back) with the change it describes - which is the whole point of
+ * the chain: an audit row that could outlive the change would describe
+ * something that never happened.
+ *
+ * The id of the new row is returned. Most callers do not need it, but a row
+ * that must POINT at its audit entry (the onboarding override does, design
+ * §3.7) needs the id of the row this call wrote, and the only honest way to
+ * get it is from the insert itself.
+ */
+export async function writeAuditLog(
+  client: pg.PoolClient,
+  input: AuditWriteInput,
+): Promise<string> {
+  const result = await client.query<{ id: string }>(
     `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, before, after)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)`,
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)
+     RETURNING id`,
     [
       input.tenantId,
       input.actorId,
@@ -47,4 +64,5 @@ export async function writeAuditLog(client: pg.PoolClient, input: AuditWriteInpu
       toJson(input.after),
     ],
   );
+  return String(result.rows[0]?.id ?? '');
 }

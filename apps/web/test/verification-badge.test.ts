@@ -22,6 +22,7 @@ import {
   REACHABLE_WITHOUT_A_PROVIDER,
   checklistHeadline,
   formatCheckLine,
+  overrideLine,
   processingLine,
   verificationBadgeView,
 } from '../src/app/documents/_components/verification-badge';
@@ -120,5 +121,52 @@ describe('the three gates', () => {
     expect(allowed).toMatch(/allowed on documents on file/i);
     expect(allowed).toMatch(/not an identity verification/i);
     expect(allowed).not.toMatch(/verified by/i);
+  });
+});
+
+describe('the audited override', () => {
+  const overrideGates = {
+    presence: { requiredCount: 2, presentCount: 1, missing: ['PAN'], complete: false },
+    verification: { state: 'NOT_VERIFIED', providerId: null, verifiedAt: null, available: false },
+    processing: {
+      allowed: true,
+      basis: 'OVERRIDE',
+      identityVerified: false,
+      reason: 'Processing allowed by override - identity NOT verified.',
+      override: {
+        id: 'override-1',
+        actorId: 'admin-1',
+        reason: 'The Aadhaar scan is with the notary',
+        grantedAt: '2026-12-21',
+        expiresAt: null,
+      },
+    },
+  };
+
+  it('says that processing was allowed BY AN OVERRIDE, and that the identity is NOT verified', () => {
+    const line = processingLine(overrideGates);
+    expect(line).toMatch(/allowed by override - identity NOT verified/i);
+    // And never a verified-looking badge.
+    expect(line).not.toMatch(/verified by/i);
+    expect(line).not.toMatch(/identity verified/i);
+  });
+
+  it('names the override, the administrator and the reason', () => {
+    const line = overrideLine(overrideGates);
+    expect(line).toMatch(/override-1/);
+    expect(line).toMatch(/admin-1/);
+    expect(line).toMatch(/with the notary/i);
+    expect(line).toMatch(/2026/i);
+  });
+
+  it('has no override line when there is no override', () => {
+    expect(
+      overrideLine({
+        presence: { requiredCount: 2, presentCount: 2, missing: [], complete: true },
+        verification: { state: 'NOT_VERIFIED', providerId: null, verifiedAt: null, available: false },
+        processing: { allowed: true, basis: 'DOCUMENTS_PRESENT', identityVerified: false },
+      }),
+    ).toBeNull();
+    expect(overrideLine(null)).toBeNull();
   });
 });

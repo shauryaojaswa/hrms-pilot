@@ -117,11 +117,13 @@ try {
   // and four narrowed policies.
   // + 4 (0057-0059: document_requirements, employee_documents,
   //      employee_document_events, document_verification_evidence)
+  // + 1 (0060: onboarding_overrides)
+  // + 2 (0062: employee_letters, letter_acceptances)
   // `tenants` uses `id` as its tenant key and is covered by the isolation checks
   // below. The identity tables (app_sessions, oauth_auth_requests) are NOT tenant
   // tables: they are listed and checked separately. Update this constant in the
   // same PR as any new table.
-  check(structure.rows.length === 68, `found ${structure.rows.length} tenant-scoped tables (expected 68)`);
+  check(structure.rows.length === 71, `found ${structure.rows.length} tenant-scoped tables (expected 71)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);
@@ -274,7 +276,40 @@ try {
        VALUES ($1, $2, $3, 'UPLOADED', '{}'::jsonb)`,
       [tenant, document, employee],
     );
-    return { entity, location, employee, period, run };
+    // One audited override per tenant, so the override table has rows to
+    // isolate. The audit row is written first: the override points at it.
+    const audit = (
+      await db.query(
+        `INSERT INTO audit_log (tenant_id, action, entity, entity_id)
+         VALUES ($1, 'onboarding.override.granted', 'employee', $2) RETURNING id`,
+        [tenant, employee],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO onboarding_overrides (tenant_id, employee_id, gate, decision, reason, actor_id, audit_id)
+       VALUES ($1, $2, 'DOCUMENTS_INCOMPLETE', 'ALLOW_PAYROLL', 'verify: the document is with the notary', $3, $4)`,
+      [tenant, employee, '00000000-0000-4000-8000-000000000001', audit],
+    );
+    // One offer letter per tenant.
+    const letter = (
+      await db.query(
+        `INSERT INTO employee_letters
+           (tenant_id, employee_id, kind, letter_number, content, content_sha256, render_sha256,
+            signature_method, signature_digest, signature_signer_id, signature_signer_role,
+            signature_signed_at, generated_by)
+         VALUES ($1, $2, 'OFFER', $3, '{}'::jsonb, 'content-sha', 'render-sha',
+                 'TAMPER_EVIDENT_HASH_V1', 'signature-sha',
+                 '00000000-0000-4000-8000-000000000001', 'hr.write', now(), '00000000-0000-4000-8000-000000000001')
+         RETURNING id`,
+        [tenant, employee, `OFF-VERIFY-${tag}`],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO letter_acceptances (tenant_id, letter_id, employee_id, actor_user_id, signer_name, letter_sha256)
+       VALUES ($1, $2, $3, '00000000-0000-4000-8000-000000000001', 'Verify Employee', 'render-sha')`,
+      [tenant, letter, employee],
+    );
+    return { entity, location, employee, period, run, document, audit, letter };
   };
   const a = await seed(tenantA, 'A');
   const b = await seed(tenantB, 'B');
@@ -287,7 +322,7 @@ try {
   await db.query('SET LOCAL ROLE hrms_app');
 
   // 2a. No tenant context → zero rows everywhere.
-  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence']) {
+  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     check(rows[0].n === 0, `no context: ${table} returns 0 rows (got ${rows[0].n})`);
   }
@@ -313,7 +348,7 @@ try {
     // no provider has ever verified anything, so there is no evidence
     document_verification_evidence: 0,
   };
-  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence']) {
+  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     const expected = expectedRows[table] ?? 1;
     check(rows[0].n === expected, `tenant A context: ${table} has ${expected} row(s) (got ${rows[0].n})`);
@@ -379,9 +414,16 @@ try {
       `SELECT action, prev_hash, entry_hash FROM audit_log WHERE tenant_id = $1 ORDER BY id`,
       [tenantA],
     );
-    check(rows.length === 2, 'audit_log accepts app inserts');
-    check(rows[0].prev_hash === null && rows[0].entry_hash !== null, 'first audit entry chains from null');
-    check(rows[1].prev_hash === rows[0].entry_hash && rows[1].entry_hash !== rows[0].entry_hash, 'second audit entry chains to the first');
+    check(rows.length >= 2, 'audit_log accepts app inserts');
+    // Every entry chains to the one before it, and the first chains from
+    // null. The whole chain is checked, not just the two rows this section
+    // wrote: a break anywhere is a break.
+    let previous = null;
+    for (const entry of rows) {
+      check(entry.prev_hash === previous, `audit entry '${entry.action}' chains to the one before it`);
+      previous = entry.entry_hash;
+    }
+    check(rows[rows.length - 1].entry_hash !== rows[0].entry_hash, 'the chain has more than one distinct entry');
   }
 
   // 2i. The worker's cross-tenant job claim is the ONLY door through RLS.
@@ -799,6 +841,179 @@ try {
         const { rows } = await db.query(`SELECT count(*)::int AS n FROM employee_documents`);
         check(rows[0].n === 2, `the employee setting cleared: the tenant's documents are whole again (got ${rows[0].n})`);
       }
+    }
+  }
+
+  // 2l. THE OVERRIDE AND THE LETTER: the same tenant boundary, and the same
+  //     employee boundary one level down.
+  //
+  //     The override is a decision about an employee, and the letter is a
+  //     record about an employee. Both carry the employee dimension (design
+  //     §2.1), so the same two questions are asked of them: can tenant A
+  //     reach tenant B's rows, and can employee A reach employee B's rows
+  //     inside tenant A?
+  console.log('\nTHE OVERRIDE AND THE LETTER');
+  {
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    await setTenant(tenantA);
+
+    // Tenant A cannot see tenant B's override, letter or acceptance.
+    {
+      const overrides = await db.query(
+        `SELECT count(*)::int AS n FROM onboarding_overrides WHERE tenant_id = $1`,
+        [tenantB],
+      );
+      check(overrides.rows[0].n === 0, "tenant A cannot see tenant B's overrides");
+      const letters = await db.query(
+        `SELECT count(*)::int AS n FROM employee_letters WHERE tenant_id = $1`,
+        [tenantB],
+      );
+      check(letters.rows[0].n === 0, "tenant A cannot see tenant B's letters");
+      const acceptances = await db.query(
+        `SELECT count(*)::int AS n FROM letter_acceptances WHERE tenant_id = $1`,
+        [tenantB],
+      );
+      check(acceptances.rows[0].n === 0, "tenant A cannot see tenant B's acceptances");
+    }
+
+    // Tenant A cannot stamp an override as tenant B. The row-level policy
+    // refuses it, and the audit-link trigger refuses it first with its own
+    // message - both are refusals, and the test accepts either.
+    await expectError(
+      () => db.query(
+        `INSERT INTO onboarding_overrides (tenant_id, employee_id, gate, decision, reason, actor_id, audit_id)
+         VALUES ($1, $2, 'DOCUMENTS_INCOMPLETE', 'ALLOW_PAYROLL', 'a reason long enough to pass', $3, $4)`,
+        [tenantB, b.employee, '00000000-0000-4000-8000-000000000001', b.audit],
+      ),
+      /row-level security|not a row of this tenant/i,
+      'tenant A cannot INSERT an override stamped tenant B (with-check)',
+    );
+
+    // Tenant A cannot attach an override to tenant B's employee.
+    await expectError(
+      () => db.query(
+        `INSERT INTO onboarding_overrides (tenant_id, employee_id, gate, decision, reason, actor_id, audit_id)
+         VALUES ($1, $2, 'DOCUMENTS_INCOMPLETE', 'ALLOW_PAYROLL', 'a reason long enough to pass', $3, $4)`,
+        [tenantA, b.employee, '00000000-0000-4000-8000-000000000001', a.audit],
+      ),
+      /foreign key|row-level security/i,
+      "tenant A cannot attach an override to tenant B's employee",
+    );
+
+    // The override may not point at another tenant's audit row. The trigger
+    // reads the audit log through row-level security, so the answer comes
+    // from the same boundary every other read uses.
+    await expectError(
+      () => db.query(
+        `INSERT INTO onboarding_overrides (tenant_id, employee_id, gate, decision, reason, actor_id, audit_id)
+         VALUES ($1, $2, 'DOCUMENTS_INCOMPLETE', 'ALLOW_PAYROLL', 'a reason long enough to pass', $3, $4)`,
+        [tenantA, a.employee, '00000000-0000-4000-8000-000000000001', b.audit],
+      ),
+      /not a row of this tenant/i,
+      "an override may not point at another tenant's audit row",
+    );
+
+    // The override is evidence: it is not edited, and it is not deleted.
+    await expectError(
+      () => db.query(
+        `UPDATE onboarding_overrides SET reason = 'a different reason entirely' WHERE tenant_id = $1`,
+        [tenantA],
+      ),
+      /evidence/i,
+      'an override cannot be edited',
+    );
+    await expectError(
+      () => db.query(`DELETE FROM onboarding_overrides WHERE tenant_id = $1`, [tenantA]),
+      /permission denied/i,
+      'the application cannot DELETE an override',
+    );
+
+    // The acceptance record is append-only.
+    await expectError(
+      () => db.query(
+        `UPDATE letter_acceptances SET signer_name = 'Someone Else' WHERE tenant_id = $1`,
+        [tenantA],
+      ),
+      /append-only|permission denied/i,
+      'UPDATE on letter_acceptances is rejected',
+    );
+
+    // THE EMPLOYEE BOUNDARY, one level down: a colleague in tenant A with an
+    // override and a letter of their own.
+    const colleague = (
+      await db.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1, 'E-A4', 'Employee A4', '1990-01-01', 'MALE', '2024-01-01', $2) RETURNING id`,
+        [tenantA, a.location],
+      )
+    ).rows[0].id;
+    const colleagueAudit = (
+      await db.query(
+        `INSERT INTO audit_log (tenant_id, action, entity, entity_id)
+         VALUES ($1, 'onboarding.override.granted', 'employee', $2) RETURNING id`,
+        [tenantA, colleague],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO onboarding_overrides (tenant_id, employee_id, gate, decision, reason, actor_id, audit_id)
+       VALUES ($1, $2, 'DOCUMENTS_INCOMPLETE', 'ALLOW_PAYROLL', 'verify: the colleague is missing a document', $3, $4)`,
+      [tenantA, colleague, '00000000-0000-4000-8000-000000000001', colleagueAudit],
+    );
+    await db.query(
+      `INSERT INTO employee_letters
+         (tenant_id, employee_id, kind, letter_number, content, content_sha256, render_sha256,
+          signature_method, signature_digest, signature_signer_id, signature_signer_role,
+          signature_signed_at, generated_by)
+       VALUES ($1, $2, 'OFFER', 'OFF-VERIFY-COLLEAGUE', '{}'::jsonb, 'content-sha', 'render-sha',
+               'TAMPER_EVIDENT_HASH_V1', 'signature-sha',
+               '00000000-0000-4000-8000-000000000001', 'hr.write', now(), '00000000-0000-4000-8000-000000000001')`,
+      [tenantA, colleague],
+    );
+
+    // With employee A in context, the colleague's override and letter are
+    // invisible - even though the query names no employee at all.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [a.employee]);
+    {
+      const overrides = await db.query(`SELECT employee_id FROM onboarding_overrides`);
+      check(
+        overrides.rows.length === 1 && overrides.rows[0].employee_id === a.employee,
+        "employee A in context: only employee A's override is visible",
+      );
+      const letters = await db.query(`SELECT employee_id FROM employee_letters`);
+      check(
+        letters.rows.length === 1 && letters.rows[0].employee_id === a.employee,
+        "employee A in context: only employee A's letter is visible",
+      );
+    }
+    // And with the colleague in context, employee A's rows are invisible.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [colleague]);
+    {
+      const overrides = await db.query(`SELECT employee_id FROM onboarding_overrides`);
+      check(
+        overrides.rows.length === 1 && overrides.rows[0].employee_id === colleague,
+        "the colleague in context: only the colleague's override is visible",
+      );
+      const letters = await db.query(`SELECT employee_id FROM employee_letters`);
+      check(
+        letters.rows.length === 1 && letters.rows[0].employee_id === colleague,
+        "the colleague in context: only the colleague's letter is visible",
+      );
+    }
+    // A cross-tenant employee id sees nothing at all.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [b.employee]);
+    {
+      const overrides = await db.query(`SELECT count(*)::int AS n FROM onboarding_overrides`);
+      check(overrides.rows[0].n === 0, "tenant A context + tenant B's employee: no override is visible");
+      const letters = await db.query(`SELECT count(*)::int AS n FROM employee_letters`);
+      check(letters.rows[0].n === 0, "tenant A context + tenant B's employee: no letter is visible");
+    }
+    // Clearing the setting restores the administrator's view.
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    {
+      const overrides = await db.query(`SELECT count(*)::int AS n FROM onboarding_overrides`);
+      check(overrides.rows[0].n === 2, `the employee setting cleared: the tenant's overrides are whole again (got ${overrides.rows[0].n})`);
+      const letters = await db.query(`SELECT count(*)::int AS n FROM employee_letters`);
+      check(letters.rows[0].n === 2, `the employee setting cleared: the tenant's letters are whole again (got ${letters.rows[0].n})`);
     }
   }
 

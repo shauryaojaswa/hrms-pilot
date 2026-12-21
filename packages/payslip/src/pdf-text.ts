@@ -61,14 +61,26 @@ function toUnicodeMap(bodies: Map<number, string>, fontObject: number): Map<numb
       const range = /^<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\[([^\]]*)\]/.exec(line.trim());
       if (!range) continue;
       const lo = parseInt(range[1]!, 16);
-      range[3]!
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean)
-        .forEach((destination, offset) => {
-          const code = parseInt(destination.replace(/^<|>$/g, ''), 16);
-          map.set(lo + offset, String.fromCodePoint(code));
-        });
+      // The destinations are angle-bracketed GROUPS, and a group may hold
+      // SEVERAL code points: a ligature glyph ("fi", "ff") stands for more
+      // than one character, and the writer says so by listing both.
+      //
+      // Splitting the array on whitespace - as if every group were one
+      // number - breaks the array in two ways at once: a ligature's second
+      // code point becomes an extra destination (which shifts every later
+      // glyph onto the wrong character), and the ligature itself loses the
+      // characters it stood for.
+      const destinations = [...range[3]!.matchAll(/<([0-9a-fA-F\s]+)>/g)].map((match) =>
+        match[1]!.trim(),
+      );
+      destinations.forEach((destination, offset) => {
+        const characters = destination
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((hex) => String.fromCodePoint(parseInt(hex, 16)))
+          .join('');
+        map.set(lo + offset, characters);
+      });
     }
   }
 

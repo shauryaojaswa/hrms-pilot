@@ -54,6 +54,7 @@ const SELF_ROUTES = [
   '/v1/self/salary-versions',
   '/v1/self/payslips',
   '/v1/self/leave-requests',
+  '/v1/self/documents',
 ];
 
 async function call(path: string, options: any = {}) {
