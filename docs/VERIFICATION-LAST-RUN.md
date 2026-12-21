@@ -8,7 +8,7 @@ nothing in this file is a remembered or restated figure.
 | typecheck (api, worker, packages) | PASS |  |
 | typecheck (web) | PASS |  |
 | typecheck (e2e) | PASS |  |
-| test suite | SKIPPED | --quick |
+| test suite | PASS | 95 files, 812 tests passed |
 | property tests (fast-check) | PASS | 5 files, 48 tests passed |
 | golden tests (payroll output) | PASS | 1 files, 21 tests passed |
 | tenant isolation proof | PASS | 170 checks, 0 failures |
