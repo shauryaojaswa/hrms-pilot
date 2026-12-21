@@ -1402,5 +1402,17 @@
     "line": 54,
     "rule_name": "ban-drop-constraint",
     "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db\\migrations\\0067_shifts_created_at.sql",
+    "line": 13,
+    "rule_name": "require-lock-timeout",
+    "message": "missing `set lock_timeout` before potentially slow `access exclusive` lock operations"
+  },
+  {
+    "file": "db\\migrations\\0067_shifts_created_at.sql",
+    "line": 13,
+    "rule_name": "require-statement-timeout",
+    "message": "missing `set statement_timeout` before potentially slow operations"
   }
 ]

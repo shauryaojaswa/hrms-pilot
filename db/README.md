@@ -58,6 +58,25 @@ Identical credentials and behaviour to the compose file; only the process superv
 6. Tenant context must be set **per transaction** with `SET LOCAL` / `set_config(..., true)` — never
    session-level `SET`, which leaks across pooled connections.
 
+## Writing a migration
+
+Every migration that takes a lock on an existing table starts by putting a bound on it, so a
+busy table can never be blocked indefinitely and a stuck DDL can never hang a deploy:
+
+```sql
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+```
+
+This is what the migration lint (`npm run db:lint`) enforces. Two of its findings are accepted
+in the baseline rather than fixed, and here is the whole story so nobody re-opens it by
+accident: `0067_shifts_created_at.sql` was applied to development and to production before it
+was linted, and **an applied migration is never edited** - `migrate.mjs` refuses to run on a
+checksum mismatch, so editing the file would stop both environments from migrating at all.
+The lock it takes is an `ALTER TABLE ... ADD COLUMN` with a default on `shifts`, a table with
+a handful of rows, measured as instant. The findings are real as pattern, harmless as
+instance, and recorded as known.
+
 ## Production notes
 
 - The role that owns `provision_tenant()` must have `BYPASSRLS` (or be superuser). `tenants` uses
