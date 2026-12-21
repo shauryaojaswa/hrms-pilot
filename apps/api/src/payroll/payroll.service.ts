@@ -80,6 +80,14 @@ export interface RunSummary {
    */
   financialYear?: string;
   /**
+   * The month and year the run pays.
+   *
+   * Without these a screen cannot say WHICH month a run is for, and shows a
+   * truncated run id instead - which tells a payroll manager nothing.
+   */
+  periodYear?: number;
+  periodMonth?: number;
+  /**
    * Which TDS-on-salary form and section this run's TDS statement uses.
    *
    * It is NOT a constant: Form 24Q under section 192 for FY 2025-26 and
@@ -710,6 +718,8 @@ export class PayrollService {
           status: row.status,
           engineVersion: row.engine_version,
           runHash: row.snapshot_hash ?? '',
+          periodYear: row.year,
+          periodMonth: row.month,
           totalGrossPaise: String(row.gross),
           totalDeductionsPaise: String(row.deductions),
           totalNetPaise: String(row.net),
@@ -795,6 +805,20 @@ export class PayrollService {
         [context.tenantId, runId],
       );
 
+      // The employee's NAME, so a screen can show a name where it says "Name".
+      // It was never sent, so the run table printed the employee CODE in both
+      // the Code and the Name column.
+      const employeeIds = [...new Set(statements.rows.map((r) => r.employee_id))];
+      const employeeNames = new Map<string, string>();
+      if (employeeIds.length > 0) {
+        const named = await client.query<{ id: string; full_name: string }>(
+          `SELECT id, full_name FROM employees
+            WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [context.tenantId, employeeIds],
+        );
+        for (const row of named.rows) employeeNames.set(row.id, row.full_name);
+      }
+
       const results = statements.rows.map((row) => {
         // The stored result is the engine's own output (bigints serialised as
         // strings). Older rows may predate it — fall back to the statement.
@@ -803,6 +827,7 @@ export class PayrollService {
         return {
           employeeId: row.employee_id,
           employeeCode: (stored['employeeCode'] as string) ?? '',
+          fullName: employeeNames.get(row.employee_id) ?? '',
           lines: storedLines,
           grossPaise: String(stored['grossPaise'] ?? row.gross_paisa),
           employeeDeductionsPaise: String(
@@ -848,6 +873,8 @@ export class PayrollService {
         engineVersion: run.rows[0]!.engine_version,
         runHash: run.rows[0]!.snapshot_hash ?? '',
         financialYear,
+        periodYear: Number(period.periodStart.slice(0, 4)),
+        periodMonth: Number(period.periodStart.slice(5, 7)),
         tdsForm: {
           form: tdsForm.form,
           label: tdsForm.label,

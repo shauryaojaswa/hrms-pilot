@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
 import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
+import { MonthPicker } from '@/components/ui/MonthPicker';
 import { usePeriod } from '@/components/layout/PeriodContext';
 import type { RunSummary } from './_components/types';
+import { periodLabel } from './_components/period';
 
 // The run lifecycle the API actually uses (payroll_runs.status CHECK).
 const STATUSES = ['', 'DRAFT', 'COMPUTING', 'COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'VOIDED'];
@@ -85,8 +87,19 @@ export default function PayrollRunsPage() {
 
       <Card>
         <div className="row">
-          <Field label="Year"><Input value={year} onChange={(e) => setYear(e.target.value)} placeholder="2026" /></Field>
-          <Field label="Month"><Input value={month} onChange={(e) => setMonth(e.target.value)} placeholder="4" /></Field>
+          <Field label="Period">
+            {/* One month control, not two free-text boxes. The old pair accepted
+                "13" and "abc" and then sent NaN to the API, which answered 400 -
+                seen in the production logs. */}
+            <MonthPicker
+              value={`${year}-${month.padStart(2, '0')}`}
+              onChange={(v) => {
+                const [y, m] = v.split('-');
+                setYear(y);
+                setMonth(m);
+              }}
+            />
+          </Field>
           <Field label="Status">
             <Select value={status} onChange={(e) => setStatus(e.target.value)}>
               {STATUSES.map((s) => <option key={s} value={s}>{s || 'All'}</option>)}
@@ -112,7 +125,7 @@ export default function PayrollRunsPage() {
             <tbody>
               {items.map((r) => (
                 <tr key={r.runId} className="cursor-pointer hover:bg-gray-50" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
-                  <td className="mono text-xs">{r.runId.slice(0, 8)}</td>
+                  <td>{periodLabel(r) || <span className="mono text-xs">{r.runId.slice(0, 8)}</span>}</td>
                   <td><Badge tone={r.status === 'LOCKED' || r.status === 'APPROVED' ? 'success' : r.blockers?.length ? 'danger' : 'warning'}>{r.status}</Badge></td>
                   <td className="mono">{rupees(r.totalGrossPaise)}</td>
                   <td className="mono">{rupees(r.totalDeductionsPaise)}</td>

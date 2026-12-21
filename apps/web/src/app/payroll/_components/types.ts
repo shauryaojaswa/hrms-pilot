@@ -29,6 +29,8 @@ export interface PayrollException {
 export interface PayrollResult {
   employeeId: string;
   employeeCode: string;
+  /** The employee's name. Without it a screen has only the code to show. */
+  fullName?: string;
   lines: PayrollLine[];
   grossPaise: string;
   employeeDeductionsPaise: string;
@@ -55,6 +57,12 @@ export interface RunSummary {
   runHash: string;
   /** The Indian financial year the run pays ('YYYY-YY'), e.g. '2026-27'. */
   financialYear?: string;
+  /**
+   * The month and year the run pays. Without these a screen cannot say
+   * WHICH month a run is for and shows a truncated run id instead.
+   */
+  periodYear?: number;
+  periodMonth?: number;
   /**
    * Which TDS-on-salary form and section this run's TDS statement uses:
    * Form 24Q / section 192 for FY 2025-26 and earlier, Form 138 / section

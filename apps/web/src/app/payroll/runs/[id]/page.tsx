@@ -13,6 +13,7 @@ import { ExportMenu } from '../../_components/ExportMenu';
 import { ApproveDialog } from '../../_components/ApproveDialog';
 import { openPayslip } from '../../_components/payslip';
 import type { PayrollResult, RunSummary, RunDetail, ExceptionItem } from '../../_components/types';
+import { approveGate, lockGate, periodLabel } from '../../_components/period';
 
 export default function RunDetailPage() {
   const params = useParams();
@@ -231,18 +232,45 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
     );
   }
 
+  // What the run may be asked to do next. These mirror the API's own rules, so
+  // the screen never offers a button the API will refuse - and when it refuses,
+  // it says why instead of greying out a mystery.
+  const approveState = approveGate(run);
+  const lockState = lockGate({ status: run.status, blockers: run.blockers });
+
   return (
     <div className="p-4 space-y-4">
       <div className="row">
         <div>
-          <h1 className="text-xl font-semibold">Run {run.runId.slice(0, 8)}</h1>
-          <div className="text-sm text-muted">{run.status} · engine {run.engineVersion} · hash {run.runHash?.slice(0, 16)}</div>
+          {/* The MONTH and the STATE come first. A payroll manager asks "which month,
+              and is it finished?" before anything else; a truncated run id answers
+              neither. */}
+          <h1 className="text-xl font-semibold">{periodLabel(run) || `Run ${run.runId.slice(0, 8)}`}</h1>
+          <div className="text-sm text-muted">
+            <span className="font-medium">{run.status}</span>
+            {run.status === 'FAILED' && blockers.length > 0
+              ? ` · ${blockers.length} blocker${blockers.length === 1 ? '' : 's'}`
+              : ''}
+            {' · '}run {run.runId.slice(0, 8)} · engine {run.engineVersion}
+            {run.runHash ? ` · hash ${run.runHash.slice(0, 16)}` : ''}
+          </div>
         </div>
         <div className="spacer" />
         <ExportMenu runId={run.runId} tdsForm={run.tdsForm} />
-        <Button onClick={() => setApproveOpen(true)}>Approve</Button>
-        <Button onClick={() => setLockOpen(true)}>Lock</Button>
+        <Button onClick={() => setApproveOpen(true)} disabled={!approveState.allowed} title={approveState.reason}>
+          Approve
+        </Button>
+        <Button onClick={() => setLockOpen(true)} disabled={!lockState.allowed} title={lockState.reason}>
+          Lock
+        </Button>
       </div>
+      {(approveState.reason || lockState.reason) && (
+        <div className="text-xs text-muted">
+          {approveState.reason ? `Approve: ${approveState.reason}` : null}
+          {approveState.reason && lockState.reason ? ' · ' : null}
+          {lockState.reason ? `Lock: ${lockState.reason}` : null}
+        </div>
+      )}
 
       {error && <ErrorBanner message={error} />}
 
@@ -356,9 +384,9 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                   <th className="cursor-pointer text-right" onClick={() => toggleSort('gross')}>Gross</th>
                   <th className="text-right">Deductions</th>
                   <th className="cursor-pointer text-right" onClick={() => toggleSort('net')}>Net</th>
-                  <th>Payslip</th>
                   <th className="text-right">Payable days</th>
                   <th className="text-right">LOP days</th>
+                  <th>Payslip</th>
                 </tr>
               </thead>
               <tbody>
@@ -366,7 +394,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                   <>
                     <tr key={r.employeeId} className="cursor-pointer hover:bg-gray-50" onClick={() => setExpanded(expanded === r.employeeId ? null : r.employeeId)}>
                       <td className="mono text-xs">{r.employeeCode}</td>
-                      <td>{r.employeeCode}</td>
+                      <td>{r.fullName || r.employeeCode}</td>
                       <td className="text-right mono">{rupees(r.grossPaise)}</td>
                       <td className="text-right mono">{rupees(r.employeeDeductionsPaise)}</td>
                       <td className="text-right mono">{rupees(r.netPaise)}</td>
@@ -383,7 +411,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                     </tr>
                     {expanded === r.employeeId && (
                       <tr key={`${r.employeeId}-exp`}>
-                        <td colSpan={7} className="bg-gray-50">
+                        <td colSpan={8} className="bg-gray-50">
                           <div className="text-xs text-muted mb-1">Rule packs: {Object.entries(r.rulePackVersions).map(([k,v]) => `${k}=${v}`).join(', ')}</div>
                           <LineTable lines={r.lines} />
                         </td>
