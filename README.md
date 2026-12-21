@@ -23,7 +23,7 @@ formats against the live portals.
 - **Statutory** — PF (EPF/EPS/EDLI), ESI, professional tax per state, labour welfare fund per
   state, TDS under the Income-tax Act 2025, gratuity and statutory bonus.
 - **Outputs** — payslips (print-ready HTML), bank files (HDFC/SBI/ICICI/AXIS), and statutory
-  feeds (ECR, ESI, PT, LWF, 24Q, employee register).
+  feeds (ECR, ESI, PT, LWF, the TDS statement, employee register).
 - **Multi-tenant** — every table carries a tenant and every query runs inside a transaction with
   `app.tenant_id` set; Postgres refuses to show one tenant another's rows.
 
@@ -95,8 +95,11 @@ run. Nothing here needs credentials to build or test.
 ## Honest gaps
 
 - The statutory and bank **file formats are implemented from documentation, not from a portal
-  login**. ECR follows the published `#~#` layout; ESI and 24Q need the real `.xls`/FVU
-  templates; the bank layouts need each bank's bulk-upload template. See
+  login**. ECR follows the published `#~#` layout; ESI and the TDS statement need the real
+  `.xls`/FVU templates; the bank layouts need each bank's bulk-upload template. The TDS
+  statement names the form and the section of the run's own tax year (Form 24Q / section 192
+  for FY 2025-26 and earlier, Form 138 / section 392(1) of the Income-tax Act 2025 from
+  FY 2026-27), but it is still a data feed and not a fileable return. See
   `docs/compliance/FILE-FORMAT-VALIDATION.md` for exactly what must be obtained.
 - Seven states have **no** professional-tax or welfare-fund rules encoded (Meghalaya, Sikkim,
   Manipur, Puducherry, Jharkhand, Tamil Nadu outside Chennai, Kerala's welfare fund). Payroll for

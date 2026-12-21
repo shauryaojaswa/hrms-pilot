@@ -170,7 +170,7 @@ GET    /v1/exports/ecr?runId=            (payroll.export) → { filename, conten
 GET    /v1/exports/esi?runId=
 GET    /v1/exports/pt?runId=
 GET    /v1/exports/lwf?runId=
-GET    /v1/exports/24q?runId=
+GET    /v1/exports/24q?runId=             → the TDS statement. The path is the export kind, not the form: the file names the form and the section of the run's own tax year (Form 24Q / s.192 for FY 2025-26 and earlier, Form 138 / s.392(1) of the Income-tax Act 2025 from FY 2026-27).
 GET    /v1/exports/employee-register?runId=
 POST   /v1/bank-files { runId, format: "HDFC"|"ICICI"|"SBI"|"AXIS"|"CSV" } (payroll.bank)
 GET    /v1/bank-files/:id

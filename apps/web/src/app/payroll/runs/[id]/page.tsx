@@ -239,7 +239,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
           <div className="text-sm text-muted">{run.status} · engine {run.engineVersion} · hash {run.runHash?.slice(0, 16)}</div>
         </div>
         <div className="spacer" />
-        <ExportMenu runId={run.runId} />
+        <ExportMenu runId={run.runId} tdsForm={run.tdsForm} />
         <Button onClick={() => setApproveOpen(true)}>Approve</Button>
         <Button onClick={() => setLockOpen(true)}>Lock</Button>
       </div>

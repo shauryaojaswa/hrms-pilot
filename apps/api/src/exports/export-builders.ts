@@ -6,14 +6,20 @@
  * returns `{ filename, contentType, content }` for the frontend to download.
  *
  * Rules shared by every file:
- *   • MONEY IS IN WHOLE RUPEES. The system stores paise; the conversion is
- *     integer division with HALF-UP rounding (export-money.ts). No floats.
+ *   • MONEY IS IN WHOLE RUPEES, EXCEPT the TDS statement, which carries the
+ *     2 decimals of the statutory form. The system stores paise; the
+ *     conversion is integer arithmetic on bigint only (export-money.ts). No
+ *     floats.
  *   • Rows are ordered by employee code, so the same run always produces the
  *     byte-identical file.
  *   • The filename carries the pay period (YYYY-MM of the period start).
+ *   • A file that names a statutory form is named by the TAX YEAR of the run
+ *     (tds-form.ts): Form 24Q for FY 2025-26 and earlier, Form 138 from
+ *     FY 2026-27.
  */
 import writeXlsxFile from 'write-excel-file/node';
-import { rupees } from './export-money.js';
+import { rupees, rupeesWithPaise } from './export-money.js';
+import { tdsFormForPeriod } from './tds-form.js';
 import type { ExportEmployee, ExportFile, ExportRun, ExportWorkbook } from './exports.types.js';
 
 /** The content type of a real workbook. */
@@ -327,40 +333,77 @@ export function buildLwfExport(run: ExportRun): ExportFile {
   return csvFile(`lwf_${periodLabel(run)}.csv`, [LWF_HEADER, ...lines, footer]);
 }
 
-// ───────────────────────── Form 24Q (salary) ─────────────────────────
+// ───────────────────── TDS on salary (24Q / Form 138) ─────────────────────
 
-export const FORM_24Q_HEADER =
+export const FORM_TDS_HEADER =
   'PAN,Name,Section,Total Income,Tax,Cess,Total Tax Deducted,Date of Deduction';
+
+/** 'YYYY-MM-DD' → 'DDMMYYYY', the date format of the statutory TDS statement. */
+function ddmmyyyy(date: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) throw new Error(`not an ISO date: ${date}`);
+  return `${match[3]}${match[2]}${match[1]}`;
+}
 
 /**
  * Quarterly TDS salary statement as a CSV DATA FEED for the NSDL RPU.
  *
- * This is NOT a signed 24Q return: no TAN, no challan, no verification. The
- * header comment says so in the file itself. Amounts are WHOLE RUPEES.
+ * THE FORM AND THE SECTION FOLLOW THE TAX YEAR OF THE RUN, they are not
+ * constants: Form 24Q under section 192 for FY 2025-26 and earlier, Form 138
+ * under section 392(1) of the Income-tax Act 2025 from FY 2026-27 (1 April
+ * 2026). The rule and its sources live in tds-form.ts, which is the only
+ * place that knows it.
+ *
+ * This is NOT a signed quarterly return: no TAN, no challan, no verification,
+ * and - from TY 2026-27 - no FVU. The statutory Form 138 is a FIXED-WIDTH
+ * ASCII file with Annexure I (Q1-Q3) and Annexure I + Annexure II (Q4),
+ * validated by FVU into a .fvu file; we do not produce that file and no FVU
+ * has ever been run against ours. The header says so in the file itself, and
+ * the file is named '-feed' so that nobody can mistake it for a return.
+ *
+ * The feed carries the conventions of the target format (amounts with 2
+ * decimals, dates as ddmmyyyy) because it loses nothing by doing so: the
+ * money is bigint paise and two decimals is exact, where the old whole-rupee
+ * conversion rounded up to 50 paise away. The LAYOUT is still not the
+ * statutory one.
+ *
  * Total Income / Tax / Cess are the annual projection from the TDS trace;
- * Total Tax Deducted is the TDS actually withheld in this run (a run covers one
- * pay period), and the date of deduction is the period end.
+ * Total Tax Deducted is the TDS actually withheld in this run (a run covers
+ * one pay period), and the date of deduction is the period end.
  */
-export function build24QExport(run: ExportRun): ExportFile {
+export function buildTdsExport(run: ExportRun): ExportFile {
+  const form = tdsFormForPeriod(run.period);
   const rows = sorted(run.employees).filter((employee) => employee.tds !== null);
   const lines = rows.map((employee) => {
     const tds = employee.tds!;
     return csvRow([
       employee.pan ?? '',
       employee.fullName,
-      '192',
-      rupees(tds.taxableIncomePaise),
-      rupees(tds.taxPaise),
-      rupees(tds.cessPaise),
-      rupees(amount(employee, 'TDS')),
-      run.period.periodEnd,
+      form.section,
+      rupeesWithPaise(tds.taxableIncomePaise),
+      rupeesWithPaise(tds.taxPaise),
+      rupeesWithPaise(tds.cessPaise),
+      rupeesWithPaise(amount(employee, 'TDS')),
+      ddmmyyyy(run.period.periodEnd),
     ]);
   });
 
-  return csvFile(`24q_${periodLabel(run)}.csv`, [
-    '# 24Q salary data feed for the NSDL RPU - a DATA FEED, not a signed quarterly return.',
-    '# Amounts are whole rupees. Total Tax Deducted is the TDS withheld in this run; Date of Deduction is the period end.',
-    FORM_24Q_HEADER,
+  const header = [
+    `# ${form.label} (FY ${form.financialYear}) salary data feed for the NSDL RPU - a DATA FEED, not a signed quarterly return.`,
+    `# TDS section: ${form.section} of the ${form.act}.`,
+    '# NOT the statutory return and NOT FVU-validated: the portal form is a fixed-width ASCII file (Annexure I for Q1-Q3, Annexure I and II for Q4) validated by FVU into a .fvu file. This CSV cannot be uploaded as a return.',
+    '# Amounts are rupees to 2 decimals and dates are ddmmyyyy (the conventions of the statutory statement), not the statutory layout.',
+    '# Total Tax Deducted is the TDS withheld in this run; Date of Deduction is the period end.',
+  ];
+  if (form.spansTwoFinancialYears) {
+    header.push(
+      `# WARNING: this period crosses 1 April (FY ${form.financialYear} and FY ${form.endFinancialYear}), so the TDS in it was deducted under two sections. Split it by financial year before it can be filed.`,
+    );
+  }
+
+  return csvFile(`${form.fileStem}-feed_${periodLabel(run)}.csv`, [
+    ...header,
+    FORM_TDS_HEADER,
     ...lines,
   ]);
 }

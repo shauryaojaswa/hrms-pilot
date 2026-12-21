@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { Button } from './ui';
+import { TDS_EXPORT_NOTE, tdsExportLabel, type TdsFormSummary } from './tds-label';
 
 const EXPORTS = [
   { key: 'ecr', label: 'ECR' },
@@ -10,11 +11,18 @@ const EXPORTS = [
   { key: 'esi.xlsx', label: 'ESI (Excel)' },
   { key: 'pt', label: 'PT' },
   { key: 'lwf', label: 'LWF' },
-  { key: '24q', label: '24Q' },
+  { key: '24q', label: 'TDS statement' },
   { key: 'employee-register', label: 'Employee register' },
 ];
 
-export function ExportMenu({ runId }: { runId: string }) {
+export function ExportMenu({
+  runId,
+  tdsForm,
+}: {
+  runId: string;
+  /** Which TDS form and section apply to THIS run's tax year. */
+  tdsForm?: TdsFormSummary | null;
+}) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -58,11 +66,20 @@ export function ExportMenu({ runId }: { runId: string }) {
     <div className="relative">
       <Button onClick={() => setOpen(!open)}>Exports ▾</Button>
       {open && (
-        <div className="absolute right-0 mt-1 card p-2 z-10 min-w-[180px]">
+        <div className="absolute right-0 mt-1 card p-2 z-10 min-w-[200px]">
           {EXPORTS.map((x) => (
-            <button key={x.key} className="btn btn-secondary w-full text-left text-sm mb-1" disabled={busy !== null} onClick={() => download(x.key)}>
-              {busy === x.key ? 'Downloading…' : x.label}
-            </button>
+            <div key={x.key} className="mb-1">
+              <button className="btn btn-secondary w-full text-left text-sm" disabled={busy !== null} onClick={() => download(x.key)}>
+                {busy === x.key
+                  ? 'Downloading…'
+                  : x.key === '24q'
+                    ? tdsExportLabel(tdsForm)
+                    : x.label}
+              </button>
+              {x.key === '24q' && (
+                <div className="px-1 pt-0.5 text-[10px] text-muted">{TDS_EXPORT_NOTE}</div>
+              )}
+            </div>
           ))}
         </div>
       )}

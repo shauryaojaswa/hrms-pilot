@@ -16,14 +16,15 @@ import { DatabaseService } from '../db/database.service.js';
 import { loadConfig } from '../config.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import {
-  build24QExport,
   buildEcrExport,
   buildEmployeeRegisterExport,
   buildEsiExport,
   buildEsiSpreadsheet,
   buildLwfExport,
   buildPtExport,
+  buildTdsExport,
 } from './export-builders.js';
+import { financialYearOf } from './tds-form.js';
 import type {
   ExportEmployee,
   ExportFile,
@@ -75,8 +76,24 @@ const BUILDERS: Record<ExportKind, (run: ExportRun) => ExportFile> = {
   esi: buildEsiExport,
   pt: buildPtExport,
   lwf: buildLwfExport,
-  '24q': build24QExport,
+  '24q': buildTdsExport,
   'employee-register': buildEmployeeRegisterExport,
+};
+
+/**
+ * What each export says about itself.
+ *
+ * The default is the truth every statutory file carries. The TDS statement
+ * says more, because there is more to be honest about: the file it produces
+ * is a DATA FEED, not the quarterly return, and the return for TY 2026-27 is
+ * a fixed-width ASCII file that only FVU can turn into a .fvu.
+ */
+const VERIFICATION_NOTES: Partial<Record<ExportKind, string>> = {
+  '24q':
+    'This is a DATA FEED, not the quarterly TDS statement: the statutory Form 138 (TY 2026-27) ' +
+    'is a fixed-width ASCII file with Annexure I (Q1-Q3) and Annexure I and II (Q4), validated by ' +
+    'FVU into a .fvu file, and we do not produce that file. Do not file this file - use it for ' +
+    'shadow calculation and reconciliation until it has been FVU-validated.',
 };
 
 const FILE_BUILDERS: Record<ExportFileKind, (run: ExportRun) => Promise<ExportWorkbook>> = {
@@ -193,12 +210,7 @@ function paidAndNcpDays(payload: unknown): DayCounts {
 }
 
 /** 'YYYY-MM-DD' → Indian financial year 'YYYY-YY' (April–March). */
-export function financialYearOf(periodStart: string): string {
-  const year = Number(periodStart.slice(0, 4));
-  const month = Number(periodStart.slice(5, 7));
-  const start = month >= 4 ? year : year - 1;
-  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
-}
+export { financialYearOf } from './tds-form.js';
 
 @Injectable()
 export class ExportsService {
@@ -221,8 +233,9 @@ export class ExportsService {
       verification: {
         status: 'UNVERIFIED',
         note:
+          VERIFICATION_NOTES[kind] ??
           'This layout has not been validated against the portal or the bank. ' +
-          'Check it with the portal before you file it.',
+            'Check it with the portal before you file it.',
       },
     };
   }

@@ -53,6 +53,15 @@ export interface RunSummary {
   status: string;
   engineVersion: string;
   runHash: string;
+  /** The Indian financial year the run pays ('YYYY-YY'), e.g. '2026-27'. */
+  financialYear?: string;
+  /**
+   * Which TDS-on-salary form and section this run's TDS statement uses:
+   * Form 24Q / section 192 for FY 2025-26 and earlier, Form 138 / section
+   * 392(1) of the Income-tax Act 2025 from FY 2026-27. The API decides it
+   * (apps/api/src/exports/tds-form.ts); the screen only shows it.
+   */
+  tdsForm?: { form: string; label: string; section: string; financialYear: string };
   totalGrossPaise: string;
   totalDeductionsPaise: string;
   totalNetPaise: string;

@@ -26,6 +26,7 @@ import type pg from 'pg';
 import { assembleSnapshots, createRunRow, persistRunOutput, recordStep } from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
+import { financialYearOf, tdsFormForPeriod } from '../exports/tds-form.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { loadConfig } from '../config.js';
 import { createHash } from 'node:crypto';
@@ -72,6 +73,21 @@ export interface RunSummary {
   status: string;
   engineVersion: string;
   runHash: string;
+  /**
+   * The Indian financial year the run pays ('YYYY-YY'), derived from the
+   * dates of its period (April-March). The statutory forms of a run follow
+   * this year, not the other way round.
+   */
+  financialYear?: string;
+  /**
+   * Which TDS-on-salary form and section this run's TDS statement uses.
+   *
+   * It is NOT a constant: Form 24Q under section 192 for FY 2025-26 and
+   * earlier, Form 138 under section 392(1) of the Income-tax Act 2025 from
+   * FY 2026-27. The rule lives in apps/api/src/exports/tds-form.ts, so the
+   * screen and the file can never name different forms.
+   */
+  tdsForm?: { form: string; label: string; section: string; financialYear: string };
   totalGrossPaise: string;
   totalDeductionsPaise: string;
   totalNetPaise: string;
@@ -734,12 +750,18 @@ export class PayrollService {
         entity_id: string;
         pf_admin_top_up_paisa: string;
         lwf_employer_min_top_up_paisa: string;
+        period_start: string;
+        period_end: string;
       }>(
-        `SELECT id, status, engine_version, snapshot_hash, created_by, created_at,
-                total_employee_count, computed_employee_count, entity_id,
-                coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
-                coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
-           FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+        `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_by, r.created_at,
+                r.total_employee_count, r.computed_employee_count, r.entity_id,
+                coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
+                coalesce(r.lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa,
+                p.start_date::text AS period_start,
+                p.end_date::text AS period_end
+           FROM payroll_runs r
+           JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+          WHERE r.tenant_id = $1 AND r.id = $2`,
         [context.tenantId, runId],
       );
       if (run.rows.length === 0) throw new NotFoundException('payroll run not found');
@@ -808,11 +830,30 @@ export class PayrollService {
       const pfTopUp = BigInt(run.rows[0]!.pf_admin_top_up_paisa ?? '0');
       const lwfTopUp = BigInt(run.rows[0]!.lwf_employer_min_top_up_paisa ?? '0');
 
+      // The tax year of the run, and the TDS statement it is filed under. The
+      // form and the section follow the financial year of the period the run
+      // pays: Form 24Q / section 192 for FY 2025-26 and earlier, Form 138 /
+      // section 392(1) of the Income-tax Act 2025 from FY 2026-27. The rule
+      // lives in the exports module, so the screen and the file agree.
+      const period = {
+        periodStart: run.rows[0]!.period_start,
+        periodEnd: run.rows[0]!.period_end,
+      };
+      const financialYear = financialYearOf(period.periodStart);
+      const tdsForm = tdsFormForPeriod(period);
+
       const summary: RunSummary = {
         runId: run.rows[0]!.id,
         status: run.rows[0]!.status,
         engineVersion: run.rows[0]!.engine_version,
         runHash: run.rows[0]!.snapshot_hash ?? '',
+        financialYear,
+        tdsForm: {
+          form: tdsForm.form,
+          label: tdsForm.label,
+          section: tdsForm.section,
+          financialYear: tdsForm.financialYear,
+        },
         totalGrossPaise: statements.rows.reduce(
           (total, row) => (total + BigInt(row.gross_paisa)) as bigint,
           0n,

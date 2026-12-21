@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPLOYEE_REGISTER_HEADER,
   ESI_HEADER,
-  FORM_24Q_HEADER,
+  FORM_TDS_HEADER,
   LWF_HEADER,
   PT_HEADER,
-  build24QExport,
   buildEcrExport,
   buildEmployeeRegisterExport,
   buildEsiExport,
   buildLwfExport,
   buildPtExport,
+  buildTdsExport,
 } from '../../src/exports/export-builders.js';
 import { paiseToRupees } from '../../src/exports/export-money.js';
 import type { ExportEmployee, ExportRun } from '../../src/exports/exports.types.js';
@@ -177,17 +177,86 @@ describe('LWF export', () => {
   });
 });
 
-describe('24Q export', () => {
-  it('writes a labelled NSDL data feed with the salary columns', () => {
-    const file = build24QExport(run);
-    expect(file.filename).toBe('24q_2026-06.csv');
+describe('TDS salary statement export (Form 24Q / Form 138)', () => {
+  // The fixture run pays June 2026, which is FY 2026-27: the Income-tax Act
+  // 2025 applies from 1 April 2026, so the statement is Form 138 under
+  // section 392(1) - NOT Form 24Q under section 192.
+  it('writes a Form 138 feed with section 392(1) for a FY 2026-27 run', () => {
+    const file = buildTdsExport(run);
+    expect(file.filename).toBe('138-feed_2026-06.csv');
     expect(lines(file.content)).toEqual([
-      '# 24Q salary data feed for the NSDL RPU - a DATA FEED, not a signed quarterly return.',
-      '# Amounts are whole rupees. Total Tax Deducted is the TDS withheld in this run; Date of Deduction is the period end.',
-      FORM_24Q_HEADER,
-      'BBBBB2222B,Bhavna Rao,192,1200000,65000,2600,500,2026-06-30',
+      '# Form 138 (FY 2026-27) salary data feed for the NSDL RPU - a DATA FEED, not a signed quarterly return.',
+      '# TDS section: 392(1) of the Income-tax Act 2025.',
+      '# NOT the statutory return and NOT FVU-validated: the portal form is a fixed-width ASCII file (Annexure I for Q1-Q3, Annexure I and II for Q4) validated by FVU into a .fvu file. This CSV cannot be uploaded as a return.',
+      '# Amounts are rupees to 2 decimals and dates are ddmmyyyy (the conventions of the statutory statement), not the statutory layout.',
+      '# Total Tax Deducted is the TDS withheld in this run; Date of Deduction is the period end.',
+      FORM_TDS_HEADER,
+      'BBBBB2222B,Bhavna Rao,392(1),1200000.00,65000.00,2600.00,500.00,30062026',
       '',
     ]);
+  });
+
+  it('writes a Form 24Q feed with section 192 for a FY 2025-26 run', () => {
+    const file = buildTdsExport({
+      ...run,
+      period: { periodStart: '2025-06-01', periodEnd: '2025-06-30', financialYear: '2025-26' },
+    });
+    expect(file.filename).toBe('24q-feed_2025-06.csv');
+    expect(lines(file.content)).toEqual([
+      '# Form 24Q (FY 2025-26) salary data feed for the NSDL RPU - a DATA FEED, not a signed quarterly return.',
+      '# TDS section: 192 of the Income-tax Act 1961.',
+      '# NOT the statutory return and NOT FVU-validated: the portal form is a fixed-width ASCII file (Annexure I for Q1-Q3, Annexure I and II for Q4) validated by FVU into a .fvu file. This CSV cannot be uploaded as a return.',
+      '# Amounts are rupees to 2 decimals and dates are ddmmyyyy (the conventions of the statutory statement), not the statutory layout.',
+      '# Total Tax Deducted is the TDS withheld in this run; Date of Deduction is the period end.',
+      FORM_TDS_HEADER,
+      'BBBBB2222B,Bhavna Rao,192,1200000.00,65000.00,2600.00,500.00,30062025',
+      '',
+    ]);
+  });
+
+  it('names the form and the section in the file itself, never a bare number', () => {
+    const file = buildTdsExport(run);
+    // The header says which form and which section, so a file that reaches a
+    // CA cannot be mistaken for a statement of another year.
+    expect(file.content).toContain('Form 138 (FY 2026-27)');
+    expect(file.content).toContain('TDS section: 392(1) of the Income-tax Act 2025');
+    // And it says what it is NOT: no TAN, no challan, no FVU, not fileable.
+    expect(file.content).toContain('a DATA FEED, not a signed quarterly return');
+    expect(file.content).toContain('NOT FVU-validated');
+    expect(file.content).toContain('cannot be uploaded as a return');
+  });
+
+  it('carries the money to the paisa, because paise ARE two decimals', () => {
+    // The engine holds paise; the statutory statement wants two decimals,
+    // and the old whole-rupee conversion threw away up to 50 paise per amount.
+    const withPaise: ExportRun = {
+      ...run,
+      employees: [
+        {
+          ...run.employees[1]!,
+          tds: { taxableIncomePaise: '123450', taxPaise: '5000', cessPaise: '200' },
+          lines: [{ code: 'TDS', amountPaise: '5200' }],
+        },
+      ],
+    };
+    const file = buildTdsExport(withPaise);
+    // Chitra Nair has no PAN on file, so the row starts with the empty PAN
+    // column - and the money keeps its paise.
+    expect(lines(file.content)).toContain(',Chitra Nair,392(1),1234.50,50.00,2.00,52.00,30062026');
+  });
+
+  it('says so when the period crosses 1 April and spans two tax years', () => {
+    const file = buildTdsExport({
+      ...run,
+      period: { periodStart: '2026-03-25', periodEnd: '2026-04-24', financialYear: '2025-26' },
+    });
+    // The deductions before 1 April are the earlier tax year's, so that is
+    // the label - and the file says that it cannot be filed as one statement.
+    expect(file.filename).toBe('24q-feed_2026-03.csv');
+    expect(file.content).toContain('# Form 24Q (FY 2025-26) salary data feed');
+    expect(file.content).toContain(
+      '# WARNING: this period crosses 1 April (FY 2025-26 and FY 2026-27), so the TDS in it was deducted under two sections. Split it by financial year before it can be filed.',
+    );
   });
 });
 
