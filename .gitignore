@@ -58,3 +58,8 @@ learn/
 # artefact, not source: the pinned version lives in
 # tools/testing/install-gitleaks.mjs.
 tools/testing/.bin/
+
+# Python bytecode and pytest caches from tests/real-data.
+__pycache__/
+*.pyc
+.pytest_cache/
