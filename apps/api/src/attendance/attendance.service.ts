@@ -1,10 +1,17 @@
 ﻿import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { DayStatus } from '@hrms/payroll-engine';
-import { readSheetContents, type SheetContents } from '@hrms/importers';
+import readXlsxFile from 'read-excel-file/node';
+import { cellToString, sheetToRecords, type SheetContents } from '@hrms/importers';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { isDateString, isUuid } from '../common/validation.js';
+import {
+  detectWideAttendanceSheet,
+  readWideAttendance,
+  type WideSheet,
+  type WideSheetLayout,
+} from './wide-attendance.js';
 
 const DAY_STATUSES: readonly DayStatus[] = [
   'PRESENT','HALF_DAY','ABSENT','WEEKLY_OFF','HOLIDAY','PAID_LEAVE','LOP_LEAVE','ON_DUTY','WFH','MATERNITY',
@@ -32,6 +39,25 @@ export interface AttendanceDayRow {
   otMinutes: number;
   firstInAt?: string | null;
   lastOutAt?: string | null;
+}
+
+/**
+ * A day of a file, checked and ready to write.
+ *
+ * `row` is the row of the FILE the day came from: the row of the sheet for
+ * the wide format, and the row of the record for the long one. It is what
+ * an error names.
+ */
+interface DayToWrite {
+  row: number;
+  employeeCode: string;
+  employeeId: string;
+  date: string;
+  status: DayStatus;
+  workedMinutes: number;
+  otMinutes: number;
+  firstIn: string | null;
+  lastOut: string | null;
 }
 
 export interface AttendanceDayApi {
@@ -72,6 +98,14 @@ export interface CreateRegularizationRequest {
  *               duplicate). The import is an upsert, so a correction lands.
  * `duplicates`- day rows that were already there and said the same thing.
  * `rejected`  - rows that were refused, each with a reason naming the row.
+ * `errors`    - every problem, each with the row it is on.
+ *
+ * A file in the LONG format (`employee_code`, `date`, `status` - one row per
+ * employee per day) answers with exactly these five fields, as it always
+ * has. A file in the client's WIDE format (one row per employee, a column
+ * per day) answers with these five AND with the extra fields below, because
+ * a wide file carries more than a row count: it carries cells that could not
+ * be read and totals that disagree with the cells they count.
  */
 export interface AttendanceImportResult {
   inserted: number;
@@ -79,6 +113,18 @@ export interface AttendanceImportResult {
   duplicates: number;
   rejected: number;
   errors: { row: number; message: string }[];
+  /** Which layout the file was read as. Absent for the long format. */
+  format?: 'wide';
+  /** The sheet the attendance was read from (the wide format only). */
+  sheet?: string;
+  /** The employee rows the sheet carried (the wide format only). */
+  rows?: number;
+  /** The employee rows that matched an employee of this tenant. */
+  rowsImported?: number;
+  /** Cells whose status could not be read - never guessed. */
+  unreadableCells?: number;
+  /** The sheet's own totals that disagree with the cells they count. */
+  summaryMismatches?: number;
 }
 
 @Injectable()
@@ -177,24 +223,174 @@ export class AttendanceService {
   /**
    * The same import, from a real workbook.
    *
-   * The workbook is read into the SAME records the CSV parser produces, so
+   * A workbook is read into the SAME records the CSV parser produces, so
    * from there the two are one implementation: the same column mappings, the
    * same validation, the same counts, the same errors - and the same refusal
    * to create an employee that does not exist.
+   *
+   * The client, though, does not send that shape. They send a MATRIX: one
+   * row per employee and a column per day, and they call the sheet whatever
+   * the month was called (`Attendence`, `Attendance`, `Sheet1`, `Sheet2`).
+   * So the workbook is read sheet by sheet, and the attendance sheet is
+   * found BY ITS SHAPE - an identity column, a run of date columns, and day
+   * cells that carry the client's letters. A file that carries the long
+   * headers is still the long format, and behaves exactly as it always has.
    */
   async importXlsx(context: TenantContext, workbook: Buffer): Promise<AttendanceImportResult> {
     if (!Buffer.isBuffer(workbook) || workbook.length === 0) {
       throw new BadRequestException('an .xlsx body is required (send the workbook itself)');
     }
-    let contents: SheetContents;
+    let sheets: { sheet: string; data: ReadonlyArray<ReadonlyArray<unknown>> }[];
     try {
-      contents = await readSheetContents(workbook);
+      sheets = await readXlsxFile(workbook);
     } catch (error) {
       throw new BadRequestException(
         `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    // The first sheet, read the way the CSV parser reads it: the header row
+    // kept apart, the records under it.
+    const first = sheets[0];
+    const contents: SheetContents = {
+      headers: (first?.data[0] ?? []).map((cell) => cellToString(cell)),
+      records: first ? sheetToRecords(first.data) : [],
+    };
+
+    // The long format wins when the first sheet carries its headers: a file
+    // that has always imported must keep importing exactly as before.
+    if (hasLongHeaders(contents.headers)) {
+      return this.importRecords(context, contents.headers, contents.records);
+    }
+
+    // Otherwise the attendance sheet is looked for BY ITS SHAPE, in every
+    // sheet of the workbook - never by its name.
+    const layout = detectWideAttendanceSheet(
+      sheets.map((sheet): WideSheet => ({ name: sheet.sheet, rows: sheet.data })),
+    );
+    if (layout) return this.importWideAttendance(context, layout);
+
+    // Neither shape: the long import says what is missing, as it always did.
     return this.importRecords(context, contents.headers, contents.records);
+  }
+
+  /**
+   * The wide format: one row per employee, a column per day.
+   *
+   * THE RULE is the same as the long format's: an attendance file creates
+   * NOBODY. Every row is matched against the employees the tenant already
+   * has, by their employee code, and a row that matches none is an ERROR
+   * naming the row - not a new employee.
+   *
+   * What is different is what a wide file can say wrong. A cell may hold a
+   * letter nobody knows: that cell is REPORTED and that one day is not
+   * imported - it is never read as "present". And the sheet's own totals
+   * (`Total P`, `Total A`, ...) are a CHECK and not an input: they are
+   * counted from the day cells and compared, and a disagreement is
+   * REPORTED. The day cells are still imported - the totals do not decide
+   * what happened on a day, they only say whether the sheet agrees with
+   * itself.
+   */
+  private async importWideAttendance(
+    context: TenantContext,
+    layout: WideSheetLayout,
+  ): Promise<AttendanceImportResult> {
+    const read = readWideAttendance(layout);
+    const errors: { row: number; message: string }[] = [...read.errors];
+
+    // The codes the sheet names, resolved against the employees that ALREADY
+    // EXIST. Nothing is created here.
+    const codeToId = await this.resolveEmployeeIds(
+      context,
+      new Set(read.rows.map((row) => row.code)),
+    );
+
+    const toWrite: DayToWrite[] = [];
+    const claimed = new Map<string, number>();
+    let rowsRejected = 0;
+    let daysRejected = 0;
+
+    for (const row of read.rows) {
+      const employeeId = codeToId.get(row.code);
+      if (!employeeId) {
+        rowsRejected += 1;
+        errors.push({
+          row: row.row,
+          message:
+            `unknown employee_code "${row.code}" - no employee of this tenant carries that code. ` +
+            'The row was NOT imported and no employee was created.',
+        });
+        continue;
+      }
+      for (const day of row.days) {
+        // Two columns for the same day is a mistake in the sheet, and a
+        // mistake that silently picks a winner is a mistake that is paid for.
+        const key = `${employeeId}|${day.date}`;
+        const firstRow = claimed.get(key);
+        if (firstRow !== undefined) {
+          daysRejected += 1;
+          errors.push({
+            row: row.row,
+            message:
+              `the sheet carries two days for ${row.code} on ${day.date} ` +
+              `(the first is on row ${firstRow}) - only the first was imported`,
+          });
+          continue;
+        }
+        claimed.set(key, row.row);
+        toWrite.push({
+          row: row.row,
+          employeeCode: row.code,
+          employeeId,
+          date: day.date,
+          status: day.status,
+          workedMinutes: 0,
+          otMinutes: 0,
+          firstIn: null,
+          lastOut: null,
+        });
+      }
+    }
+
+    const written = await this.writeDays(context, toWrite);
+
+    return {
+      inserted: written.inserted,
+      updated: written.updated,
+      duplicates: written.duplicates,
+      rejected: rowsRejected + daysRejected + written.rejected,
+      errors: [...errors, ...written.errors],
+      format: 'wide',
+      sheet: layout.sheet.name,
+      rows: read.rows.length,
+      rowsImported: read.rows.length - rowsRejected,
+      unreadableCells: read.unreadableCells,
+      summaryMismatches: read.summaryMismatches,
+    };
+  }
+
+  /**
+   * The employees of this tenant, by their employee code.
+   *
+   * The codes come from the file; the employees come from the tenant. A code
+   * that matches nobody is simply not in the map - and the caller reports it.
+   * NOTHING is created here: the employee master is the only place an
+   * employee may be created.
+   */
+  private async resolveEmployeeIds(
+    context: TenantContext,
+    codes: Set<string>,
+  ): Promise<Map<string, string>> {
+    const codeToId = new Map<string, string>();
+    if (codes.size === 0) return codeToId;
+    await this.db.withTenant(context.tenantId, async (client) => {
+      const { rows } = await client.query<{ id: string; employee_code: string }>(
+        `SELECT id, employee_code FROM employees
+          WHERE tenant_id = $1 AND employee_code = ANY($2::text[])`,
+        [context.tenantId, [...codes]],
+      );
+      for (const row of rows) codeToId.set(row.employee_code, row.id);
+    });
+    return codeToId;
   }
 
   /**
@@ -236,9 +432,6 @@ export class AttendanceService {
     }
 
     const errors: { row: number; message: string }[] = [];
-    let inserted = 0;
-    let updated = 0;
-    let duplicates = 0;
     let rejected = 0;
 
     // The codes the file names, resolved against the employees that ALREADY
@@ -248,31 +441,10 @@ export class AttendanceService {
       const code = getField(record, 'employee_code', 'employee code', 'employeecode');
       if (code) codes.add(code);
     }
-    const codeToId = new Map<string, string>();
-    if (codes.size > 0) {
-      await this.db.withTenant(context.tenantId, async (client) => {
-        const { rows } = await client.query<{ id: string; employee_code: string }>(
-          `SELECT id, employee_code FROM employees
-            WHERE tenant_id = $1 AND employee_code = ANY($2::text[])`,
-          [context.tenantId, [...codes]],
-        );
-        for (const row of rows) codeToId.set(row.employee_code, row.id);
-      });
-    }
+    const codeToId = await this.resolveEmployeeIds(context, codes);
 
     // Every row is checked before anything is written: one bad row must not
     // take the rest of the file with it.
-    interface DayToWrite {
-      row: number;
-      employeeCode: string;
-      employeeId: string;
-      date: string;
-      status: DayStatus;
-      workedMinutes: number;
-      otMinutes: number;
-      firstIn: string | null;
-      lastOut: string | null;
-    }
     const toWrite: DayToWrite[] = [];
     const claimed = new Map<string, number>();
 
@@ -363,6 +535,40 @@ export class AttendanceService {
         lastOut,
       });
     });
+
+    const written = await this.writeDays(context, toWrite);
+
+    return {
+      inserted: written.inserted,
+      updated: written.updated,
+      duplicates: written.duplicates,
+      rejected: rejected + written.rejected,
+      errors: [...errors, ...written.errors],
+    };
+  }
+
+  /**
+   * The write: the days of the file, upserted.
+   *
+   * Both formats end here, so both formats behave the same way:
+   *
+   *   • the write is an UPSERT, not `DO NOTHING`: a corrected cell used to be
+   *     skipped silently, which is how a wrong day stayed wrong for a whole
+   *     month;
+   *   • a locked day may only be unlocked (the database says so), so a day
+   *     that touches one is refused, naming the day;
+   *   • a day that changed is money that changed, so the audit row is written
+   *     in the SAME transaction as the change.
+   */
+  private async writeDays(
+    context: TenantContext,
+    toWrite: DayToWrite[],
+  ): Promise<{ inserted: number; updated: number; duplicates: number; rejected: number; errors: { row: number; message: string }[] }> {
+    const errors: { row: number; message: string }[] = [];
+    let inserted = 0;
+    let updated = 0;
+    let duplicates = 0;
+    let rejected = 0;
 
     if (toWrite.length > 0) {
       await this.db.withTenant(context.tenantId, async (client) => {
@@ -1049,4 +1255,21 @@ function getField(rec: Record<string, string>, ...names: string[]): string {
     if (key && rec[key] !== undefined && rec[key] !== '') return rec[key]!;
   }
   return '';
+}
+
+/**
+ * Does this header row carry the LONG format?
+ *
+ * The names are compared the way the long import compares them - the spaces
+ * and the underscores removed - so `employee_code`, `Employee Code` and
+ * `EmployeeCode` are one column. A file that carries these three columns is
+ * the long format, and keeps behaving exactly as it always has.
+ */
+export function hasLongHeaders(headers: readonly string[]): boolean {
+  const normalised = headers.map((header) => header.trim().toLowerCase().replace(/[\s_]/g, ''));
+  return (
+    normalised.includes('employeecode') &&
+    normalised.includes('date') &&
+    normalised.includes('status')
+  );
 }
