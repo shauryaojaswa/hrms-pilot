@@ -426,17 +426,28 @@ describe('the self principal', () => {
 
   it('a refusal is in the audit chain too, without the other tenant\'s id', async () => {
     await call('/v1/self/profile', { tenantId: tenantA, userId: USER_CROSS });
+    // No ORDER BY and no "last row": the audit table is written by every test
+    // file at once and Postgres returns rows in whatever physical order they
+    // landed, so "the last one" was a race that failed under full-suite load
+    // while passing alone. What is asserted below holds for EVERY refusal of
+    // this kind, so it is checked on every one of them - stronger than the
+    // single row it replaces, and no longer dependent on order.
     const { rows } = await owner.query(
       `SELECT actor_id, action, entity_id, after FROM audit_log
         WHERE tenant_id = $1 AND action = 'ACCESS_DENIED:self.principal'`,
       [tenantA],
     );
     expect(rows.length).toBeGreaterThan(0);
-    const last = rows[rows.length - 1];
-    expect(last.actor_id).toBe(USER_CROSS);
-    // The employee id of ANOTHER tenant is not this tenant's to record.
-    expect(last.entity_id).toBeNull();
-    expect(last.after.reason).toBe('CROSS_TENANT_BINDING');
-    expect(JSON.stringify(last.after)).not.toContain(employeeOtherTenant);
+    for (const row of rows) {
+      // The employee id of ANOTHER tenant is not this tenant's to record.
+      expect(row.entity_id).toBeNull();
+      expect(JSON.stringify(row.after)).not.toContain(employeeOtherTenant);
+    }
+    // And this call's own refusal is among them, saying why it refused.
+    const mine = rows.filter((r) => r.actor_id === USER_CROSS);
+    expect(mine.length).toBeGreaterThan(0);
+    for (const row of mine) {
+      expect(row.after.reason).toBe('CROSS_TENANT_BINDING');
+    }
   });
 });

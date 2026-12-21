@@ -121,6 +121,22 @@ if (wantE2e) {
   });
 }
 
+/**
+ * The agentrail gate, run through an installed CLI when there is one.
+ *
+ * Returns [command, args] the way a gate wants it. A globally installed
+ * `agentrail` (npm i -g agentrail-cli@0.3.1) is preferred because `npx` runs
+ * its installer under a lock it re-touches every second and validates by
+ * mtime - on Windows that validation is unreliable and npx aborts with
+ * ECOMPROMISED before the tool runs, which fails the gate on npm's locking
+ * rather than on the product. The npx path stays for machines without it.
+ */
+function agentrailCmd(...args) {
+  const probe = spawnSync('agentrail', ['--version'], { shell: process.platform === 'win32' });
+  const installed = probe.status === 0;
+  return installed ? ['agentrail', [...args]] : ['npx', ['--yes', 'agentrail-cli@0.3.1', ...args]];
+}
+
 if (wantDeployed) {
   gates.push({
     name: 'deployed checks',
@@ -132,7 +148,14 @@ if (wantDeployed) {
   });
   gates.push({
     name: 'agent readiness (agentrail)',
-    cmd: ['npx', ['--yes', 'agentrail-cli@0.3.1', 'check', DEPLOYED_URL, '--format', 'markdown']],
+    // Prefer a globally installed agentrail over `npx`. npx's own installer
+    // holds a lock it re-touches every second and validates by mtime; on this
+    // Windows machine that check is unreliable and npx aborts with
+    // ECOMPROMISED ("Lock compromised") before the tool ever runs - the gate
+    // then failed on npm's locking rather than on the product. A global
+    // install (`npm i -g agentrail-cli@0.3.1`) runs the same pinned version
+    // without that lock. The npx path stays for machines without it.
+    cmd: agentrailCmd('check', DEPLOYED_URL, '--format', 'markdown'),
     parse: (out) => {
       const m = out.match(/Agentrail Readiness:\s*(\d+)\/100\s*\(([A-Z])\)/);
       return m ? `${m[1]}/100 (${m[2]})` : null;

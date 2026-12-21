@@ -370,7 +370,15 @@ const pg = require('pg');
     }
   }
   if (!facts) {
-    record('database', 'the schema, the role and the table count are readable', false, out.slice(-200));
+    // An empty detail is the worst possible answer here. If the task produced
+    // nothing at all, the usual cause is not the database but the credentials:
+    // run-db-task.ps1 calls AWS, and verify-all inherits whatever this shell
+    // has. Say that instead of leaving a blank line for someone to decode.
+    const why =
+      out.trim().length === 0
+        ? 'no output from the db-tools task - the AWS credentials are probably not set (run with infra/scripts/aws-env.ps1 sourced)'
+        : out.trim().slice(-200);
+    record('database', 'the schema, the role and the table count are readable', false, why);
   } else {
     record(
       'database',
