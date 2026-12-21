@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import PDFKit from 'pdfkit';
 import { formatINR, paise } from '@hrms/money';
 import type { PayslipLine, PayslipModel } from './model.js';
+import { encryptedPdfOpens } from './security.js';
 import { formatIndianWords } from './text.js';
 
 /** The @types/pdfkit typings describe the default export as an instance. */
@@ -360,6 +361,156 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
     doc.on('error', reject);
   });
 
+  drawPayslip(doc, model);
+  doc.end();
+  return done;
+}
+
+/**
+ * How a protected payslip is protected.
+ *
+ * `userPassword` is the password the employee types to open the document.
+ * `ownerPassword` is the server's: it opens the document without the
+ * restrictions the employee is under, and it is never shown to anyone.
+ */
+export interface PayslipProtection {
+  /** The password the employee types to open the document. */
+  userPassword: string;
+  /** The owner's password. The server's alone; it is never shown to anyone. */
+  ownerPassword: string;
+  /** What a reader may do with the document opened with the user's password. */
+  permissions?: PDFKit.DocumentPermissions;
+}
+
+/**
+ * Render the payslip as a PDF the standard security handler has locked.
+ *
+ * The document is the SAME document `renderPayslipPdf` writes - the same
+ * model, the same sections and the same amounts - with the PDF `Encrypt`
+ * dictionary written around it, so the file carries no readable text until
+ * the password opens it.
+ *
+ * THE ENCRYPTION IS PDFKIT'S OWN. `doc.encrypt()` does not exist in this
+ * version of the library; the standard security handler is switched on
+ * through the document options (`userPassword`, `ownerPassword`,
+ * `permissions` and `pdfVersion`), and PDFKit writes the `Encrypt`
+ * dictionary and encrypts every string and stream itself.
+ *
+ * REVISION 4 (AES-128). The revision-2 handler is RC4 with a 40-bit key,
+ * which is broken - the key can be recovered from the file itself, so the
+ * password would not matter. Revision 4 is AES-128 and is what every reader
+ * since 2008 opens.
+ *
+ * THE BYTES ARE NOT THE SAME TWICE. The revision-4 handler draws a random
+ * initialisation vector for every object, so two renders of the same model
+ * are the same DOCUMENT and different BYTES. The unencrypted render stays
+ * byte-identical, and its golden digest stays pinned; the encrypted one is
+ * proved by its properties instead (see `security.ts`).
+ *
+ * THE CONTAINER IS PDF 1.6. The revision-4 handler is defined for PDF 1.6 and
+ * later, so a protected payslip carries that header while the plain one
+ * stays at 1.3 - the plain render's bytes are pinned by a golden digest and
+ * are not moved for this.
+ */
+export async function renderPayslipPdfEncrypted(
+  model: PayslipModel,
+  protection: PayslipProtection,
+): Promise<Buffer> {
+  const doc = new PdfDocumentCtor({
+    size: 'A4',
+    margin: MARGIN,
+    compress: false,
+    info: {
+      CreationDate: FIXED_DATE,
+      ModDate: FIXED_DATE,
+      Title: `${model.company.name} payslip ${model.period.label}`,
+      Author: model.company.name,
+      Subject: `Payslip ${model.period.label}`,
+      Keywords: '',
+      Creator: 'HRMS',
+      Producer: 'HRMS',
+    },
+    // The revision-4 security handler is PDF 1.6 and later.
+    pdfVersion: '1.6',
+    userPassword: protection.userPassword,
+    ownerPassword: protection.ownerPassword,
+    permissions: protection.permissions ?? DEFAULT_PROTECTION_PERMISSIONS,
+  });
+
+  const chunks: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+
+  drawPayslip(doc, model);
+  doc.end();
+  return done;
+}
+
+/**
+ * What an employee may do with their own payslip.
+ *
+ * Printing is allowed at full resolution - an employee prints a payslip for a
+ * bank, a loan application or a visa - and accessibility is allowed, because a
+ * payslip nobody can read with a screen reader is not much of a document to
+ * the person it belongs to. Copying, modifying, annotating and assembling are
+ * refused: a payslip is evidence, and it must not be able to leave the device
+ * as editable text.
+ */
+export const DEFAULT_PROTECTION_PERMISSIONS: PDFKit.DocumentPermissions = {
+  printing: 'highResolution',
+  copying: false,
+  modifying: false,
+  annotating: false,
+  fillingForms: false,
+  contentAccessibility: true,
+  documentAssembly: false,
+};
+
+/**
+ * A protected payslip, and whether it really is protected.
+ *
+ * `protected` is false when the document could not be proven to open with the
+ * password, and the plain document was served instead. A payslip an employee
+ * cannot open is worse than a payslip that is not protected, so the fallback
+ * is towards the open document - and the caller is told, so the failure is
+ * never silent.
+ */
+export interface ProtectedPayslipPdf {
+  /** The bytes to serve. */
+  bytes: Buffer;
+  /** Whether the bytes are protected. */
+  protected: boolean;
+}
+
+/**
+ * Render the payslip, protected, and PROVE that it opens.
+ *
+ * The proof is not decoration: the employee is told a password, and a file
+ * that does not open with it is a file they cannot read. So the protected
+ * document is opened again with the password it is about to be given, and if
+ * that fails the plain document is served instead.
+ */
+export async function renderProtectedPayslipPdf(
+  model: PayslipModel,
+  protection: PayslipProtection,
+  options: { opens?: (bytes: Buffer, password: string) => boolean } = {},
+): Promise<ProtectedPayslipPdf> {
+  const bytes = await renderPayslipPdfEncrypted(model, protection);
+  const opens = options.opens ?? encryptedPdfOpens;
+  if (opens(bytes, protection.userPassword)) return { bytes, protected: true };
+  return { bytes: await renderPayslipPdf(model), protected: false };
+}
+
+/**
+ * The document itself, drawn onto `doc`.
+ *
+ * Both renders share this: the plain one and the protected one are the same
+ * document, and only the wrapper around it differs.
+ */
+function drawPayslip(doc: PdfDocument, model: PayslipModel): void {
   doc.registerFont('payslip', loadFont(FONT_ASSETS.regular));
   doc.registerFont('payslip-bold', loadFont(FONT_ASSETS.bold));
 
@@ -637,9 +788,6 @@ export function renderPayslipPdf(model: PayslipModel): Promise<Buffer> {
       ? `Rule pack versions: ${versions.map(([code, version]) => `${code} ${version}`).join(', ')}`
       : 'Rule pack versions: none';
   sheet.text(versionText, MARGIN, sheet.y, { size: 7, color: MUTED, width: CONTENT_WIDTH });
-
-  doc.end();
-  return done;
 }
 
 /**

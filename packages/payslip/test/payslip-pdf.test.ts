@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { rupeesToPaise as R, formatINR, paise } from '@hrms/money';
 import type { PayrollLine, PayrollResult } from '@hrms/payroll-engine';
 import { buildPayslipModel, renderPayslipPdf, type PayslipInput } from '../src/index.js';
-import { extractPdfText, pdfText } from './pdf-text.js';
+import { extractPdfText, pdfText } from '../src/pdf-text.js';
 
 // ───────────────────────── fixtures ─────────────────────────
 // The same hand-built PayrollResult the HTML/text tests use: this package

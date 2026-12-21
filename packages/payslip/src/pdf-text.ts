@@ -1,10 +1,14 @@
 /**
- * A minimal PDF text extractor - a TEST helper, not product code.
+ * A minimal PDF text extractor.
  *
- * It exists so a test can read the payslip back OUT of the PDF bytes and
- * compare it with the model it was rendered from. That is the only honest
- * round-trip: asserting that the renderer put the right string in is not the
- * same as proving the document carries it.
+ * It exists so the payslip can be read back OUT of the PDF bytes and compared
+ * with the model it was rendered from. That is the only honest round-trip:
+ * asserting that the renderer put the right string in is not the same as
+ * proving the document carries it.
+ *
+ * It is product code because the product needs it: a protected payslip is
+ * ciphertext until the password opens it, and the package that writes the
+ * document has to be able to read it back (see `security.ts`).
  *
  * It understands exactly what this product's PDF writer produces:
  *   • uncompressed content streams (the renderer pins `compress: false`, so

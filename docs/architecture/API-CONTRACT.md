@@ -205,9 +205,23 @@ POST   /v1/compliance/items/:id/filings     → the filing status of one item
 GET    /v1/validation/report?period=YYYY-MM  → { reportId, period, summary, findings }
 GET    /v1/validation/reports                → the stored reports
 GET    /v1/payslips/:employeeId              → a payslip (scoped to the caller's employee)
+GET    /v1/payroll/payslips/:employeeId/pdf  → the payslip PDF, PASSWORD-PROTECTED
+GET    /v1/payroll/payslip-password          → the caller's own payslip password
+GET    /v1/payroll/payslip-password/:id      (payroll.view) → an employee's payslip password
 POST   /v1/payroll/runs/:id/release          (payroll.approve) → the bulk release
 GET    /v1/payroll/runs/:id/release          → the delivery status of every employee
 ```
+
+**The PDF the employee downloads is protected.** It is written with the PDF standard security
+handler (revision 4, AES-128), so the file carries no readable gross pay, deduction, name or
+account number until the password opens it, and it is proved openable with that password before
+it is served. The password is **derived per employee** from the application key - never stored,
+never in plaintext, never in the file - and the employee is told it: `GET
+/v1/payroll/payslip-password` returns it in a `no-store` response, next to the download in the
+self-service portal. The password is never in a URL, never in a header, never in a log line and
+never in an error message. The protected bytes are not the same twice - the handler draws a
+random initialisation vector per object - so the document behind the password is what is
+compared, not the bytes.
 
 **The pre-flight report is the run's own gates, told in advance.** Every finding has a severity
 that MATCHES the run: what refuses a run is a `BLOCKER`, what the run warns about is a

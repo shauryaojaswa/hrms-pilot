@@ -34,6 +34,7 @@ export default function SelfPage() {
   const [leave, setLeave] = useState<any>(null);
   const [salaryVersions, setSalaryVersions] = useState<any[]>([]);
   const [tds, setTds] = useState<any>(null);
+  const [pdfPassword, setPdfPassword] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,6 +68,15 @@ export default function SelfPage() {
         } catch {
           setTds(null);
         }
+        // The payslip PDF is password-protected. The employee is told the
+        // password here, next to the download, so nobody has to guess and
+        // nobody has to open a ticket to find out.
+        try {
+          const pw: any = await api.get('/v1/payroll/payslip-password');
+          setPdfPassword(pw?.password ?? null);
+        } catch {
+          setPdfPassword(null);
+        }
       } catch (e: any) {
         setError(e?.message ?? 'Failed to load');
       } finally {
@@ -95,6 +105,27 @@ export default function SelfPage() {
       </Card>
 
       <Card>
+        <h2 className="font-medium mb-2">My payslip PDF password</h2>
+        {pdfPassword ? (
+          <div className="text-sm space-y-1">
+            <p className="text-[var(--muted)]">
+              Your payslip PDFs are protected. When the PDF opens, your reader will ask for a
+              password - this is it. Write it down or keep it here: it opens every payslip PDF you
+              download, and nobody else&apos;s.
+            </p>
+            <div className="font-mono text-base tracking-wider">
+              {pdfPassword}
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-[var(--muted)]">
+            Your payslip PDFs are protected and the password is not showing. Ask your payroll
+            manager for it - they can look it up - so that you can open the PDF you download.
+          </p>
+        )}
+      </Card>
+
+      <Card>
         <h2 className="font-medium mb-2">My payslips</h2>
         {payslips.length === 0 ? <EmptyState title="No payslips yet" /> : (
           <table className="table">
@@ -107,9 +138,19 @@ export default function SelfPage() {
                   <td>{rupees(p.deductionsPaisa)}</td>
                   <td>{rupees(p.netPaisa)}</td>
                   <td>
-                    <a href={`${API_BASE}/v1/payroll/payslips/${employee?.id}?runId=${encodeURIComponent(p.runId)}&format=html`} target="_blank" rel="noreferrer">
-                      <Button variant="secondary">Open</Button>
-                    </a>
+                    <div className="flex gap-2">
+                      <a href={`${API_BASE}/v1/payroll/payslips/${employee?.id}?runId=${encodeURIComponent(p.runId)}&format=html`} target="_blank" rel="noreferrer">
+                        <Button variant="secondary">Open</Button>
+                      </a>
+                      <a
+                        href={`${API_BASE}/v1/payroll/payslips/${employee?.id}/pdf?runId=${encodeURIComponent(p.runId)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={pdfPassword ? 'This PDF is password-protected. Your password is shown above.' : 'This PDF is password-protected.'}
+                      >
+                        <Button variant="secondary">PDF</Button>
+                      </a>
+                    </div>
                   </td>
                 </tr>
               ))}

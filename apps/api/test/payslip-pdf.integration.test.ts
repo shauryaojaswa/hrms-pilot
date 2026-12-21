@@ -3,12 +3,18 @@
  *
  * The PDF is a payslip like any other: it is tenant-scoped, it is behind the
  * same roles as the HTML, and the bytes it carries are the model's amounts.
+ *
+ * It is also PROTECTED: the document the employee downloads is written with
+ * the PDF standard security handler and the employee's own password, so the
+ * file says nothing until that password opens it.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
+import { readEncryptedPdfText } from '@hrms/payslip';
 import { AppModule } from '../src/app.module.js';
+import { derivePayslipPassword } from '../src/payslips/payslip-password.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
@@ -23,6 +29,7 @@ let tenantB: string;
 let userA: string;
 let userB: string;
 let employeeA: string;
+let employeeUserA: string;
 let runA: string;
 let runB: string;
 
@@ -66,6 +73,8 @@ async function call(path: string, options: any = {}) {
     status: response.status,
     contentType: response.headers.get('content-type') ?? '',
     disposition: response.headers.get('content-disposition') ?? '',
+    cacheControl: response.headers.get('cache-control') ?? '',
+    headers: [...response.headers.entries()],
     body: buffer,
     text: buffer.toString('utf8'),
   };
@@ -77,6 +86,7 @@ beforeAll(async () => {
   tenantB = (await owner.query(`SELECT provision_tenant('it_payslip_pdf_b') AS id`)).rows[0].id;
   userA = testUserId(tenantA, 1);
   userB = testUserId(tenantB, 1);
+  employeeUserA = testUserId(tenantA, 2);
 
   const entityA = (await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'PDF Test Ltd') RETURNING id`, [tenantA])).rows[0].id;
   const locationA = (await owner.query(`INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1,$2,'Pune','MH') RETURNING id`, [tenantA, entityA])).rows[0].id;
@@ -90,6 +100,10 @@ beforeAll(async () => {
   await owner.query(`INSERT INTO memberships (tenant_id, user_id, roles) VALUES ($1,$2,$3)`, [tenantA, userA, ['payroll.view']]);
   await owner.query(`INSERT INTO users (tenant_id, id, full_name, email) VALUES ($1,$2,'Other Admin','pdf-b@test.com')`, [tenantB, userB]);
   await owner.query(`INSERT INTO memberships (tenant_id, user_id, roles) VALUES ($1,$2,$3)`, [tenantB, userB, ['payroll.view']]);
+  // A user BOUND to the employee: this is the self-service path, and the
+  // employee has no roles at all - their own payslip is theirs.
+  await owner.query(`INSERT INTO users (tenant_id, id, full_name, email) VALUES ($1,$2,'Asha Sharma','asha-pdf@test.com')`, [tenantA, employeeUserA]);
+  await owner.query(`INSERT INTO memberships (tenant_id, user_id, employee_id, roles) VALUES ($1,$2,$3,$4)`, [tenantA, employeeUserA, employeeA, []]);
 
   const periodA = (await owner.query(`INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date) VALUES ($1,2026,11,'2026-11-01','2026-11-30') RETURNING id`, [tenantA])).rows[0].id;
   runA = (await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version) VALUES ($1,$2,$3,'COMPUTED','test') RETURNING id`, [tenantA, periodA, entityA])).rows[0].id;
@@ -189,9 +203,6 @@ describe('the payslip PDF route', () => {
       roles: ['payroll.view'],
     });
     expect(res.status).toBe(200);
-    // The stream is uncompressed, so the rupee amounts are in the bytes.
-    const raw = res.body.toString('latin1');
-    expect(raw).toContain('%PDF-');
     // The net pay of the stored result, in the document's own words.
     const html = await call(`/v1/payroll/payslips/${employeeA}?runId=${runA}&format=html`, {
       tenantId: tenantA,
@@ -202,7 +213,12 @@ describe('the payslip PDF route', () => {
     expect(html.text).toContain('₹16,400.00');
   });
 
-  it('is byte-identical when fetched twice', async () => {
+  it('is the same document every time', async () => {
+    // NOT the same bytes: the PDF standard security handler draws a random
+    // initialisation vector for every object, so the protected document is
+    // the same DOCUMENT and different BYTES. What has to hold is that the
+    // document behind the password does not change - a payslip that changed
+    // between two downloads would not be evidence of anything.
     const first = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
       tenantId: tenantA,
       userId: userA,
@@ -213,6 +229,183 @@ describe('the payslip PDF route', () => {
       userId: userA,
       roles: ['payroll.view'],
     });
-    expect(first.body.equals(second.body)).toBe(true);
+    const password = derivePayslipPassword(tenantA, employeeA);
+    expect(readEncryptedPdfText(first.body, password)).toEqual(
+      readEncryptedPdfText(second.body, password),
+    );
   });
 });
+
+// ───────────────────────── the protection ─────────────────────────
+
+describe('the payslip PDF is protected', () => {
+  const password = () => derivePayslipPassword(tenantA, employeeA);
+
+  it('the employee downloads their own payslip PDF, with no role at all', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: employeeUserA,
+    });
+    expect(res.status).toBe(200);
+    expect(res.contentType).toContain('application/pdf');
+    // It is their own document and it opens with their own password.
+    expect(readEncryptedPdfText(res.body, password())).not.toBeNull();
+  });
+
+  it('does not open without the password', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    expect(res.status).toBe(200);
+    expect(readEncryptedPdfText(res.body, 'not-the-password')).toBeNull();
+    expect(readEncryptedPdfText(res.body, '')).toBeNull();
+  });
+
+  it('opens with the employee\'s password and carries the payslip', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    const lines = readEncryptedPdfText(res.body, password());
+    expect(lines).not.toBeNull();
+    const text = (lines ?? []).join('\n');
+    expect(text).toContain('Asha Sharma');
+    expect(text).toContain('PDF-E1');
+    expect(text).toContain('₹16,400.00');
+    expect(text).toContain('₹20,000.00');
+  });
+
+  it('does not carry the payslip in the bytes', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    const raw = res.body.toString('latin1');
+    // The name, the code, the money and the bank digits are all in the
+    // document, and none of them is readable in the file.
+    expect(raw).not.toContain('Asha Sharma');
+    expect(raw).not.toContain('PDF-E1');
+    expect(raw).not.toContain('16,400');
+    expect(raw).not.toContain('20,000');
+    // The password is not in the file either.
+    expect(raw).not.toContain(password());
+  });
+
+  it('never puts the password in the response', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    // Not in the body...
+    expect(res.text).not.toContain(password());
+    expect(res.body.toString('latin1')).not.toContain(password());
+    // ...not in a header...
+    for (const [name, value] of res.headers) {
+      expect(`${name}: ${value}`).not.toContain(password());
+    }
+    // ...not in the URL, and not in the file name.
+    expect(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`).not.toContain(password());
+    expect(res.disposition).not.toContain(password());
+  });
+
+  it('never writes the password to the log', async () => {
+    const written: string[] = [];
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        written.push(args.map((arg) => String(arg)).join(' '));
+      }),
+    );
+    try {
+      await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+        tenantId: tenantA,
+        userId: userA,
+        roles: ['payroll.view'],
+      });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    for (const line of written) {
+      expect(line).not.toContain(password());
+    }
+  });
+
+  it('is not cached', async () => {
+    const res = await call(`/v1/payroll/payslips/${employeeA}/pdf?runId=${runA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    expect(res.cacheControl).toContain('no-store');
+  });
+});
+
+// ───────────────────────── telling the employee ─────────────────────────
+
+describe('the employee is told their payslip password', () => {
+  it('an employee gets their own password, with no role at all', async () => {
+    const res = await call(`/v1/payroll/payslip-password`, {
+      tenantId: tenantA,
+      userId: employeeUserA,
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text).password).toBe(derivePayslipPassword(tenantA, employeeA));
+    // A salary secret must not sit in a cache.
+    expect(res.cacheControl).toContain('no-store');
+  });
+
+  it('an administrator who is nobody\'s employee has no own password', async () => {
+    const res = await call(`/v1/payroll/payslip-password`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it('the payroll manager may ask for an employee\'s password', async () => {
+    const res = await call(`/v1/payroll/payslip-password/${employeeA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.view'],
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text).password).toBe(derivePayslipPassword(tenantA, employeeA));
+    // A salary secret must not sit in a cache.
+    expect(res.cacheControl).toContain('no-store');
+  });
+
+  it('the password is not given without the payroll.view role', async () => {
+    const res = await call(`/v1/payroll/payslip-password/${employeeA}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: [],
+    });
+    expect(res.status).toBe(403);
+    expect(res.text).not.toContain(derivePayslipPassword(tenantA, employeeA));
+  });
+
+  it('the password needs a tenant context', async () => {
+    const res = await call(`/v1/payroll/payslip-password/${employeeA}`);
+    expect(res.status).toBe(401);
+  });
+
+  it('tenant isolation: another tenant gets another employee\'s password', async () => {
+    const res = await call(`/v1/payroll/payslip-password/${employeeA}`, {
+      tenantId: tenantB,
+      userId: userB,
+      roles: ['payroll.view'],
+    });
+    // The employee belongs to the other tenant: the password of this
+    // employee's id in THIS tenant is a different password, and it is not the
+    // one that opens this tenant's document.
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.text).password).not.toBe(derivePayslipPassword(tenantA, employeeA));
+    expect(JSON.parse(res.text).password).toBe(derivePayslipPassword(tenantB, employeeA));
+  });
+});
+
