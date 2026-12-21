@@ -16,7 +16,9 @@
  * on every page.
  */
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
 import { api } from '@/lib/api';
+import { isPublicPath } from '@/lib/public-paths';
 
 export interface BrandingLogo {
   contentType: string;
@@ -58,8 +60,14 @@ export function useBranding(): Branding {
  */
 export function useBrandingData(): Branding {
   const [branding, setBranding] = useState<Branding>(DEFAULT_BRANDING);
+  const pathname = usePathname();
 
   useEffect(() => {
+    // A public page has no tenant to brand: a signed-out reader on /login gets
+    // a 401 here, and that 401 used to trigger a redirect back to /login - a
+    // loop. There is nothing to show and nothing to ask for, so ask for
+    // nothing.
+    if (isPublicPath(pathname)) return;
     let cancelled = false;
     let objectUrl: string | null = null;
 
@@ -94,7 +102,9 @@ export function useBrandingData(): Branding {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, []);
+    // The path matters: a public page must not fetch at all, and navigating
+    // from a public page to a protected one must fetch then.
+  }, [pathname]);
 
   return branding;
 }

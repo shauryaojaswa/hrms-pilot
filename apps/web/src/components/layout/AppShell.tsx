@@ -8,16 +8,13 @@ import { TopBar } from './TopBar';
 import { ToastProvider } from '@/components/ui/Toast';
 import { PeriodContext, periodValue } from './PeriodContext';
 import { BrandingProvider, type Branding } from './BrandingContext';
-
-/**
- * The pages that make up the product's public reading surface.
- *
- * Matched exactly, never by prefix: `/privacy` is the public notice while
- * `/privacy/console` is the tenant's own console and belongs inside the
- * signed-in shell. Prefix matching let the console inherit the notice's
- * public status and render with no navigation at all.
- */
-const PUBLIC = ['/login', '/about', '/contact', '/privacy'];
+// The public reading surface lives in one place (lib/public-paths) because the
+// client's request wrapper needs the SAME list - see the note there. Matched
+// exactly, never by prefix: `/privacy` is the public notice while
+// `/privacy/console` is the tenant's own console and belongs inside the
+// signed-in shell. Prefix matching let the console inherit the notice's
+// public status and render with no navigation at all.
+import { isPublicPath } from '@/lib/public-paths';
 
 /** The selected period survives a reload: it is the shell's one piece of state. */
 const PERIOD_KEY = 'hrms.period';
@@ -75,7 +72,7 @@ export function AppShell({ children, branding, signedIn = true }: AppShellProps)
     window.localStorage.setItem(PERIOD_KEY, value);
   }, []);
 
-  const isPublic = PUBLIC.some((p) => pathname === p);
+  const isPublic = isPublicPath(pathname);
 
   // The gate is a CLIENT concern: it only exists to send a browser that has no
   // identity back to the sign-in page. It must never suppress what the server

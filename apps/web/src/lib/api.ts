@@ -5,6 +5,8 @@
  * number cannot carry paise exactly, so nothing here ever converts to a float.
  */
 
+import { isPublicPath } from './public-paths';
+
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3000';
 
@@ -102,9 +104,24 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const text = await response.text();
   const body = text.length > 0 ? (JSON.parse(text) as unknown) : null;
   if (!response.ok) {
-    // A refused session means the cookie is gone or expired: the only honest
-    // thing to do is to send the user back to the sign-in page.
-    if (response.status === 401 && AUTH_MODE === 'jwt' && typeof window !== 'undefined') {
+    // A 401 on a PROTECTED page means the session is gone or expired, and the
+    // only honest thing is to send the reader back to sign in.
+    //
+    // A 401 on a PUBLIC page means something else entirely: the page asked a
+    // question a signed-out visitor cannot answer (the tenant's branding, the
+    // self-signup switch). Redirecting from there sends the page back to
+    // ITSELF, and the page loads again, asks again, and is refused again. That
+    // loop is what the app looked like before this line: it navigated to
+    // /login 885 times in one drive and fetched branding 431 times, until the
+    // rate limiter answered 429 and even the sign-in button went quiet.
+    //
+    // So: only redirect from a protected route.
+    if (
+      response.status === 401 &&
+      AUTH_MODE === 'jwt' &&
+      typeof window !== 'undefined' &&
+      !isPublicPath(window.location.pathname)
+    ) {
       window.location.href = '/login';
     }
     const payload = body as { error?: string; message?: string; code?: string; statusCode?: number } | null;
