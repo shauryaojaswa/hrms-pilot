@@ -206,6 +206,53 @@ try {
     check(granted.rows[0].ok === true, 'hrms_app may execute app_employee_tenant(uuid)');
   }
 
+  // The invite's own objects (0064).
+  //
+  //   app_current_invite()    the reader for a presented invite code.
+  //   app_invite_tenant(hash) the credential exchange: WHICH TENANT owns this
+  //                           code. It has to see across the boundary it is
+  //                           answering - the caller does not know the tenant
+  //                           yet - so it is SECURITY DEFINER, and it must NOT
+  //                           be executable by PUBLIC: it answers with a
+  //                           tenant id, and a tenant id is only useful to
+  //                           somebody already inside a tenant.
+  //   app_user_employees(id)  the other half of the redemption rule: which
+  //                           employee is this account already bound to. Same
+  //                           shape, same reason.
+  {
+    const { rows } = await db.query(
+      `SELECT p.proname, p.prosecdef, p.provolatile, COALESCE(p.proacl::text, '') AS acl
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname IN ('app_current_invite', 'app_invite_tenant', 'app_user_employees')`,
+    );
+    const byName = new Map(rows.map((r) => [r.proname, r]));
+    const reader = byName.get('app_current_invite');
+    check(Boolean(reader), 'app_current_invite() exists');
+    check(reader?.provolatile === 's', `app_current_invite() is STABLE (got ${reader?.provolatile})`);
+
+    for (const [name, args] of [
+      ['app_invite_tenant', 'text'],
+      ['app_user_employees', 'uuid'],
+    ]) {
+      const fn = byName.get(name);
+      check(Boolean(fn), `${name}(${args}) exists`);
+      check(
+        fn?.prosecdef === true,
+        `${name}(${args}) is SECURITY DEFINER - it has to see across tenants to answer`,
+      );
+      check(
+        !/(^|,)=X\//.test(String(fn?.acl ?? '')),
+        `${name}(${args}) is not executable by PUBLIC (acl: ${fn?.acl})`,
+      );
+      const permitted = await db.query(
+        `SELECT has_function_privilege('hrms_app', '${name}(${args})', 'EXECUTE') AS ok`,
+      );
+      check(permitted.rows[0].ok === true, `hrms_app may execute ${name}(${args})`);
+    }
+  }
+
   // ── 2. ISOLATION — one transaction, rolled back at the end ────
   console.log('\nISOLATION');
   await db.query('BEGIN');
@@ -310,6 +357,14 @@ try {
        VALUES ($1, $2, $3, '00000000-0000-4000-8000-000000000001', 'Verify Employee', 'render-sha')`,
       [tenant, letter, employee],
     );
+    // One outstanding invite per tenant: the credential that lets an
+    // employee make their own account, bound to this tenant's employee.
+    await db.query(
+      `INSERT INTO employee_invites
+         (tenant_id, employee_id, code_hash, status, issued_by, expires_at)
+       VALUES ($1, $2, $3, 'PENDING', '00000000-0000-4000-8000-000000000001', now() + interval '7 days')`,
+      [tenant, employee, `verify-invite-hash-${tag}`],
+    );
     return { entity, location, employee, period, run, document, audit, letter };
   };
   const a = await seed(tenantA, 'A');
@@ -323,7 +378,7 @@ try {
   await db.query('SET LOCAL ROLE hrms_app');
 
   // 2a. No tenant context → zero rows everywhere.
-  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances']) {
+  for (const table of ['tenants', 'users', 'payroll_lines', 'payroll_runs', 'employees', 'attendance_punches', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances', 'employee_invites']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     check(rows[0].n === 0, `no context: ${table} returns 0 rows (got ${rows[0].n})`);
   }
@@ -349,7 +404,7 @@ try {
     // no provider has ever verified anything, so there is no evidence
     document_verification_evidence: 0,
   };
-  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances']) {
+  for (const table of ['tenants', 'legal_entities', 'work_locations', 'employees', 'payroll_periods', 'payroll_runs', 'payroll_lines', 'attendance_punches', 'rule_packs', 'employee_documents', 'employee_document_events', 'document_requirements', 'document_verification_evidence', 'onboarding_overrides', 'employee_letters', 'letter_acceptances', 'employee_invites']) {
     const { rows } = await db.query(`SELECT count(*)::int AS n FROM ${table}`);
     const expected = expectedRows[table] ?? 1;
     check(rows[0].n === expected, `tenant A context: ${table} has ${expected} row(s) (got ${rows[0].n})`);
@@ -1015,6 +1070,155 @@ try {
       check(overrides.rows[0].n === 2, `the employee setting cleared: the tenant's overrides are whole again (got ${overrides.rows[0].n})`);
       const letters = await db.query(`SELECT count(*)::int AS n FROM employee_letters`);
       check(letters.rows[0].n === 2, `the employee setting cleared: the tenant's letters are whole again (got ${letters.rows[0].n})`);
+    }
+  }
+
+  // 2m. THE EMPLOYEE INVITE: the same tenant boundary, and the same
+  //     employee boundary one level down.
+  //
+  //     The invite is the credential that lets an employee make their own
+  //     account. It is bound to ONE employee of ONE tenant by a composite
+  //     foreign key, it is evidence (it is never edited and never deleted),
+  //     and the narrow function that resolves its tenant answers with a
+  //     tenant id and nothing else.
+  console.log('\nTHE EMPLOYEE INVITE');
+  {
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    await setTenant(tenantA);
+
+    // Tenant A cannot see tenant B's invite.
+    {
+      const invites = await db.query(
+        `SELECT count(*)::int AS n FROM employee_invites WHERE tenant_id = $1`,
+        [tenantB],
+      );
+      check(invites.rows[0].n === 0, "tenant A cannot see tenant B's invites");
+    }
+
+    // Tenant A cannot stamp an invite as tenant B.
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_invites (tenant_id, employee_id, code_hash, status, issued_by, expires_at)
+         VALUES ($1, $2, 'verify-smuggled', 'PENDING', '00000000-0000-4000-8000-000000000001', now() + interval '1 day')`,
+        [tenantB, b.employee],
+      ),
+      /row-level security/i,
+      'tenant A cannot INSERT an invite stamped tenant B (with-check)',
+    );
+
+    // Tenant A cannot attach an invite to tenant B's employee.
+    await expectError(
+      () => db.query(
+        `INSERT INTO employee_invites (tenant_id, employee_id, code_hash, status, issued_by, expires_at)
+         VALUES ($1, $2, 'verify-cross-employee', 'PENDING', '00000000-0000-4000-8000-000000000001', now() + interval '1 day')`,
+        [tenantA, b.employee],
+      ),
+      /foreign key|row-level security/i,
+      "tenant A cannot attach an invite to tenant B's employee",
+    );
+
+    // The invite is evidence: it is not edited, and it is never deleted.
+    await expectError(
+      () => db.query(`UPDATE employee_invites SET code_hash = 'verify-hijacked' WHERE tenant_id = $1`, [tenantA]),
+      /evidence/i,
+      'an invite cannot be edited',
+    );
+    await expectError(
+      () => db.query(`DELETE FROM employee_invites WHERE tenant_id = $1`, [tenantA]),
+      /permission denied/i,
+      'the application cannot DELETE an invite',
+    );
+
+    // THE EMPLOYEE BOUNDARY, one level down: a colleague in tenant A with an
+    // invite of their own.
+    const colleague = (
+      await db.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1, 'E-A5', 'Employee A5', '1990-01-01', 'MALE', '2024-01-01', $2) RETURNING id`,
+        [tenantA, a.location],
+      )
+    ).rows[0].id;
+    await db.query(
+      `INSERT INTO employee_invites (tenant_id, employee_id, code_hash, status, issued_by, expires_at)
+       VALUES ($1, $2, 'verify-colleague-invite', 'PENDING', '00000000-0000-4000-8000-000000000001', now() + interval '1 day')`,
+      [tenantA, colleague],
+    );
+
+    // With employee A in context, the colleague's invite is invisible.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [a.employee]);
+    {
+      const { rows } = await db.query(`SELECT employee_id FROM employee_invites`);
+      check(
+        rows.length === 1 && rows[0].employee_id === a.employee,
+        "employee A in context: only employee A's invite is visible",
+      );
+    }
+    // With the colleague in context, employee A's invite is invisible.
+    await db.query(`SELECT set_config('app.employee_id', $1, true)`, [colleague]);
+    {
+      const { rows } = await db.query(`SELECT employee_id FROM employee_invites`);
+      check(
+        rows.length === 1 && rows[0].employee_id === colleague,
+        "the colleague in context: only the colleague's invite is visible",
+      );
+    }
+    // Clearing the setting restores the administrator's view.
+    await db.query(`SELECT set_config('app.employee_id', '', true)`);
+    {
+      const { rows } = await db.query(`SELECT count(*)::int AS n FROM employee_invites`);
+      check(
+        rows[0].n === 2,
+        `the employee setting cleared: the tenant's invites are whole again (got ${rows[0].n})`,
+      );
+    }
+
+    // THE CREDENTIAL EXCHANGE: the narrow function answers with a tenant id
+    // and nothing else.
+    {
+      const { rows } = await db.query(`SELECT app_invite_tenant($1) AS tenant_id`, [
+        'verify-invite-hash-A',
+      ]);
+      check(rows[0].tenant_id === tenantA, 'app_invite_tenant() names the owner of an invite');
+      const foreign = await db.query(`SELECT app_invite_tenant($1) AS tenant_id`, [
+        'verify-invite-hash-B',
+      ]);
+      check(
+        foreign.rows[0].tenant_id === tenantB,
+        "app_invite_tenant() names the OTHER tenant for another tenant's invite",
+      );
+      const unknown = await db.query(`SELECT app_invite_tenant($1) AS tenant_id`, ['verify-nothing']);
+      check(
+        unknown.rows[0].tenant_id === null,
+        'app_invite_tenant() answers NULL for a code that owns nothing',
+      );
+    }
+
+    // The other half of the redemption rule: which employee is this account
+    // already bound to.
+    {
+      const boundUser = (
+        await db.query(
+          `INSERT INTO users (tenant_id, full_name, email) VALUES ($1, 'Bound Employee', 'bound@verify.test') RETURNING id`,
+          [tenantA],
+        )
+      ).rows[0].id;
+      await db.query(`INSERT INTO memberships (tenant_id, user_id, employee_id) VALUES ($1, $2, $3)`, [
+        tenantA,
+        boundUser,
+        a.employee,
+      ]);
+      const { rows } = await db.query(`SELECT app_user_employees($1) AS employee_id`, [boundUser]);
+      check(
+        rows.length === 1 && rows[0].employee_id === a.employee,
+        'app_user_employees() names the employee an account is bound to',
+      );
+      const unbound = await db.query(`SELECT app_user_employees($1) AS employee_id`, [
+        '00000000-0000-4000-8000-000000000000',
+      ]);
+      check(
+        unbound.rows.length === 0,
+        'app_user_employees() answers nothing for an account that is bound to nothing',
+      );
     }
   }
 

@@ -22,6 +22,7 @@ import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
 import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { ImportersModule } from './importers/importers.module.js';
+import { InvitesModule } from './invites/invites.module.js';
 import { LeaveModule } from './leave/leave.module.js';
 import { LettersModule } from './letters/letters.module.js';
 import { ManagerModule } from './manager/manager.module.js';
@@ -58,6 +59,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     ReferenceModule,
     EmployeesModule,
     SelfModule,
+    InvitesModule,
     TdsModule,
     ExportsModule,
     BankModule,

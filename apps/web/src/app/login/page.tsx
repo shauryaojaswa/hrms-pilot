@@ -1,13 +1,25 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AUTH_MODE, setDevContext } from '@/lib/api';
-import { beginLogin } from '@/lib/session.client';
+import { beginJoin, beginLogin, fetchSelfSignup } from '@/lib/session.client';
 import { Button } from '@/components/ui/Button';
 import { Field } from '@/components/ui/Field';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * THE SIGN-IN PAGE, AND THE WAY IN FOR SOMEONE WHO HAS NO ACCOUNT.
+ *
+ * An employee with no account is not an error and never sees one: the page
+ * says what to do - ask your employer for an invite code, and enter it here
+ * - and the code is redeemed by the product's own sign-in flow.
+ *
+ * THE CODE IS TYPED, NEVER LINKED
+ *
+ * It goes into a POST body, so it never lands in a URL, in a referrer, in
+ * the browser's history or in an access log.
+ */
 export default function LoginPage() {
   const router = useRouter();
   const [tenantId, setTenantId] = useState('');
@@ -15,6 +27,16 @@ export default function LoginPage() {
   const [roles, setRoles] = useState('hr.view,hr.write,payroll.view,payroll.run,payroll.approve');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [code, setCode] = useState('');
+  const [joining, setJoining] = useState(false);
+  const [guidance, setGuidance] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    if (AUTH_MODE !== 'jwt') return;
+    fetchSelfSignup()
+      .then((info) => setGuidance(info.instructions ?? null))
+      .catch(() => setGuidance(null));
+  }, []);
 
   const submitDev = (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,6 +55,18 @@ export default function LoginPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'login failed');
       setLoading(false);
+    }
+  };
+
+  const redeemInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setJoining(true);
+    try {
+      await beginJoin(code.trim());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'the invite could not be redeemed');
+      setJoining(false);
     }
   };
 
@@ -59,6 +93,41 @@ export default function LoginPage() {
             <Button type="button" className="w-full" onClick={continueWork} disabled={loading}>
               {loading ? 'Redirecting…' : 'Continue with your work account'}
             </Button>
+          </div>
+        )}
+
+        {/* THE WAY IN FOR SOMEONE WHO HAS NO ACCOUNT YET. */}
+        {AUTH_MODE === 'jwt' && (
+          <div className="mt-6 border-t pt-4">
+            <h2 className="text-sm font-semibold">New here?</h2>
+            <p className="text-xs text-[var(--muted)] mt-1">
+              Ask your employer for an invite code. It is a single-use code that expires, and it
+              links your account to your employee record - so you do not have to name yourself.
+            </p>
+            {guidance && guidance.length > 0 && (
+              <ul className="mt-2 list-disc pl-4 text-xs text-[var(--muted)] space-y-0.5">
+                {guidance.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+            <form onSubmit={redeemInvite} className="mt-3">
+              <Field
+                label="Invite code"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                placeholder="ABCD-EFGH-JKLM-NPQR-STUV"
+                autoComplete="one-time-code"
+              />
+              <Button type="submit" className="w-full" loading={joining} disabled={joining || code.trim().length === 0}>
+                {joining ? 'Redeeming…' : 'Redeem my invite code'}
+              </Button>
+            </form>
+            <p className="mt-2 text-xs text-[var(--muted)]">
+              If your employer has not enabled self sign-up, ask them to create your account for
+              you - the sign-in account is created by your employer&apos;s sign-in provider, not by
+              this product.
+            </p>
           </div>
         )}
       </div>

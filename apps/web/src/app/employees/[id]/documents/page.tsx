@@ -17,6 +17,11 @@ import {
   processingLine,
   type GateSummary,
 } from '../../../documents/_components/verification-badge';
+import {
+  accountStateLine,
+  inviteStateLine,
+  type EmployeeAccountView,
+} from '../../_components/invite-state';
 
 /**
  * The employee's documents, and the THREE gates (design §2.3).
@@ -65,8 +70,12 @@ export default function EmployeeDocumentsPage() {
   const id = params?.id ?? '';
   const checklist = useApi<Checklist>(id ? `/v1/employees/${id}/onboarding` : null);
   const documents = useApi<{ items: DocumentRow[] }>(id ? `/v1/employees/${id}/documents` : null);
+  const account = useApi<EmployeeAccountView>(id ? `/v1/employees/${id}/account` : null);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [issuedCode, setIssuedCode] = useState<string | null>(null);
+  const [issuing, setIssuing] = useState(false);
 
   const gates = checklist.data?.gates;
   const items = documents.data?.items ?? [];
@@ -87,6 +96,27 @@ export default function EmployeeDocumentsPage() {
       setMessage(e?.message ?? 'The upload failed');
     } finally {
       setUploading(false);
+    }
+  }
+
+  /**
+   * Mint an invite code for this employee.
+   *
+   * The code is shown ONCE. It is never stored in the clear, so there is no
+   * way to show it again - if it is lost, another one is minted.
+   */
+  async function issueInvite() {
+    setIssuing(true);
+    setInviteError(null);
+    setIssuedCode(null);
+    try {
+      const result = await api.post<{ code: string }>(`/v1/employees/${id}/invites`, {});
+      setIssuedCode(result.code);
+      account.refetch();
+    } catch (e: any) {
+      setInviteError(e?.message ?? 'The invite could not be issued');
+    } finally {
+      setIssuing(false);
     }
   }
 
@@ -148,6 +178,62 @@ export default function EmployeeDocumentsPage() {
       )}
 
       {message && <p className="text-sm text-[var(--muted)]">{message}</p>}
+
+      {/* THE EMPLOYEE'S ACCOUNT - can this person sign in at all? */}
+      <Card
+        title="Employee account"
+        subtitle="Whether this employee can sign in, and what is outstanding"
+      >
+        {account.error && <ErrorBanner message={account.error} onRetry={account.refetch} />}
+        {account.loading && !account.data ? (
+          <Skeleton className="h-16 w-full" />
+        ) : (
+          <>
+            <p className="text-sm">{accountStateLine(account.data)}</p>
+
+            {(account.data?.invites ?? []).length > 0 && (
+              <table className="table mt-3">
+                <thead>
+                  <tr>
+                    <th>Issued</th>
+                    <th>Expires</th>
+                    <th>State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(account.data?.invites ?? []).map((invite) => (
+                    <tr key={invite.id}>
+                      <td>{invite.issuedAt}</td>
+                      <td>{invite.expiresAt}</td>
+                      <td className="text-xs text-[var(--muted)]">{inviteStateLine(invite)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {issuedCode && (
+              <div className="mt-3 rounded-lg border border-[var(--border)] p-3">
+                <p className="text-xs text-[var(--muted)]">
+                  This code is shown ONCE. Send it to the employee over a channel you control - it
+                  is single use, it expires, and it binds this employee record only.
+                </p>
+                <div className="mt-1 font-mono text-base tracking-wider">{issuedCode}</div>
+              </div>
+            )}
+
+            {inviteError && (
+              <p className="mt-2 text-xs text-[var(--danger)]">{inviteError}</p>
+            )}
+
+            <div className="mt-3">
+              <Button variant="secondary" onClick={issueInvite} loading={issuing}>
+                {issuing ? 'Issuing…' : 'Issue an invite code'}
+              </Button>
+            </div>
+          </>
+        )}
+      </Card>
 
       <Card title="Documents" subtitle="Every version; a replacement supersedes the old one">
         {items.length === 0 ? (

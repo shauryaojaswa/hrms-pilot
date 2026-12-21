@@ -111,6 +111,15 @@ export interface CognitoClaims {
   client_id?: string;
   exp?: number;
   iat?: number;
+  /**
+   * The email address of the account, when the pool carries one.
+   *
+   * It is used for ONE thing: proving that the account redeeming an invite
+   * is the account the invite was addressed to. It is never a tenant, never
+   * an employee and never a role.
+   */
+  email?: string;
+  email_verified?: boolean;
   'custom:tenant_id'?: string;
   'custom:roles'?: unknown;
 }

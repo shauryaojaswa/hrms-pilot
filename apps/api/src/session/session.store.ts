@@ -55,9 +55,25 @@ export interface SessionStore {
   read(id: string): Promise<SessionRow | null>;
   destroy(id: string): Promise<void>;
   /** Records a pending authorisation request; the state is single use. */
-  putAuthRequest(state: string, codeVerifier: string, expiresAt: number): Promise<void>;
+  putAuthRequest(
+    state: string,
+    codeVerifier: string,
+    expiresAt: number,
+    inviteCodeHash?: string | null,
+  ): Promise<void>;
   /** Returns the verifier exactly once, or null when the state is unknown. */
   takeAuthRequest(state: string): Promise<string | null>;
+  /**
+   * Takes the request AND the invite it carries, exactly once.
+   *
+   * OPTIONAL on purpose: an in-memory store does not have to implement it,
+   * and a sign-in that carries no invite simply gets no invite back. The
+   * Postgres store implements it, and it is what lets an employee redeem an
+   * invite without the code ever travelling in a URL.
+   */
+  takeAuthRequestDetail?(
+    state: string,
+  ): Promise<{ codeVerifier: string; inviteCodeHash: string | null } | null>;
 }
 
 /**
@@ -156,29 +172,49 @@ export class PostgresSessionStore implements SessionStore {
     return rows[0]?.tenant_id ?? null;
   }
 
-  async putAuthRequest(state: string, codeVerifier: string, expiresAt: number): Promise<void> {
+  async putAuthRequest(
+    state: string,
+    codeVerifier: string,
+    expiresAt: number,
+    inviteCodeHash?: string | null,
+  ): Promise<void> {
     await this.db.withIdentity({ oauthState: state }, async (client) =>
       client.query(
-        `INSERT INTO oauth_auth_requests (state, code_verifier, expires_at)
-         VALUES ($1, $2, to_timestamp($3::double precision / 1000))
+        `INSERT INTO oauth_auth_requests (state, code_verifier, expires_at, invite_code_hash)
+         VALUES ($1, $2, to_timestamp($3::double precision / 1000), $4)
          ON CONFLICT (state) DO NOTHING`,
-        [state, codeVerifier, expiresAt],
+        [state, codeVerifier, expiresAt, inviteCodeHash ?? null],
       ),
     );
   }
 
   async takeAuthRequest(state: string): Promise<string | null> {
+    const detail = await this.takeAuthRequestDetail(state);
+    return detail?.codeVerifier ?? null;
+  }
+
+  /**
+   * The request AND the invite it carries, taken exactly once.
+   *
+   * DELETE ... RETURNING is the single-use guarantee: two callbacks that race
+   * for the same state cannot both get the verifier, and therefore only one
+   * of them can redeem the invite.
+   */
+  async takeAuthRequestDetail(
+    state: string,
+  ): Promise<{ codeVerifier: string; inviteCodeHash: string | null } | null> {
     if (typeof state !== 'string' || state.length === 0) return null;
-    // DELETE ... RETURNING is the single-use guarantee: two callbacks that
-    // race for the same state cannot both get the verifier.
     const { rows } = await this.db.withIdentity({ oauthState: state }, async (client) =>
-      client.query<{ code_verifier: string }>(
+      client.query<{ code_verifier: string; invite_code_hash: string | null }>(
         `DELETE FROM oauth_auth_requests
           WHERE state = $1 AND expires_at > now()
-          RETURNING code_verifier`,
+          RETURNING code_verifier, invite_code_hash`,
         [state],
       ),
     );
-    return rows[0]?.code_verifier ?? null;
+    const row = rows[0];
+    return row
+      ? { codeVerifier: row.code_verifier, inviteCodeHash: row.invite_code_hash ?? null }
+      : null;
   }
 }

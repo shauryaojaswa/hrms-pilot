@@ -20,6 +20,15 @@ export interface PendingAuth {
   codeChallenge: string;
   createdAt: number;
   expiresAt: number;
+  /**
+   * The invite this sign-in is for, as a HASH.
+   *
+   * Null for an ordinary sign-in. It is a hash and never the code: the code
+   * is typed into a form by the employee, and it stays server side. The
+   * pending request is protected by the state, exactly like the PKCE
+   * verifier.
+   */
+  inviteCodeHash: string | null;
 }
 
 function base64Url(buf: Buffer): string {
@@ -144,19 +153,52 @@ export class SessionService {
     return parts.join('; ');
   }
 
-  async issueAuthRequest(): Promise<PendingAuth> {
+  /**
+   * A pending authorisation request.
+   *
+   * `inviteCodeHash` is the invite this sign-in is for, if any: the hash,
+   * never the code. It travels with the request because the callback has to
+   * know WHICH invite to redeem once the identity comes back, and the code
+   * must not travel in a URL to say so.
+   */
+  async issueAuthRequest(inviteCodeHash?: string | null): Promise<PendingAuth> {
     const state = base64Url(randomBytes(16));
     const codeVerifier = base64Url(randomBytes(32));
     const codeChallenge = base64Url(createHash('sha256').update(codeVerifier).digest());
     const now = Date.now();
     const expiresAt = now + PENDING_TTL_MS;
-    await this.store.putAuthRequest(state, codeVerifier, expiresAt);
-    return { state, codeVerifier, codeChallenge, createdAt: now, expiresAt };
+    await this.store.putAuthRequest(state, codeVerifier, expiresAt, inviteCodeHash ?? null);
+    return {
+      state,
+      codeVerifier,
+      codeChallenge,
+      createdAt: now,
+      expiresAt,
+      inviteCodeHash: inviteCodeHash ?? null,
+    };
   }
 
   async consumeAuthRequest(state: string): Promise<string | null> {
     if (typeof state !== 'string' || state.length === 0) return null;
     return this.store.takeAuthRequest(state);
+  }
+
+  /**
+   * The pending request AND the invite it carries, taken exactly once.
+   *
+   * The ordinary sign-in has no invite, and gets `inviteCodeHash: null` -
+   * which is how the callback tells "sign in" from "redeem an invite".
+   */
+  async consumePendingAuth(
+    state: string,
+  ): Promise<{ codeVerifier: string; inviteCodeHash: string | null } | null> {
+    if (typeof state !== 'string' || state.length === 0) return null;
+    const store = this.store;
+    if (typeof store.takeAuthRequestDetail === 'function') {
+      return store.takeAuthRequestDetail(state);
+    }
+    const verifier = await store.takeAuthRequest(state);
+    return verifier ? { codeVerifier: verifier, inviteCodeHash: null } : null;
   }
 
   buildAuthorizationUrl(params: {

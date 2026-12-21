@@ -328,6 +328,119 @@ and says why.
 
 ---
 
+## 5. Employee self sign-up runbook - letting an employee make their own account
+
+**This is an operator decision about your own identity provider, and this product never makes it
+for you.** There is no code in this repository that calls AWS to change a user pool, and there
+must not be one: flipping a production identity provider's sign-up policy is a decision with
+consequences for every other client of that pool, and it belongs to a person who can be asked
+about it.
+
+The product side is built and needs nothing from you. This section is the **provider** side.
+
+### 5.1 What the product does, and what it refuses to do
+
+| | |
+|---|---|
+| the product DOES | mint a one-time invite code for an employee, bound to that employee and that tenant, expiring, hashed at rest, single use |
+| the product DOES | redeem that code after the identity provider has vouched for the person, and create the membership binding |
+| the product DOES NOT | create a Cognito account, set a pool attribute, enable self sign-up, or call AWS to find out whether self sign-up is on |
+| the employee SEES | "ask your employer for an invite code", and where to type it |
+
+The tenant comes from the invite, not from a token claim - that is why the invite exists: a
+person who signs themselves up has no `custom:tenant_id`, and the invitation is what carries it.
+
+### 5.2 Turning self sign-up on (the operator's decision)
+
+In the Cognito console: **User pools → your pool → Sign-up experience → "Allow self-registration"**
+→ set it to **Enabled**. Or:
+
+```sh
+aws cognito-idp update-user-pool --user-pool-id <pool id> \
+  --admin-create-user-config AllowAdminCreateUserOnly=false \
+  --username-attributes email \
+  --auto-verified-attributes email
+```
+
+Then, for the app client:
+
+```sh
+# The hosted UI must be allowed to sign people up.
+aws cognito-idp update-user-pool-client --user-pool-id <pool id> --client-id <client id> \
+  --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_SRP_AUTH ALLOW_USER_PASSWORD_AUTH \
+  --supported-identity-providers COGNITO
+```
+
+And the redirect URI of the hosted UI must be the API's callback (it already is, for the ordinary
+sign-in - the invite flow uses the SAME callback and the SAME client).
+
+**Read this before you run it.** Self sign-up means anybody who can reach the hosted UI can create
+an account in your pool. An account with no membership is not an employee: it cannot reach any
+tenant's data, because the product resolves the tenant from a membership and there is none. It
+costs you a user row in the pool and nothing else. If your pool serves other clients, turning
+self sign-up on for them too is a decision about THEM - hence the operator decision.
+
+### 5.3 The product's own switch, per tenant
+
+The product can refuse self sign-up for ONE tenant without touching the pool:
+
+```sh
+# Turn the invite redemption off for this tenant (the flag is read on every attempt).
+curl -s -X PATCH https://<host>/v1/admin/feature-flags \
+  -H "Cookie: hrms_session=$SESSION" -H "Content-Type: application/json" \
+  -d '{"flags":{"employee_self_signup":"off"}}'
+```
+
+With the flag off, the join endpoint answers `403` with "Your employer has not enabled self
+sign-up. Ask them to create your account for you." - a sentence a person can act on, and never a
+500.
+
+### 5.4 When self sign-up is OFF (the honest degradation)
+
+Nothing breaks and nothing is silently wrong:
+
+1. the employee enters their invite code on the sign-in page;
+2. the join endpoint refuses it, with the sentence above, and the attempt is on the record;
+3. the administrator creates the account instead - the existing tenant-administration path, which
+   binds a Cognito user to an employee in one step:
+
+```sh
+# The account is created in the pool, and bound to the employee in the product.
+aws cognito-idp admin-create-user --user-pool-id <pool id> --username <email> \
+  --message-action SUPPRESS --user-attributes Name=<name>,email=<email>
+# then bind it in the tenant admin screen (the role is server-enforced)
+```
+
+The employee then signs in the ordinary way, and the tenant claim on their account is the one the
+administrator gave them.
+
+### 5.5 What to check when an invite does not work
+
+| Symptom | What it means | Where to look |
+|---|---|---|
+| the join endpoint answers "this invite code is not valid" | the code is unknown, expired, already used, revoked, or mistyped | the employee's documents screen: **Employee account** lists every invite and its state |
+| the join endpoint answers 429 | the attempts are being counted - per address and per code | `rate_limit_buckets`, buckets `invite` and `invite_code` |
+| the join endpoint answers 403 "not enabled" | the tenant's own switch is off | `tenants.feature_flags->>'employee_self_signup'` |
+| the callback answers `?error=invite_not_yours` | the account's email is not the one the invite was addressed to, or the account is already bound to another employee | the audit chain: `ACCESS_DENIED:employee_invite.redeemed` |
+| the callback answers `?error=invite_not_valid` | the invite was used, expired or revoked between the join and the callback | the audit chain: `employee_invite.redeem.attempted` |
+
+**The code is never in the audit trail and never in a log.** A refused attempt is recorded with a
+fingerprint - eight hex characters of a hash of the hash - and that is all.
+
+### 5.6 What was NOT built, and what you must not assume
+
+- **An Aadhaar or a PAN still needs a recorded consent.** The employee cannot record their own:
+  the consent names a notice and a notice version, and which notice applies is the employer's
+  decision. Until the employer records a consent for the purpose
+  `EMPLOYEE_DOCUMENT_COLLECTION`, the vault refuses the document - and says so.
+- **No identity is verified by any of this.** An invite proves that an account redeemed a code an
+  administrator issued. It says nothing about who the person is. The three gates are still three
+  gates.
+- **The audit trail cannot be withdrawn.** It records that a code was issued, presented, and
+  refused, and it never records the code itself.
+
+---
+
 ## What this file does not cover
 
 | Situation | Where it is answered instead |

@@ -8,6 +8,7 @@ import {
   Inject,
   ServiceUnavailableException,
   UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { loadCognitoConfig, type CognitoConfig } from './cognito-verifier.js';
@@ -19,13 +20,27 @@ import {
   parseCookie,
 } from '../session/session.service.js';
 import { contextFromClaims } from './tenant-claims.js';
-import { loadConfig } from '../config.js';
+import { cookieDomain, isSecureRequest } from './cookie-security.js';
+import { InvitesService } from '../invites/invites.service.js';
+
+/**
+ * The message a person gets when their account exists but is not linked to
+ * an employee.
+ *
+ * It is a sentence, not a code: the person reading it is an employee who
+ * signed up and cannot get in, and "invalid_claims" tells them nothing they
+ * can act on.
+ */
+const NO_EMPLOYEE_BINDING =
+  'This account is not linked to an employee yet. Redeem the invite code your employer gave you, ' +
+  'or ask your employer to create your account for you.';
 
 @Controller('v1/auth')
 export class AuthController {
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SessionService) private readonly session: SessionService,
+    @Inject(InvitesService) private readonly invites: InvitesService,
   ) {}
 
   private cognitoConfig(): CognitoConfig {
@@ -34,32 +49,17 @@ export class AuthController {
 
   /** The parent domain the session cookie is shared on, if any. */
   private cookieDomain(): string | null {
-    const raw = process.env.COOKIE_DOMAIN;
-    return raw && raw.length > 0 ? raw : null;
+    return cookieDomain();
   }
 
   /**
    * Whether the cookie may be marked Secure.
    *
-   * The deployed stack terminates TLS at the load balancer, so the request
-   * that sets the cookie arrives with `X-Forwarded-Proto: https` and the
-   * cookie IS Secure. A local stack without a TLS terminator speaks plain
-   * HTTP, and a browser DROPS a Secure cookie over plain HTTP - so outside
-   * production the flag follows the connection, and the local sign-in flow
-   * can be run for real.
-   *
-   * Inside production it is always on. There is no configuration that can
-   * weaken it: the alternative - believing a request's own claim to be
-   * secure - is the mistake this guard exists to prevent.
+   * The rule lives in `cookie-security.ts`, because the invite redemption
+   * entry point writes the same state cookie and the two MUST agree.
    */
   private isSecure(request?: Request): boolean {
-    if (loadConfig().authMode !== 'jwt') return false;
-    const production =
-      process.env.NODE_ENV === 'production' || process.env.DEPLOYMENT === 'production';
-    if (production) return true;
-    // `req.secure` honours the trusted proxy hop (common/proxy.ts), so it is
-    // the address the browser actually used.
-    return request?.secure === true;
+    return isSecureRequest(request);
   }
 
   @Get('config')
@@ -124,10 +124,15 @@ export class AuthController {
     if (!cookieState || cookieState !== state) {
       throw new UnauthorizedException('invalid_state');
     }
-    const verifier = await this.session.consumeAuthRequest(state);
-    if (!verifier) {
+    // The pending request carries the verifier AND, when this sign-in is an
+    // invite redemption, the invite it is for. Taking it is the single-use
+    // guarantee: two callbacks that race for the same state cannot both get
+    // it, and therefore only one of them can redeem the invite.
+    const pending = await this.session.consumePendingAuth(state);
+    if (!pending) {
       throw new UnauthorizedException('invalid_state');
     }
+    const verifier = pending.codeVerifier;
 
     const cfg = this.cognitoConfig();
     const domain = process.env.COGNITO_DOMAIN ?? '';
@@ -159,12 +164,50 @@ export class AuthController {
       throw new UnauthorizedException('invalid_token');
     }
 
-    const ctx = contextFromClaims({
+    let ctx = contextFromClaims({
       sub: claims.sub,
       'custom:tenant_id': claims['custom:tenant_id'],
       'custom:roles': claims['custom:roles'],
     });
-    if (!ctx) throw new UnauthorizedException('invalid_claims');
+
+    if (!ctx) {
+      // NO TENANT CLAIM. This is an employee who signed themselves up: the
+      // tenant claim is set by an administrator when an account is created,
+      // and a person who signs themselves up has nobody to set it for them.
+      //
+      // The invite is what carries the tenant. So the redemption happens
+      // HERE, with the identity that has just come back from the provider:
+      // the invite names ONE employee of ONE tenant, and the redemption
+      // creates the binding. The employee is never chosen by the redeemer.
+      if (!pending.inviteCodeHash) {
+        throw new UnauthorizedException(NO_EMPLOYEE_BINDING);
+      }
+      const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
+      try {
+        const redemption = await this.invites.redeem({
+          codeHash: pending.inviteCodeHash,
+          userId: String(claims.sub ?? ''),
+          email: typeof claims.email === 'string' ? claims.email : null,
+        });
+        ctx = {
+          tenantId: redemption.tenantId,
+          userId: redemption.userId,
+          roles: redemption.roles,
+          employeeId: null,
+          entityIds: null,
+          actorKind: 'TENANT_USER',
+          selfEmployeeId: null,
+        };
+      } catch (error) {
+        // The person is a browser, not an API client: send them back to the
+        // page that can explain it, instead of a JSON error at the API's
+        // own address.
+        const code =
+          error instanceof ForbiddenException ? 'invite_not_yours' : 'invite_not_valid';
+        res.redirect(302, `${appUrl}/auth/callback?error=${code}`);
+        return;
+      }
+    }
 
     const rec = await this.session.createSession(ctx);
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);

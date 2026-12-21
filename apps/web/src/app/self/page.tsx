@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { DocumentsPanel } from './_components/DocumentsPanel';
 
 type Employee = {
   id: string;
@@ -27,6 +28,21 @@ type Payslip = {
   netPaisa: string;
 };
 
+/**
+ * THE EMPLOYEE'S PAGE.
+ *
+ * Everything here is the employee's OWN record, and the calls that carry it
+ * come from the self surface (`/v1/self/...`), where the route carries no
+ * employee id at all: the employee is whoever the session resolves to, and
+ * the database narrows the rows to them as well.
+ *
+ * THE ACCOUNT WITH NO EMPLOYEE
+ *
+ * An account can exist without being linked to an employee - that is what a
+ * person who signed themselves up has, until they redeem an invite. The
+ * page says so in words and points at the way to fix it. It does not show an
+ * error, and it does not show somebody else's record.
+ */
 export default function SelfPage() {
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [payslips, setPayslips] = useState<Payslip[]>([]);
@@ -37,13 +53,29 @@ export default function SelfPage() {
   const [pdfPassword, setPdfPassword] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [unbound, setUnbound] = useState(false);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
       setError(null);
+      setUnbound(false);
       try {
-        const me: any = await api.get('/v1/employees/me');
+        // The self surface: no employee id in the route, and the row is
+        // narrowed by the policy to the employee the session resolves to.
+        let me: any;
+        try {
+          me = await api.get('/v1/self/profile');
+        } catch (e: any) {
+          // An account that is not linked to an employee yet is not an error
+          // - it is a person who has not redeemed their invite.
+          if (e?.status === 403) {
+            setUnbound(true);
+            setEmployee(null);
+            return;
+          }
+          throw e;
+        }
         setEmployee(me);
         const id = me.id;
         const now = new Date();
@@ -56,12 +88,14 @@ export default function SelfPage() {
           api.get('/v1/payroll/payslips'),
           api.get(`/v1/attendance/sheet?employeeId=${id}&periodStart=${start}&periodEnd=${end}`),
           api.get(`/v1/leave/balance?employeeId=${id}`),
-          api.get(`/v1/employees/${id}/salary-versions`),
+          api.get('/v1/self/salary-versions'),
         ]);
         if (ps.status === 'fulfilled') setPayslips((ps.value as any)?.items ?? []);
         if (att.status === 'fulfilled') setAttendance(att.value);
         if (lb.status === 'fulfilled') setLeave(lb.value);
-        if (sv.status === 'fulfilled') setSalaryVersions((sv.value as any)?.items ?? sv.value ?? []);
+        if (sv.status === 'fulfilled') {
+          setSalaryVersions((sv.value as any)?.items ?? (sv.value as any) ?? []);
+        }
         try {
           const t: any = await api.get(`/v1/employees/${id}/tds-declaration`);
           setTds(t);
@@ -86,6 +120,30 @@ export default function SelfPage() {
   }, []);
 
   if (loading) return <div className="p-4"><Skeleton className="h-12" /></div>;
+
+  if (unbound) {
+    return (
+      <div className="p-4 space-y-4">
+        <h1 className="text-xl font-semibold">My self-service</h1>
+        <Card title="Your account is not linked to an employee record yet">
+          <p className="text-sm">
+            You are signed in, but this account is not attached to an employee record, so there is
+            nothing to show here yet - and nothing anybody else can see either.
+          </p>
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            Ask your employer for an invite code. It is a single-use code that expires; enter it on
+            the sign-in page and your account will be linked to your employee record.
+          </p>
+          <div className="mt-3">
+            <a href="/login">
+              <Button variant="secondary">Go to the sign-in page</Button>
+            </a>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   if (error) return <div className="p-4"><ErrorBanner message={error} /></div>;
 
   return (
@@ -186,7 +244,9 @@ export default function SelfPage() {
         {salaryVersions.length === 0 ? <EmptyState title="No salary versions" /> : (
           <ul className="text-sm space-y-1">
             {salaryVersions.map((v: any, i: number) => (
-              <li key={v.id ?? i}>{v.valid_from ?? v.validFrom} — CTC {v.ctc_paisa ? rupees(String(v.ctc_paisa)) : ''}</li>
+              <li key={v.id ?? i}>
+                {v.validFrom ?? v.valid_from} — CTC {v.ctcPaise ?? v.ctc_paisa ? rupees(String(v.ctcPaise ?? v.ctc_paisa)) : ''}
+              </li>
             ))}
           </ul>
         )}
@@ -202,6 +262,9 @@ export default function SelfPage() {
           </div>
         ) : <EmptyState title="No TDS declaration on file" />}
       </Card>
+
+      {/* The documents the employee uploads, and the three gates. */}
+      <DocumentsPanel />
     </div>
   );
 }

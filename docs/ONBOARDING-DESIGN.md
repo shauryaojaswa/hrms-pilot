@@ -309,6 +309,21 @@ the verification seam exists.
 Until one exists: self-onboarding is usable only for employees an admin has created an account
 for. This is the feature's real blocker, and it is a product decision, not a document one.
 
+**BUILT (2026-12-21).** Option 2's blocker is now gone, and the way it is gone is option 1 with the
+account bound by the EMPLOYEE rather than by the administrator:
+
+- `employee_invites` (0064): a one-time code, 120 bits, hashed at rest with a keyed HMAC, bound to
+  ONE employee of ONE tenant by a composite foreign key, expiring, single use, and never edited.
+- `POST /v1/auth/join`: the employee types the code; it never travels in a URL - it is hashed and
+  attached to the pending sign-in request that the OAuth state already protects.
+- The callback completes the redemption: the identity has come back from Cognito, and the invite
+  says which employee and which tenant it is bound to. **The redeemer never chooses the employee**,
+  and an account already bound to another employee is refused and audited.
+- The tenant's own switch (`employee_self_signup`) refuses the redemption for one tenant without
+  touching the pool.
+- Turning self sign-up ON in the pool is an **operator decision** and is written down in
+  `docs/RUNBOOKS.md` §5 - the product never calls AWS to change it.
+
 ---
 
 ### 3.2 F2 - The verification seam
