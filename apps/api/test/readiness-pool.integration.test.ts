@@ -56,30 +56,73 @@ afterAll(async () => {
 /** Hold every tenant-pool slot open with a real tenant transaction. */
 async function saturateTenantPool(): Promise<() => Promise<void>> {
   const releases: Array<() => void> = [];
+  const acquired: Array<() => void> = [];
   const held: Promise<void>[] = [];
+  /** How many of OUR transactions currently hold a connection. */
+  let taken = 0;
+
   for (let i = 0; i < POOL_MAX; i++) {
+    // The gate and its resolver are created UP FRONT, so a release is always
+    // available for every slot we asked for.
+    //
+    // They used to be created inside the callback, which meant the resolver
+    // only existed once the callback STARTED - and the callback only starts
+    // when the pool hands it a connection. Under a parallel suite the pool
+    // was sometimes already busy, so the transaction queued, the resolver was
+    // never registered, and `release()` freed nothing: `await
+    // Promise.all(held)` then waited for a slot that could never arrive and
+    // the test hung to its timeout. It showed up as a flaky timeout in a full
+    // run and as a clean pass when the file ran alone.
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    releases.push(open);
+
+    // A separate signal for "this transaction HAS a connection now", so the
+    // wait below measures OUR saturation and not somebody else's.
+    let got!: () => void;
+    const hasSlot = new Promise<void>((resolve) => {
+      got = resolve;
+    });
+    acquired.push(hasSlot);
+
     held.push(
       db.withTenant(tenantId, async (client) => {
+        taken++;
+        got();
         // The slot is taken and the transaction is open. Park here until the
         // test lets go, exactly like a slow request under load.
-        await new Promise<void>((resolve) => releases.push(resolve));
+        await gate;
         await client.query('SELECT 1');
       }),
     );
   }
-  // Wait until every slot is genuinely occupied, not merely requested.
+
+  // Wait until every slot is genuinely occupied - OUR slots, counted by the
+  // transactions themselves rather than by a query over the whole database,
+  // which would also count another suite's connections.
   const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const busy = await owner.query(
-      `SELECT count(*)::int AS c FROM pg_stat_activity
-        WHERE application_name = 'hrms-api' AND state = 'idle in transaction'`,
-    );
-    if (busy.rows[0].c >= POOL_MAX) break;
+  while (Date.now() < deadline && taken < POOL_MAX) {
     await new Promise((r) => setTimeout(r, 25));
   }
+
+  if (taken < POOL_MAX) {
+    // Do NOT carry on half-saturated: the control test below would then be
+    // meaningless. Release what was opened, wait for the rest to settle, and
+    // fail with the reason. A clear failure beats a hang.
+    for (const release of releases) release();
+    await Promise.allSettled(held);
+    throw new Error(
+      `the tenant pool could not be saturated (${taken}/${POOL_MAX} slots held) - ` +
+        'either PG_POOL_MAX was not applied to this app, or the probe pool is ' +
+        'sharing the tenant pool',
+    );
+  }
+
   return async () => {
     for (const release of releases) release();
-    await Promise.all(held);
+    await Promise.allSettled(held);
   };
 }
 
