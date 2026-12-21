@@ -76,13 +76,37 @@ export default function ManagerPage() {
     }
   }
 
-  if (loading) return <div className="p-4"><Skeleton className="h-12" /></div>;
-  if (forbidden) return <div className="p-4"><ErrorBanner message="You do not have permission to view this page." /></div>;
-  if (error) return <div className="p-4"><ErrorBanner message={error} /></div>;
+  // Every state of this page carries its heading. A page with no heading at
+  // all - the "not a manager" state was one - gives a screen-reader user
+  // nothing to navigate by and looks unfinished to everyone else.
+  const heading = <h1 className="text-xl font-semibold">Manager</h1>;
+
+  if (loading)
+    return (
+      <div className="p-4 space-y-4">
+        {heading}
+        <Skeleton className="h-12" />
+      </div>
+    );
+  if (forbidden)
+    return (
+      <div className="p-4 space-y-4">
+        {heading}
+        <ErrorBanner message="You do not have permission to view this page." />
+      </div>
+    );
+  if (error)
+    return (
+      <div className="p-4 space-y-4">
+        {heading}
+        <ErrorBanner message={error} />
+      </div>
+    );
 
   if (!team?.isManager) {
     return (
-      <div className="p-4">
+      <div className="p-4 space-y-4">
+        {heading}
         <EmptyState title="You are not a manager" description="No direct reports are assigned to you." />
       </div>
     );
@@ -90,7 +114,7 @@ export default function ManagerPage() {
 
   return (
     <div className="p-4 space-y-4">
-      <h1 className="text-xl font-semibold">Manager</h1>
+      {heading}
 
       <Card>
         <h2 className="font-medium mb-2">Team ({team.reports.length})</h2>
