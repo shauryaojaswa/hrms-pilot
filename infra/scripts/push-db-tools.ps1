@@ -24,7 +24,11 @@ param(
   [string]$Tag = ''
 )
 
-$ErrorActionPreference = 'Stop'
+# 'Continue', not 'Stop': Windows PowerShell 5.1 turns native stderr into an
+# ErrorRecord and 'Stop' makes the first one fatal - Docker writes its build
+# progress there, so 'Stop' aborted a healthy build at its first progress
+# line. Native failures are caught explicitly below via $LASTEXITCODE.
+$ErrorActionPreference = 'Continue'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 Push-Location $repo
 try {
