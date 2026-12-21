@@ -447,8 +447,10 @@ Result: PASS — killed after 25 employees, run finished COMPUTED,
 ### Noisy neighbour
 Harness: `node tests/load/noisy-neighbour.mjs` (30 quiet VUs browsing, 120 noisy VUs
 flooding payroll previews, 60 s, single API process).
-Result: **PASS** - quiet tenant read p95 **1105 ms** (target < 2000 ms), 0 timeouts,
-0 refusals; noisy tenant **7,737 served** previews, 0 refusals, p95 1,236 ms.
+Result: **PASS** - quiet tenant read p95 **1209 ms** (target < 2000 ms), 0 timeouts,
+0 refusals; noisy tenant **7,337 served** previews, 0 refusals, p95 1,378 ms. (These are the
+values in the committed `noisy-neighbour.json`, 18 Dec 2026; an earlier revision of this report
+printed 1,105 ms and 7,737 previews from a run that is not in the repository.)
 
 The first measurement of this drill FAILED on this machine: quiet tenant read p95
 4406 ms (target < 2000 ms), 0 timeouts, with the same shape of traffic. The
@@ -465,8 +467,9 @@ one: with the limiter counting payroll previews at 30 a minute for one identity,
 reached the engine. The drill was measuring the rate limiter and calling it fairness.
 Now the noisy tenant is given its own high limit (a tenant's own override, ADR-016) so
 the flood is really served, the drill counts refusals as well as errors, and it FAILS
-if the flood was not served. With the flood really served (7,737 previews), the quiet
-tenant's p95 is 1,105 ms - the same number as before, but it now means something.
+if the flood was not served. With the flood really served (7,337 previews in the committed
+artifact), the quiet tenant's p95 is 1,209 ms - still under the 2,000 ms target, and now it
+means something.
 
 Caveat that stays: the drill runs on a shared 8 GB box with the API, Postgres
 and the load generator on the same machine, so the absolute numbers are

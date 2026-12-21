@@ -37,11 +37,11 @@ Sequential only — running two load scenarios at once invalidates them.
 - `duplicate-device-push.mjs`: PASS — 1 punch in DB (expected 1).
 - `db-timeout.mjs`: PASS — max 4009 ms vs 4000 ms client timeout, all failed cleanly, recovered to 200.
 - `deploy-during-payroll.mjs`: PASS — run finished COMPUTED, 40 statements / 40 employees / obligations, killed after 25.
-- `noisy-neighbour.mjs`: PASS — quiet tenant read p95 1105 ms (target < 2000 ms), 0 timeouts, 0 refusals; noisy tenant **7,737 served** previews, 0 refusals. The drill now also counts REFUSALS, and that changed what it measures: before, 26,922 of the noisy tenant's 26,982 requests were 429s, so the flood was being cut off by the rate limiter and the drill was measuring the limiter rather than the scheduler. The noisy tenant is now given its own high limit (a tenant's override, ADR-016) so the flood really is served - and the quiet tenant's p95 is 1,105 ms with it.
+- `noisy-neighbour.mjs`: PASS — quiet tenant read p95 1209 ms (target < 2000 ms), 0 timeouts, 0 refusals; noisy tenant **7,337 served** previews, 0 refusals (the values in `noisy-neighbour.json`, 18 Dec 2026). The drill now also counts REFUSALS, and that changed what it measures: before, 26,922 of the noisy tenant's 26,982 requests were 429s, so the flood was being cut off by the rate limiter and the drill was measuring the limiter rather than the scheduler. The noisy tenant is now given its own high limit (a tenant's override, ADR-016) so the flood really is served - and the quiet tenant's p95 is 1,209 ms with it.
 - `query-plans.mjs`: PASS — 9 hot-path plans hold; the audit search discards 0 rows (it discarded 96 before this cycle's fix). Plans and numbers: `QUERY-PLANS.md`.
-- `growth-projection.mjs`: PASS — no ADR-017 trigger crossed at 200 employees x 10 tenants x 3 years; the largest table reaches 7.2M rows against a 20M trigger.
+- `growth-projection.mjs`: PASS — no ADR-017 trigger crossed at 200 employees x 10 tenants x 3 years; the largest projected table is `attendance_days` at **2,160,000 rows** against its 20M trigger (all four tables sum to 2,874,240 in `growth-projection.json`).
 
 ## Honest limits
 
 - The noisy-neighbour drill could not meet its quiet-tenant p95 target on this 8 GB shared machine; the number is reported, not softened.
-- `npm test` stays green (3330 tests / 53 files) and is unaffected by these scripts.
+- The test suite is unaffected by these scripts; its current size is whatever `npx vitest run` reports (677 tests across 81 files on 21 Dec 2026 - the "3330 tests / 53 files" printed here was stale).

@@ -166,17 +166,22 @@ resumption cannot double-pay anybody.
 ### 2.1 Read what happened
 
 ```sh
-# The run, with its failure reason.
-curl -s -H "Cookie: hrms_session=$SESSION" https://<host>/v1/payroll/runs/<runId> | jq '{id,status,failureReason,blockers,warnings}'
+# The run summary: status, blockers and warnings. The response is { run, results, lines,
+# statements }, and `run` has NO failureReason field.
+curl -s -H "Cookie: hrms_session=$SESSION" https://<host>/v1/payroll/runs/<runId> | jq '.run | {runId,status,blockers,warnings}'
 
-# The worker log for the attempt.
+# The worker log for the attempt - it says why the chunk failed.
 aws logs tail /ecs/hrms-prod/worker --since 1h --format short | grep -i "<runId>"
 ```
 
-A run that fails carries `status: FAILED` and a `failureReason`. (The state is allowed by the
-`payroll_runs_status_check` constraint; if a failure could not be recorded, the constraint
-refused the write and the run would have sat in `COMPUTING` forever - that is fixed, and
-`0048_payroll_run_failed_status.sql` is the fix.)
+A run that fails carries `status: FAILED`; the reason is stored in `payroll_runs.failure_reason`
+by the worker and is not part of the API response (the `RunSummary` DTO has `blockers` and
+`warnings`, not `failureReason`). If you need the stored reason rather than the log, query it from
+the db-tools task:
+`SELECT status, failed_at, failure_reason FROM payroll_runs WHERE id = '<runId>';` (The state is allowed by the `payroll_runs_status_check`
+constraint; if a failure could not be recorded, the constraint refused the write and the run
+would have sat in `COMPUTING` forever - that is fixed, and `0048_payroll_run_failed_status.sql` is
+the fix.)
 
 ### 2.2 Resume it - the same request, the same key
 

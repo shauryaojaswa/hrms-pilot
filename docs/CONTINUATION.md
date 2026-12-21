@@ -50,7 +50,7 @@ blocks every later one.
 | Container installs made resilient (retries, prefer-offline) | `Dockerfile` |
 
 **Baseline at f304ae3** (history, kept for the record): 3,113 tests green (20 files) - typecheck clean -
-~~86 RLS checks, 0 failures (40 tenant tables)~~ (that was the state at the time; today it is **121 checks over 64 tenant tables**) - both container images build - web production build 19 routes -
+~~86 RLS checks, 0 failures (40 tenant tables)~~ (that was the state at the time; today it is **123 checks over 64 tenant tables** - `npm run db:verify`, 21 Dec 2026) - both container images build - web production build 19 routes -
 Terraform valid. The live baseline is in section 1.
 
 ## 0.2 Phase 1 outcome (identity + hosting)
@@ -72,7 +72,7 @@ Terraform valid. The live baseline is in section 1.
 behind the ALB with its own target group, and CI builds and pushes all three images.
 
 **Baseline after Phase 1:** 3,139 tests green (22 files) - typecheck clean (api + web) -
-**121 RLS checks, 0 failures** (64 tenant tables + 2 identity tables with their own rules) -
+**123 RLS checks, 0 failures** (64 tenant tables + 2 identity tables with their own rules; 21 Dec 2026) -
 both container images build - web production build 20 routes - Terraform fmt/validate clean.
 
 **Still open, in order:** the bank disbursement maker-checker is the last two-actor hole;
@@ -94,14 +94,18 @@ shadow-calculation mode: no approval-to-payment, no statutory filing.
 
 | Step | Time |
 |---|---|
-| Import: 200 employees, 200 salary versions, 6,000 attendance days from a 6,000-row CSV | 8.8 s |
-| 200 bank accounts, each created and approved by a second person | 3.4 s |
-| The payroll run: enqueued | 64 ms |
-| **The payroll run: computed by the worker, in chunks of 25 employees** | **6.3 s** |
-| Approval by a second user, after acknowledging the warnings | 109 ms |
-| Lock | 97 ms |
-| Bank file: 200 payment lines | 379 ms |
-| **The whole cycle** | **19.2 s** |
+| Import: 200 employees, 200 salary versions, 6,000 attendance days from a 6,000-row CSV | 12.2 s |
+| 200 bank accounts, each created and approved by a second person | 6.4 s |
+| The payroll run: enqueued | 124 ms |
+| **The payroll run: computed by the worker, in chunks of 25 employees** | **6.2 s** |
+| Approval by a second user, after acknowledging the warnings | 136 ms |
+| Lock | 54 ms |
+| Bank file: 200 payment lines | 361 ms |
+| **The whole cycle** | **25.5 s** |
+
+(These are the values in `tests/load/artifacts/pilot-run.json` - the artifact the documented command
+wrote on 18 Dec 2026. An earlier revision of this table printed 8.8 / 3.4 / 64 ms / 6.3 / 109 / 97 /
+379 ms / 19.2 s, which the artifact does not reproduce.)
 
 The money checks all pass: one statement per employee, the statements add up to the run, the
 bank's control total is the net, every statement has lines and every line has a trace.
@@ -122,15 +126,15 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 
 | Check | Result |
 |---|---|
-| Tests | **638 passing (78 files)** - `npx vitest run` (the root `npm test`; there is one vitest config and no web test files) |
+| Tests | **677 tests across 81 files** (676 passed, 1 timed out) - `npx vitest run` on 21 Dec 2026. The timeout was `readiness-pool.integration.test.ts`'s liveness test; it passes 3/3 in isolation (10.1 s). There is one vitest config and no web test files |
 | Type check | clean - `npm run typecheck` (API, worker, packages), `npm run typecheck:web`, `npm run typecheck:e2e` |
 | Tenant isolation | **123 checks / 0 failures** against live Postgres - `npm run db:verify`, and the same 123 pass on the DEPLOYED database |
 | Property tests | **48 tests / 5 files / 27,100 generated cases** - `npm run test:property:fastcheck` (fast-check, with shrinking) |
-| Migration lint | **232 known findings, 0 NEW** across 48 migrations - `npm run db:lint` (squawk, pinned to PG 17) |
+| Migration lint | **232 known findings, 0 NEW** over the migrations - `npm run db:lint` (squawk, pinned to PG 17). The "across 48 migrations" that used to stand here was a count of a moving set; the repository had **50** `.sql` files on 21 Dec 2026 (`Get-ChildItem db/migrations/*.sql`) |
 | Static analysis | **0 ERROR**, 1 documented warning - `npm run lint:tenancy` (Semgrep, 4 ERROR + 2 WARNING rules) |
 | Secret scanning | **no new secrets** in history or index - `npm run lint:secrets` (Gitleaks) |
 | Containers | api/worker, web and db-tools all build and push - `infra/scripts/push-images.ps1`, `push-db-tools.ps1` |
-| Web app | **20 routes build** - `cd apps/web && npx next build` |
+| Web app | the build manifest lists **41 routes** (35 static + 6 dynamic) and the source has 38 `page.tsx` + 1 `route.ts` - re-run `cd apps/web && npx next build` for the current count |
 | Browser journeys | **26/26 passed (5.0m)** against a LOCAL production build, with the payroll worker running (4 jobs done, 0 failed) - `cd apps/web && npx playwright test`. **These do not exercise the deployed instance** - see the note below |
 | Isolation proof | **two full suites at the same time** - one database, one API, one web server; each run with its own tenants, users, worker and context file. Verified at 21/21 each when the suite was 21 journeys; **not re-verified since the suite grew to 26**, so that number is owed |
 | Deployed checks | **39/40** - `node tools/deployed-check.mjs`. The single failure is DELIBERATE: the alarms topic has no subscriber |
@@ -139,9 +143,10 @@ mid-month exit and full-and-final; the compliance calendar and filing status.
 | Query plans | **9 hot-path plans hold** (custom and generic) - `node tests/load/query-plans.mjs` |
 | Growth | no ADR-017 trigger crossed - `node tests/load/growth-projection.mjs` |
 
-**A note on the test count.** An earlier revision of this table claimed 3,355 passing (57 files). The
-number that `npm test` reports today is **638 across 78 files**, verified by running it. The old
-figure was not reproducible and has been replaced rather than repeated - a count nobody can
+**A note on the test count.** An earlier revision of this table claimed 3,355 passing (57 files),
+and a later one 638 across 78 files. Running `npx vitest run` on 21 Dec 2026 gave **677 tests
+across 81 files** (676 passed, 1 timed out - the readiness-pool test that passes in isolation).
+Counts are replaced by the command that produces them rather than repeated: a count nobody can
 reproduce is not evidence.
 
 **The four gates above are the OSS toolchain** (`docs/OSS-TESTING-TOOLCHAIN.md`). They are worth
@@ -151,9 +156,10 @@ from the caller is not a lint shape, not a generated input, not a migration lock
 It is a semantic error. The gates are the floor; directed adversarial testing is what found the
 ceiling.
 
-Last commit: `fbda316` (the audit trail answers from its indexes, the E2E harness stops
-sharing files between runs, and the hot paths are measured). Tree clean apart from the
-document updates in the next section.
+Last commit when this was written: `fbda316` (the audit trail answers from its indexes, the E2E
+harness stops sharing files between runs, and the hot paths are measured). On 21 Dec 2026
+`git log -1 --oneline` prints `e43e14b`. Tree clean apart from the document updates in the next
+section.
 
 ## 2. How to run it
 
@@ -318,8 +324,10 @@ The plan is `docs/PHASE-5-PLAN.md`. What is built:
 | **G. The deployed shape, run locally** | the same images, the same topology, the same connection path (the app role through PgBouncer), the production environment contract, and the **production sign-in path** - the hosted UI, PKCE, the session cookie | `infra/docker-compose.local.yml`, ADR-018; `tools/oidc-stand-in-check.mjs` (10/10), `tools/production-signin-check.mjs` (9/9) |
 
 **The noisy-neighbour drill now PASSES**: the payroll run yields between employees, so one
-tenant's flood no longer slows another's reads (quiet tenant p95 4,406 ms → **1,105 ms**,
-0 timeouts, and the noisy tenant served 19,002 previews in the same window). The arithmetic is
+tenant's flood no longer slows another's reads (quiet tenant p95 4,406 ms → **1,209 ms**,
+0 timeouts, and the noisy tenant served **7,337** previews in the same window -
+`tests/load/artifacts/noisy-neighbour.json`, 18 Dec 2026; an earlier revision printed 1,105 ms and
+19,002, which the artifact does not reproduce). The arithmetic is
 provably unchanged: `packages/payroll-engine/test/yielding-run.test.ts` (5/5) asserts identical
 results, totals, warnings, blockers and run hash.
 
@@ -341,7 +349,7 @@ percentiles).
 |---|---|---|
 | read-heavy | 37 rps ? p50 3.9 s ? p95 23.4 s | **169 rps ? p50 444 ms ? p95 1.2 s ? 0 errors** |
 | payroll preview (unbounded) | 1,841 errors (11 %), **API killed twice** | bounded to ? 100 named employees ? no OOM |
-| payroll preview (one employee) | ? | p50 24 ms while rejecting; measured clean in `artifacts/payroll-clean.json` |
+| payroll preview (one employee) | - | p50 24 ms while rejecting: `payroll-300-pool10-20261217-193809.json` records 22,650 requests and 22,650 errors. The preview is bounded to 100 named employees (`payroll.service.ts`). The artifact named `payroll-clean.json` is **not** clean - it is a 300-VU run with 755 errors and p95 57.3 s - so it does not support a "measured clean" claim |
 
 Fixes applied: batched the employee list (52 ? 2 queries), one round trip for
 `BEGIN + set_config`, cached the rule packs per tenant (5 s, invalidated on publish), raised
@@ -473,8 +481,10 @@ identity - and then the three behaviours that decide whether the product can
 be used at all. **20 of 20 checks pass** (19 Dec 2026, commit `2ae3d98`):
 the web app serves over TLS through CloudFront, the API answers `/health`
 through the same hostname and directly through the load balancer, the API
-target is HEALTHY, all four ECS services run 1/1, 44 migrations are applied
-to 68 tables, the app role is a plain login role, the hosted UI is live, the
+target is HEALTHY, all four ECS services run 1/1, 44 migrations were applied
+to 68 tables at that date (the repository held **50** `.sql` files on 21 Dec
+2026; count them with `Get-ChildItem db/migrations/*.sql` and read the applied
+count with `node db/scripts/migrate.mjs --status`), the app role is a plain login role, the hosted UI is live, the
 callback URL is this deployment, an unauthenticated request is refused with
 401, the session cookie carries `Secure`, and CORS names the deployed origin.
 
@@ -564,10 +574,10 @@ real-data reconciliation remain unverified."*
 
 | Gate item | Where it stands | Evidence |
 |---|---|---|
-| the environment runs and is watched | **closed** | `tools/deployed-check.mjs` - **39/39**, through five independent doors plus the agent-facing surface. All four ECS services on one immutable image tag; the stack is `ap-south-1`, single-AZ, on the free tier (ADR-013) |
-| SLOs | **closed** | `docs/performance/LOAD-TEST-REPORT.md` - read p95 under 300 ms, preview under 2 s, a 200-employee run under 30 s, 300 concurrent device sessions with no lost or duplicated punch and no OOM |
-| security gates | **closed for what can be closed here** | the RLS proof over every tenant table (121 checks); the tenancy escape hatches now have a **gate** (`npm run lint:tenancy` - 4 ERROR rules, 0 findings); the secrets have a **gate** (`npm run lint:secrets` - 0 new); dependency and container scanning in CI; the deployment refuses by default |
-| restore and failure drills | **PASSED on AWS, 20 Dec 2026** | `infra/scripts/restore-drill-rds.ps1` - **`== restore drill PASSED in 915s ==`**. Snapshot to a NEW instance (612s), then **68 tables compared, 0 differences** (row for row), then the full isolation proof on the restored copy: **121 checks, 0 failures** - 64 tenant-scoped tables with RLS enabled and forced, two tenants provisioned, and neither can see, count, write or reach the other's rows. Both the instance and the snapshot are deleted afterwards. This drill had never completed before: it previously failed with `SELF_SIGNED_CERT_IN_CHAIN` and then blamed "row counts differ" when it had never compared a row |
+| the environment runs and is watched | **closed, with one deliberate failure** | `tools/deployed-check.mjs` - the last recorded run was **39/40** (21 Dec 2026; §7e), through five independent doors plus the agent-facing surface. The single failure is the alarm topic with no subscriber. This row previously said 39/39 and an earlier run said 20 of 20; the check count changes with the tool version, so re-run it. All four ECS services on one immutable image tag; the stack is `ap-south-1`, single-AZ, on the free tier (ADR-013) |
+| SLOs | **partly met - the read latency target is NOT met at 300 VUs** | `docs/performance/LOAD-TEST-REPORT.md`: read p95 at 300 VUs is **1,229 ms** (`read-fixed.json`), **1,571 ms** (`read-300-pool50-20261218-061652.json`) and **2,013 ms** (`read-300-pool50-20261218-113545.json`) against the **300 ms** target; only the 30-VU run passes (p95 161 ms). A 200-employee run computes in 6.2 s (under 30 s) per `pilot-run.json`. The 300-concurrent-device-session SLO has **no artifact** in this repository, so it is not evidenced here. The previous "closed" row was contradicted by these artifacts and by §5 of this same document |
+| security gates | **closed for what can be closed here** | the RLS proof over every tenant table (**123 checks** on 21 Dec 2026 - `npm run db:verify`); the tenancy escape hatches now have a **gate** (`npm run lint:tenancy` - 4 ERROR rules, 0 findings); the secrets have a **gate** (`npm run lint:secrets` - 0 new); dependency and container scanning in CI; the deployment refuses by default |
+| restore and failure drills | **PASSED on AWS, 20 Dec 2026** | `infra/scripts/restore-drill-rds.ps1` - **`== restore drill PASSED in 915s ==`**. Snapshot to a NEW instance (612s), then **68 tables compared, 0 differences** (row for row), then the full isolation proof on the restored copy: **121 checks, 0 failures** at that time (the verifier reports **123** today) - 64 tenant-scoped tables with RLS enabled and forced, two tenants provisioned, and neither can see, count, write or reach the other's rows. Both the instance and the snapshot are deleted afterwards. This drill had never completed before: it previously failed with `SELF_SIGNED_CERT_IN_CHAIN` and then blamed "row counts differ" when it had never compared a row |
 | a second tenant, without engineering changes | **the path exists** | the onboarding template (`POST /v1/onboarding/templates`, applied from the screen) produces reconciliation counts and row-level errors; the isolation proof provisions two tenants and shows that neither can reach the other's rows. The clock on "under one business day" has not been run by a second person |
 | the runbooks | **closed** | `docs/RUNBOOKS.md` - the incident, payroll-resumption, rule-pack-rollback and tenant-onboarding procedures, written against commands that exist and are run. The payroll resumption path is also proven by a test: *"a failed chunk is resumed and completes"* |
 | agent readiness | **closed** | Agentrail **59/100 (C)** against the live deployment, up from **25/100 (F)**. Discovery 100, access 98. The score is a CI gate now (`agent-surface`), so it cannot regress silently |
@@ -682,7 +692,7 @@ quotes are required.
 ### What is not claimed
 
 The pilot is deployed, monitored in every way that does not need a human, and exercised: **26
-browser journeys, 499 tests, `tools/deployed-check.mjs` 39/40, Agentrail 59/100**, and the RDS
+browser journeys, 677 tests across 81 files (measured 21 Dec 2026), `tools/deployed-check.mjs` 39/40, Agentrail 59/100**, and the RDS
 restore drill has now **passed on AWS** - a real snapshot, a real restore, 68 tables compared row
 for row with zero differences, and the full 121-check isolation proof on the restored copy. The
 single failing check is deliberate: the alarm topic has **no subscriber**, so an alarm would fire
@@ -694,7 +704,8 @@ the client's sign-off, and the two items above that need a named human owner.
 
 A directed agent was told to **break the product, not confirm it**. It found 10 defects and proved
 each with an observed failure - not an inference. A second agent then fixed them. Every failure
-below was reproduced against a local Postgres 17 with the 45 applied migrations.
+below was reproduced against a local Postgres 17 with the migration set applied locally (45 at that
+time; the repository holds 50 `.sql` files on 21 Dec 2026 - `Get-ChildItem db/migrations/*.sql`).
 
 | # | Defect | File | Why it mattered |
 |---|---|---|---|
@@ -869,7 +880,7 @@ anything records a success.
 | `db/README.md` | database rules (RLS, append-only, tenancy) |
 | `db/scripts/` | migrate, verify-rls, seed-demo, local-pg, dev-bootstrap, restore-drill |
 | `infra/scripts/bootstrap-backend.{sh,ps1}` | the ONE-TIME creation of the remote state bucket and the lock table, and the backend file |
-| `apps/web/e2e/` | the 21 browser journeys: auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, the tenant admin, the onboarding kit, and one that opens EVERY screen and fails if any of them crashes |
+| `apps/web/e2e/` | the 26 browser journeys (19 spec files): auth, employees, salary, attendance, import, devices, payroll, payslip, setup, audit, pre-flight, compliance, reconciliation, self-service, the manager, the tenant admin, the onboarding kit, accessibility, and one that opens EVERY screen and fails if any of them crashes |
 | `tests/load/` | the 300-user harness and its artifacts |
 
 ## 9. Known caveats (so nobody is surprised)

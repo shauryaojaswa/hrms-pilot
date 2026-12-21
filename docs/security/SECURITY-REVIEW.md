@@ -128,9 +128,11 @@ same totals, the same warnings and blockers, and the same **run hash** for 1,
 non-negotiable, and yielding does not touch it.
 
 **After the fix, the same drill:** the quiet tenant's read p95 fell from
-**4,406 ms to 1,105 ms** ? under the 2,000 ms target ? with **zero timeouts**,
-and the noisy tenant's throughput rose from 4,341 to 19,002 requests. One
-tenant's flood no longer slows another tenant's reads by a factor of four.
+**4,406 ms to 1,209 ms** - under the 2,000 ms target - with **zero timeouts**,
+and the noisy tenant served **7,337** previews (`noisy-neighbour.json`, 18 Dec
+2026; an earlier revision of this paragraph printed 1,105 ms and 19,002
+requests, which the artifact does not reproduce). One tenant's flood no longer
+slows another tenant's reads by a factor of four.
 
 ### What this still does not solve, honestly
 

@@ -33,7 +33,7 @@ multi-tenancy rules**, and **migration safety**.
 | 2 | [StrykerJS](https://github.com/stryker-mutator/stryker-js) (+ `vitest-runner`) | Apache-2.0 | Measures whether the payroll/money/RLS tests actually kill bugs, not just execute lines | 4–8 h, then nightly |
 | 3 | [Schemathesis](https://github.com/schemathesis/schemathesis) | MIT | Schema-driven API fuzzing against every `/v1` route, including cross-tenant IDOR probes; needs an OpenAPI document first | 2–5 days (spec is the lift) |
 | 4 | [Semgrep](https://github.com/semgrep/semgrep) + [Gitleaks](https://github.com/gitleaks/gitleaks) | LGPL-2.1 / MIT | Custom rules that forbid bypassing `withTenant()` / `set_config` outside `DatabaseService`, plus a secret gate | 2–4 h |
-| 5 | [squawk](https://github.com/sbdchd/squawk) | Apache-2.0 | Lints the 45 SQL migrations for lock-taking DDL before it reaches the live RDS pilot | 30–60 min |
+| 5 | [squawk](https://github.com/sbdchd/squawk) | Apache-2.0 | Lints the SQL migrations in `db/migrations` (50 `.sql` files on 21 Dec 2026) for lock-taking DDL before it reaches the live RDS pilot | 30–60 min |
 
 ## 2. Recommended tools in detail
 
@@ -252,9 +252,11 @@ multi-tenancy rules**, and **migration safety**.
 - **GitHub:** https://github.com/sbdchd/squawk · **Licence:** Apache-2.0 · **Language:** Rust
 - **Activity:** latest release `v2.75.0` (2026-12-07), pushed 2026-12-19. Free and self-hostable
   (`npm install -g squawk-cli`, `pip install squawk-cli`, binary, Docker, or the GitHub Action).
-- **What it adds to THIS product:** `db/migrations` holds 45 SQL files that run against a live RDS
-  Postgres 17 in the pilot. A regex pass over them finds **63 `CREATE INDEX` statements that are not
-  `CONCURRENTLY`** and **41 `CREATE POLICY` statements**. On a non-empty production database a plain
+- **What it adds to THIS product:** `db/migrations` holds the SQL migrations that run against a live
+  RDS Postgres 17 in the pilot (50 `.sql` files on 21 Dec 2026 - count with
+  `Get-ChildItem db/migrations/*.sql`). Counted over those files on 21 Dec 2026: **82 `CREATE INDEX`
+  statements that are not `CONCURRENTLY`** (squawk reports the same 82 findings) and **44
+  `CREATE POLICY` statements**. On a non-empty production database a plain
   `CREATE INDEX` takes a `SHARE` lock that blocks writes (INSERT/UPDATE/DELETE) for the whole build; on
   `payroll_lines` or `employees` that is a payroll outage, not a slow query. squawk flags that, plus
   `ADD COLUMN ... NOT NULL DEFAULT`, constraint validation and other lock-taking DDL. It complements
@@ -373,7 +375,8 @@ themselves were not fetched, so launch dates and upvote counts are **unverified*
 - **Schemathesis flag spelling for the version you install** (`--url`/`--header`) — verify with
   `schemathesis run --help`.
 - **Exact `.squawk.toml` key names** — the `--pg-version` CLI flag is verified; the config keys are not.
-- **The reported "121 checks over 64 tenant tables"** in `verify-rls.mjs` — the verifier's structure is
-  verified by reading it, but it needs a live database and was not run here.
+- **The reported "123 checks over 64 tenant tables"** in `verify-rls.mjs` (the figure on 21 Dec 2026;
+  an earlier revision said 121) — the verifier's structure is verified by reading it, but it needs a
+  live database and was not run here.
 - **Agentrail's exact integration state** beyond the presence of `ard.json`, `llms.txt`, `robots.txt` and
   `sitemap.xml` in the working tree.

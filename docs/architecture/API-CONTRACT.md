@@ -130,8 +130,10 @@ warnings: [{employeeCode, code, message, scope?}] }`
 `status: "COMPUTING"`** and the totals still at zero: the request enqueues the run and returns.
 The worker computes it in bounded chunks (25 employees by default) and writes the progress, so
 `GET /v1/payroll/runs/:id` reports `status`, `employeesDone` and `employeesTotal` while it runs.
-A run that is not `COMPUTED` cannot be approved, and a run that failed says why in
-`failureReason`. `?sync=true` (or `{ "sync": true }` in the body) computes the run inside the
+A run that is not `COMPUTED` cannot be approved. A failed run is `status: "FAILED"`; the reason is
+stored in `payroll_runs.failure_reason` and written to the worker log, but it is **not** exposed on
+this response yet (`RunSummary` above has `blockers` and `warnings`, not `failureReason`).
+`?sync=true` (or `{ "sync": true }` in the body) computes the run inside the
 request instead - that path exists for tests and for a deliberate "compute now", not for the
 monthly run.
 

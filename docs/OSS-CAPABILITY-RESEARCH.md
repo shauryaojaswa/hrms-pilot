@@ -27,27 +27,31 @@ executed code.
 | Semgrep tenancy rules, Gitleaks secret scan | `tools/testing/semgrep-lint.mjs`, `tools/testing/gitleaks-scan.mjs` |
 | Tenant-isolation proof (RLS), restore drill | `db/scripts/verify-rls.mjs`, `db/scripts/restore-drill.mjs` |
 | Trivy image/lockfile scanning, `npm audit` | `.github/workflows/ci.yml` |
-| Structured JSON logs, CloudWatch dashboard + 8 alarms | `docs/FEATURE-MATRIX.md` §3 |
-| Payslip as HTML/text/JSON | `packages/payslip/src/index.ts` exports `renderPayslipHtml`, `renderPayslipText` |
-| CSV importers (employees, salary, attendance, bank, TDS) | `packages/importers/src/{csv,excel}.ts` - `excel.ts` is "CSV saved from Excel", not `.xlsx` |
+| Structured JSON logs, CloudWatch dashboard + 7 metric alarms (one SNS topic) | `docs/FEATURE-MATRIX.md` §3 |
+| Payslip as HTML/text/JSON | `packages/payslip/src/index.ts` exports `renderPayslipHtml`, `renderPayslipText` (a PDF renderer was added after this report - see below) |
+| CSV importers (employees, salary, attendance, bank, TDS) | `packages/importers/src/{csv,excel}.ts` - `excel.ts` is "CSV saved from Excel"; a real `.xlsx` reader was added after this report (`xlsx.ts`) |
 | Hand-written bank CSV/pipe files (HDFC/SBI/ICICI/AXIS) | `apps/api/src/bank/*.ts` |
-| Statutory exports: ECR text, ESI CSV, 24Q text feed | `apps/api/src/exports/export-builders.ts` |
-| Hand-rolled SMTP delivery (raw socket) | `apps/api/src/release/release-channel.ts` lines 41-85 |
+| Statutory exports: ECR text, ESI CSV, 24Q text feed | `apps/api/src/exports/export-builders.ts` (the ESI `.xlsx` workbook was added after this report) |
+| Hand-rolled SMTP delivery (raw socket) | `apps/api/src/release/release-channel.ts` lines 41-85 - replaced by the Nodemailer adapter after this report |
 | Audit hash chain + verification | `apps/api/src/audit`, `/v1/audit/verify` |
 
-### What is verifiably absent (so the gap is real)
+### What was verifiably absent when this report was written - and what has landed since
 
-| Missing capability | Verified how |
-|---|---|
-| A PDF renderer anywhere in the product | repo-wide search for `pdf` outside `node_modules`/`docs` finds only the web print helper, `ARCHITECTURE.md`, a migration column and IAM policy text. The FEATURE-MATRIX row calls the PDF `DONE`, but no renderer exists at this commit: `packages/payslip` emits HTML/text/JSON and the file adapter writes `.html` (`release-channel.ts:35`). Treat the PDF as a gap. |
-| `.xlsx` reading (real Excel workbooks) | `packages/importers/src/excel.ts` header: "Excel export importer (CSV saved from Excel)" |
-| A real spreadsheet writer for the ESI file | `export-builders.ts` returns `csvFile(...)` for ESI, while the matrix says the portal wants an `.xls` with 6 columns |
-| IFSC directory validation | only the regex `^[A-Z]{4}0[A-Z0-9]{6}$` (`apps/api/src/employees/employees.service.ts:404`, `apps/api/src/importers/importers.service.ts:289`) |
-| OpenAPI document | no `openapi`/`swagger` reference in `apps`, `packages` or `tools` |
-| Cross-service request trace | `docs/FEATURE-MATRIX.md` observability row: "a request trace across services" is the listed gap |
-| Authenticated DAST | only SAST/secret/container scanning is in CI |
-| MCP / agent interface | `apps/web/public/.well-known/ard.json`, `llms.txt` exist; no MCP server |
-| SMTP with TLS/AUTH/MIME | `release-channel.ts` speaks raw SMTP verbs over a plain socket |
+This table was true at the commit the report read (`0d2694d`). On 21 Dec 2026 (HEAD `e43e14b`) five
+of these gaps are closed; each row keeps the original finding and names the file that proves it now.
+The remaining rows were not re-checked.
+
+| Missing capability (at `0d2694d`) | Verified how (then) | Status 21 Dec 2026 |
+|---|---|---|
+| A PDF renderer anywhere in the product | repo-wide search for `pdf` outside `node_modules`/`docs` finds only the web print helper, `ARCHITECTURE.md`, a migration column and IAM policy text. The FEATURE-MATRIX row calls the PDF `DONE`, but no renderer exists at this commit: `packages/payslip` emits HTML/text/JSON and the file adapter writes `.html` (`release-channel.ts:35`). Treat the PDF as a gap. | **LANDED** - `packages/payslip/src/pdf.ts` (`renderPayslipPdf`, PDFKit), tested by `payslip-pdf.test.ts`; `GET /v1/payroll/payslips/:id/pdf` |
+| `.xlsx` reading (real Excel workbooks) | `packages/importers/src/excel.ts` header: "Excel export importer (CSV saved from Excel)" | **LANDED** - `packages/importers/src/xlsx.ts` (read-excel-file), `POST /v1/importers/xlsx` |
+| A real spreadsheet writer for the ESI file | `export-builders.ts` returns `csvFile(...)` for ESI, while the matrix says the portal wants an `.xls` with 6 columns | **LANDED** - `buildEsiSpreadsheet` in `apps/api/src/exports/export-builders.ts` (write-excel-file), `GET /v1/exports/esi.xlsx` |
+| IFSC directory validation | only the regex `^[A-Z]{4}0[A-Z0-9]{6}$` (`apps/api/src/employees/employees.service.ts:404`, `apps/api/src/importers/importers.service.ts:289`) | **LANDED** - `apps/api/src/common/ifsc.ts` validates against the bundled `apps/api/src/common/data/IFSC.json` |
+| OpenAPI document | no `openapi`/`swagger` reference in `apps`, `packages` or `tools` | not re-checked |
+| Cross-service request trace | `docs/FEATURE-MATRIX.md` observability row: "a request trace across services" is the listed gap | not re-checked |
+| Authenticated DAST | only SAST/secret/container scanning is in CI | not re-checked |
+| MCP / agent interface | `apps/web/public/.well-known/ard.json`, `llms.txt` exist; no MCP server | not re-checked |
+| SMTP with TLS/AUTH/MIME | `release-channel.ts` speaks raw SMTP verbs over a plain socket | **LANDED** - `SmtpDeliveryAdapter` in `apps/api/src/release/release-channel.ts`, built on Nodemailer |
 
 ---
 
@@ -64,6 +68,10 @@ executed code.
 | 7 | [OWASP ZAP](https://github.com/zaproxy/zaproxy) | Apache-2.0 | Authenticated DAST against the deployed app (BOLA/IDOR and header checks at the HTTP layer), complementing Semgrep's static rules | 1-2 d |
 
 The order is value per hour, not importance: 1 and 2 are hours, 3-7 are days.
+
+**Since this report:** items 1-4 (Nodemailer, the IFSC directory, the `.xlsx` reader/writer and
+PDFKit) have been adopted - see §0 for the files. The recommendations below are kept as the
+research record; where they say "currently", read it as "at `0d2694d`".
 
 ---
 

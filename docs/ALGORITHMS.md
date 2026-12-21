@@ -1,9 +1,18 @@
-# Verified algorithms & statutory rules
+# Algorithms & statutory rules
 
-**Cross-checked 17 December 2026.** Every number in the rule-packs was verified against primary
-sources (Gazette notifications, EPFO/ESIC/MoLE documents, state PT schedules) before being encoded.
-This file is the audit trail: what the rule is, where it came from, how confident we are, and what
-still needs a payroll SME or tax counsel.
+**Last checked against the sources named below on 17 December 2026.** Each table cites the source it
+was checked against (Gazette notifications, EPFO/ESIC/MoLE documents, state PT schedules). The
+working notes from that research were **not committed to this repository**, so the citations in this
+file are the record: a reader can follow each one, but cannot re-derive our assessment from a
+committed worksheet. This file is the audit trail: what the rule is, where it came from, how
+confident we are, and what still needs a payroll SME or tax counsel.
+
+**What the Confidence column means.** It is our own assessment, not an independent verification:
+**HIGH** = a primary source was read for that row and the figure is encoded; **MEDIUM-HIGH** or
+**MEDIUM** = the source is secondary, or a primary source was not read, or a detail is still
+disputed (the note says which); **NOT ENCODED** = the rule is not computed by the engine at all, even
+if the statute is stated correctly. No label has been reviewed by an external SME. The open items
+marked 🔴 are exactly where the label is weakest.
 
 > **Rule of the codebase:** law is DATA (`packages/payroll-engine/src/rules.ts`), never code.
 > A change in the law is a new versioned pack with an effective date — never an edit.
@@ -129,11 +138,15 @@ Coverage is tested at the start of the contribution period or on joining — so 
 ## 4. Professional tax (per state, per local body)
 
 PT follows the **work location**, not the registered office. Each state is its own effective-dated
-pack in `packages/payroll-engine/src/state-rules.ts`. Source research:
-`STATE-RULES-RESEARCH-2026-12-17.md` (primary sources read 17 Dec 2026).
+pack in `packages/payroll-engine/src/state-rules.ts`. The research notes this section was written
+from (`STATE-RULES-RESEARCH-2026-12-17.md`) were **not committed to this repository**; the per-state
+citations in the table below are what remains of that work.
 
 **36 states/UTs:** 20 levy PT on salaries, 2 do not collect (Chhattisgarh ? exemption since
-1 Apr 2011; Odisha ? repealed w.e.f. 1 Apr 2026), 14 never levied.
+1 Apr 2011; Odisha ? repealed w.e.f. 1 Apr 2026), 14 never levied. The 20/2/14 split comes from the
+uncommitted research notes and cannot be re-derived here; what the code does contain is 32 PT packs
+over 31 distinct state codes (counted from `STATE_PT_PACKS` on 21 Dec 2026 - the extra pack is West
+Bengal's old and new schedule).
 
 ### Encoded packs (HIGH confidence)
 
@@ -183,7 +196,10 @@ states/UTs ? AN, AR, CH, DH, DL, GA, HR, HP, JK, LA, LD, RJ, UT, UP.
 ## 5. Labour Welfare Fund
 
 LWF is charged in **16 states/UTs**; 18 have no Act, and **UP and Uttarakhand** have an Act with no
-charging section (so no payroll deduction). All 36 states/UTs resolve to a pack.
+charging section (so no payroll deduction). All 36 states/UTs resolve to a pack: `STATE_LWF_PACKS`
+holds 39 packs over 36 distinct codes (counted 21 Dec 2026) - 18 no-fund packs plus 21 named packs,
+where Haryana, Madhya Pradesh and West Bengal each have an old and a new effective-dated version.
+The 16-charging-state figure itself is from the uncommitted research notes, not from the code.
 
 | State | Employee | Employer | Charge months | Notes |
 |---|---|---|---|---|
@@ -266,8 +282,8 @@ income above the threshold; relief runs out around ₹12,70,588.
 | **Gratuity** (CoSS ss.53–56) | last-drawn wages × 15 ÷ 26 × completed years (part-year > 6 months = 1 year); 5 years (fixed-term: 1 year pro-rata); cap ₹20,00,000; payable in 30 days | HIGH |
 | **Bonus** (CoW s.26) | min 8.33% (or ₹100), max 20%; eligibility wages ≤ ₹21,000 **and** ≥ 30 days worked; calculation ceiling ₹7,000 **or Central minimum wage, whichever is higher** (S.O. 4710(E)/4711(E), 25 Aug 2026, deemed 21 Nov 2025) | HIGH (central sphere) — **state notifications pending** |
 | **Overtime** | 8h/day, 48h/week, **2× ordinary rate**; daily rate = wages ÷ 26, hourly = ÷ 8; central cap 144 hrs/quarter | HIGH (state caps vary — not encoded) |
-| **Maternity** (CoSS Ch. VI) | 26 weeks (12 if 2+ children); 80-day eligibility; ₹3,500 medical bonus; crèche at 50+ employees | HIGH |
-| **Karnataka earned leave** | **1 day per 20 days worked** (not a flat 15 days); carry-forward cap 45 days; sick leave 12 days; encashment on exit is **not statutory** in KA | HIGH (Act text) |
+| **Maternity** (CoSS Ch. VI) | 26 weeks (12 if 2+ children); 80-day eligibility; ₹3,500 medical bonus; crèche at 50+ employees | **NOT ENCODED** - the only maternity support in the code is the `MATERNITY` attendance day status (`attendance.service.ts`), which counts the day as on-duty. No leave accrual, medical bonus or crèche rule is computed. The 26-week figure is the statute as read, not a verified engine behaviour |
+| **Karnataka earned leave** | **1 day per 20 days worked** (not a flat 15 days); carry-forward cap 45 days; sick leave 12 days; encashment on exit is **not statutory** in KA | **NOT VERIFIED** - leave types and accrual are configurable in the API, but no Karnataka-specific statutory pack enforces these numbers; treat them as the Act text, not as engine behaviour |
 
 ---
 

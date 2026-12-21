@@ -215,3 +215,85 @@ no network and no browser:
 17. **The two-suite isolation run** - not run.
 18. **The "fourteen variables" production environment contract** (RUNBOOKS 89, CONTINUATION 275) - the task definitions carry 36 distinct environment names in total; the 14 is presumably a required subset, but I could not tie it to a check.
 
+---
+
+## Closing: what was corrected, what was not, and what cannot be verified here
+
+**Corrected in place (21 Dec 2026, at HEAD `e43e14b`).** Each document now carries the correction
+next to the original claim rather than replacing it silently.
+
+- **`ALGORITHMS.md`** - the header no longer claims that every number was verified against primary
+  sources; it says the numbers were last checked against the cited sources on 17 Dec 2026 and that
+  the working notes were never committed, so the citations are the record. The Confidence column
+  now has a definition (self-assessed: HIGH = primary source read and figure encoded; MEDIUM =
+  secondary or unresolved; NOT ENCODED = no engine computation). The missing
+  `STATE-RULES-RESEARCH-2026-12-17.md` is named as missing. Maternity is **NOT ENCODED** (only the
+  `MATERNITY` attendance status exists) and Karnataka earned leave is **NOT VERIFIED** (no
+  Karnataka-specific pack). The PT 20/2/14 split and the LWF 16-state figure are attributed to the
+  uncommitted notes; the pack counts that the code does contain (32 PT packs / 31 codes, 39 LWF
+  packs / 36 codes) are stated.
+- **Counts** - the test count is now the measured `npx vitest run` result (**677 tests / 81 files**
+  on 21 Dec 2026: 676 passed, 1 timed out in `readiness-pool.integration.test.ts`; that file passes
+  3/3 in isolation). Migration counts are expressed as a command plus today's count
+  (`Get-ChildItem db/migrations/*.sql` -> **50**; `node db/scripts/migrate.mjs --status` -> **50
+  applied, 0 pending**). The RLS count is `npm run db:verify` -> **123 checks, 0 failures**. Web
+  routes: **41** in the build manifest (35 static + 6 dynamic). Browser journeys: **26** `test(`
+  blocks in 19 spec files. This was done in `FEATURE-MATRIX`, `CONTINUATION`, `OSS-TESTING-TOOLCHAIN`,
+  `DELIVERY-PLAN`, `SUPPORT-OWNERSHIP`, `RPO-RTO`, `PHASE-5-PLAN`, `DRILLS`, `LOAD-TEST-REPORT` and
+  `SECURITY-REVIEW`. These are the values at HEAD `e43e14b` on 21 Dec 2026. Migration `0054` (the
+  notification outbox) landed while this documentation fix was running, so
+  `Get-ChildItem db/migrations/*.sql` now returns 51 and the test count has moved too - which is why
+  every count is written with the command that produces it. Re-run the commands rather than quoting
+  these numbers.
+- **Artifact-contradicted measurements** - `CONTINUATION` now prints the pilot artifact's timings
+  (total **25,514 ms**, run **6,228 ms**), the noisy-neighbour artifact's **7,337** served previews
+  and **1,209 ms** quiet p95, and the growth artifact's largest projection (**2,160,000** rows,
+  `attendance_days`; 2,874,240 across four tables). The "SLOs closed - read p95 under 300 ms" row is
+  now **partly met**: read p95 at 300 VUs is **1,229 / 1,571 / 2,013 ms** across the committed
+  artifacts against the 300 ms target; only the 30-VU run passes (p95 161 ms; the harness's
+  worst-endpoint target metric is 196 ms). The 300-device-session SLO has no artifact. The artifact
+  named `payroll-clean.json` is not clean (755 errors, p95 57.3 s) and the document no longer says
+  it is.
+- **The non-existent route** - `RPO-RTO.md` now names `POST /v1/rule-packs` plus
+  `POST /v1/rule-packs/requests/:id/approve`, and says the `/:code/versions` route does not exist.
+- **The runbook field** - `RUNBOOKS.md` no longer asks the operator to read `failureReason` from
+  `GET /v1/payroll/runs/:id` (the response is `{ run, results, lines, statements }` and `run` is a
+  `RunSummary` with `blockers`/`warnings`, no `failureReason`). It reads the worker log and gives
+  the SQL for `payroll_runs.failure_reason` where the reason is actually stored. `API-CONTRACT.md`
+  said the same wrong thing and is corrected too.
+- **`OSS-CAPABILITY-RESEARCH.md`** - the "verifiably absent" table keeps each original finding and
+  records that PDF (`packages/payslip/src/pdf.ts`), `.xlsx` (`packages/importers/src/xlsx.ts`), the
+  ESI spreadsheet (`buildEsiSpreadsheet` + `GET /v1/exports/esi.xlsx`), IFSC
+  (`apps/api/src/common/ifsc.ts` + `data/IFSC.json`) and Nodemailer (`SmtpDeliveryAdapter`) have
+  all landed.
+- **The payslip PDF row** - still `PARTIAL`, but for the remaining real reason: the S3 document
+  store now exists (`apps/api/src/release/s3-document-store.ts`) and the PDF renderer is tested;
+  no real SMTP server has been exercised and the deployed stack has no mail configured.
+
+**Not corrected, and why.**
+
+- **The deployed check count (39/40 vs 39/39 vs 20 of 20)** - needs AWS access to re-run
+  `tools/deployed-check.mjs`. The conflicting numbers are annotated where they appear rather than
+  one being picked.
+- **The migration count actually applied on RDS (44 at the last check)** - needs the deployed
+  database; the repository count and the command are given instead.
+- **The local restore drill's own numbers (117 checks / 1,820 employees vs 121 checks / 2,885
+  employees)** - the drill was not re-run (it creates and drops a scratch database). The two
+  descriptions conflict and both check counts predate today's 123; this is unsettled, not resolved.
+- **Statutory law correctness** - I corrected the claims and the confidence semantics, not the
+  rates. Whether each number is right against the Act remains an SME/counsel question.
+- **`RPO-RTO`'s "no daily manual snapshot" row** - I could not establish whether a manual snapshot
+  now exists, so it is left as written.
+- **The PT "29 state vectors" (FEATURE-MATRIX) and the 20/2/14 split** - not derivable from the
+  code; left attributed to the uncommitted research notes.
+
+**Still unverifiable from inside this repository.** Everything that needs the deployed system or a
+human: the AWS resource counts and deployed check results, the Cognito/CloudFront/OIDC deployment,
+the ECR images, the Agentrail score, the RDS restore output (CONTINUATION records 915 s, but the
+drill output is not committed), the client's parallel-run sign-off, bank/portal formats, the
+biometric device, the external OSS metadata (stars, versions, licences), and the law itself. The
+`ALGORITHMS.md` confidence labels are self-assessed; no external SME has reviewed them. The test
+suite also has one timing-sensitive failure in the full run on this machine (the readiness-pool
+liveness test) that passes in isolation - reported, not fixed, because this is a documentation task
+and no test was changed.
+
