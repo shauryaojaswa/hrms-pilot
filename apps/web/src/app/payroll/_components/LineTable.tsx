@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { rupees } from '@/lib/format';
 import type { PayrollLine } from './types';
 
@@ -21,8 +21,8 @@ export function LineTable({ lines }: { lines: PayrollLine[] }) {
           </thead>
           <tbody>
             {items.map((l) => (
-              <>
-                <tr key={l.code}>
+              <Fragment key={l.code}>
+                <tr>
                   <td className="mono text-xs">{l.code}</td>
                   <td>{l.name}</td>
                   <td className="text-right mono">{rupees(l.amountPaise)}</td>
@@ -33,13 +33,13 @@ export function LineTable({ lines }: { lines: PayrollLine[] }) {
                   </td>
                 </tr>
                 {expanded === l.code && (
-                  <tr key={`${l.code}-trace`}>
+                  <tr>
                     <td colSpan={4} className="bg-gray-50">
                       <TraceView trace={l.trace} />
                     </td>
                   </tr>
                 )}
-              </>
+              </Fragment>
             ))}
           </tbody>
         </table>

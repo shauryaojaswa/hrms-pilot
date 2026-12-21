@@ -1,10 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees, paiseToBigInt } from '@/lib/format';
-import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, ConfirmDialog } from '../../_components/ui';
+import { Button, Card, Skeleton, EmptyState, ErrorBanner, ConfirmDialog } from '../../_components/ui';
+import { Alert } from '@/components/ui/Alert';
+import { StatusBadge } from '@/components/ui/StatusBadge';
+import { RunStatusStepper } from '@/components/ui/RunStatusStepper';
 import { TotalsCards } from '../../_components/TotalsCards';
 import { VarianceStrip } from '../../_components/VarianceStrip';
 import { LineTable } from '../../_components/LineTable';
@@ -14,6 +17,17 @@ import { ApproveDialog } from '../../_components/ApproveDialog';
 import { openPayslip } from '../../_components/payslip';
 import type { PayrollResult, RunSummary, RunDetail, ExceptionItem } from '../../_components/types';
 import { approveGate, lockGate, periodLabel } from '../../_components/period';
+
+/**
+ * A sortable column header, styled to look like the header it replaces.
+ *
+ * The header is a real button now: a <th onClick> can only be operated with a
+ * mouse, and the people who read a payroll run include people who do not use
+ * one. The class keeps the table's own look (uppercase, small, muted) instead
+ * of a browser's default button.
+ */
+const SORT_HEADER_CLASS =
+  'cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold uppercase tracking-[0.04em] text-inherit focus-visible:outline-2 focus-visible:outline-[var(--accent)]';
 
 export default function RunDetailPage() {
   const params = useParams();
@@ -237,6 +251,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
   // it says why instead of greying out a mystery.
   const approveState = approveGate(run);
   const lockState = lockGate({ status: run.status, blockers: run.blockers });
+  const month = periodLabel(run);
 
   return (
     <div className="p-4 space-y-4">
@@ -245,14 +260,17 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
           {/* The MONTH and the STATE come first. A payroll manager asks "which month,
               and is it finished?" before anything else; a truncated run id answers
               neither. */}
-          <h1 className="text-xl font-semibold">{periodLabel(run) || `Run ${run.runId.slice(0, 8)}`}</h1>
-          <div className="text-sm text-muted">
-            <span className="font-medium">{run.status}</span>
-            {run.status === 'FAILED' && blockers.length > 0
-              ? ` · ${blockers.length} blocker${blockers.length === 1 ? '' : 's'}`
-              : ''}
-            {' · '}run {run.runId.slice(0, 8)} · engine {run.engineVersion}
-            {run.runHash ? ` · hash ${run.runHash.slice(0, 16)}` : ''}
+          <h1 className="text-xl font-semibold">{month || `Run ${run.runId.slice(0, 8)}`}</h1>
+          {/* The run's STATE, in one named place. The stepper below shows every
+              step of the lifecycle, so the state a run is in NOW has to be
+              readable on its own - here. */}
+          <div className="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label="Run status">
+            <StatusBadge status={run.status} />
+            {run.financialYear ? (
+              <span className="text-xs text-[var(--muted)]">FY {run.financialYear}</span>
+            ) : null}
+            <span className="mono text-xs text-[var(--muted)]">run {run.runId.slice(0, 8)} · engine {run.engineVersion}</span>
+            {run.runHash ? <span className="mono text-xs text-[var(--muted)]">hash {run.runHash.slice(0, 16)}</span> : null}
           </div>
         </div>
         <div className="spacer" />
@@ -264,8 +282,13 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
           Lock
         </Button>
       </div>
+
+      {/* Where the run is in its life, in one line. A manager should not have to
+          remember which state comes after which. */}
+      <RunStatusStepper status={run.status} />
+
       {(approveState.reason || lockState.reason) && (
-        <div className="text-xs text-muted">
+        <div className="text-xs text-[var(--muted)]">
           {approveState.reason ? `Approve: ${approveState.reason}` : null}
           {approveState.reason && lockState.reason ? ' · ' : null}
           {lockState.reason ? `Lock: ${lockState.reason}` : null}
@@ -273,6 +296,44 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       )}
 
       {error && <ErrorBanner message={error} />}
+
+      {/* Why the run is stuck, ABOVE the table. The blockers panel sat in a
+          right-hand column, so on a phone the reason a run could not be
+          approved was the last thing on the page. */}
+      {run.status === 'FAILED' ? (
+        <Alert tone="danger" title="This run failed">
+          {month ? `The payroll for ${month} ` : 'This payroll '}
+          could not be computed, so nothing was paid from it.
+          {blockers.length > 0
+            ? ` ${blockers.length} blocker${blockers.length === 1 ? '' : 's'} stopped it: ${blockers
+                .slice(0, 3)
+                .map((b) => [b.employeeCode, b.code].filter(Boolean).join(' '))
+                .join(', ')}.`
+            : ' The API returned no reason - run the month again and check the server logs.'}
+        </Alert>
+      ) : blockers.length > 0 ? (
+        <Alert tone="danger" title={`${blockers.length} blocker${blockers.length === 1 ? '' : 's'} - this run cannot be approved`}>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {blockers.slice(0, 5).map((b, i) => (
+              <li key={i}>
+                <span className="mono text-xs">{b.employeeCode}</span> {b.code}: {b.message}
+              </li>
+            ))}
+          </ul>
+          {blockers.length > 5 ? <p className="mt-1">and {blockers.length - 5} more.</p> : null}
+        </Alert>
+      ) : warnings.length > 0 ? (
+        <Alert tone="warning" title={`${warnings.length} warning${warnings.length === 1 ? '' : 's'} to acknowledge before approving`}>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {warnings.slice(0, 5).map((w, i) => (
+              <li key={i}>
+                <span className="mono text-xs">{w.employeeCode}</span> {w.code}: {w.message}
+              </li>
+            ))}
+          </ul>
+          {warnings.length > 5 ? <p className="mt-1">and {warnings.length - 5} more.</p> : null}
+        </Alert>
+      ) : null}
 
       <TotalsCards
         gross={run.totalGrossPaise}
@@ -300,7 +361,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
               Unexplained: {varianceRows.filter((r) => !r.classification).length} of {varianceRows.length}
             </div>
             <div className="overflow-x-auto">
-              <table className="table">
+              <table className="table" aria-label="Variance against the previous run">
                 <thead>
                   <tr>
                     <th>Employee</th>
@@ -376,14 +437,32 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
               cannot be clicked.
             */}
             <div className="overflow-x-auto">
-              <table className="table">
+              <table className="table" aria-label="Payroll results">
               <thead>
                 <tr>
-                  <th className="cursor-pointer" onClick={() => toggleSort('code')}>Code</th>
+                  {/*
+                    A header that sorts is a BUTTON. A <th onClick> can only be
+                    operated with a mouse, and the people who approve a run
+                    include people who do not use one. The sort state is
+                    announced with aria-sort, and shown with a caret.
+                  */}
+                  <th aria-sort={sortKey === 'code' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" className={SORT_HEADER_CLASS} onClick={() => toggleSort('code')}>
+                      Code{sortKey === 'code' ? <span aria-hidden> {sortDir === 'asc' ? '▲' : '▼'}</span> : null}
+                    </button>
+                  </th>
                   <th>Name</th>
-                  <th className="cursor-pointer text-right" onClick={() => toggleSort('gross')}>Gross</th>
+                  <th className="text-right" aria-sort={sortKey === 'gross' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" className={SORT_HEADER_CLASS} onClick={() => toggleSort('gross')}>
+                      Gross{sortKey === 'gross' ? <span aria-hidden> {sortDir === 'asc' ? '▲' : '▼'}</span> : null}
+                    </button>
+                  </th>
                   <th className="text-right">Deductions</th>
-                  <th className="cursor-pointer text-right" onClick={() => toggleSort('net')}>Net</th>
+                  <th className="text-right" aria-sort={sortKey === 'net' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    <button type="button" className={SORT_HEADER_CLASS} onClick={() => toggleSort('net')}>
+                      Net{sortKey === 'net' ? <span aria-hidden> {sortDir === 'asc' ? '▲' : '▼'}</span> : null}
+                    </button>
+                  </th>
                   <th className="text-right">Payable days</th>
                   <th className="text-right">LOP days</th>
                   <th>Payslip</th>
@@ -391,8 +470,8 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
               </thead>
               <tbody>
                 {sorted.map((r) => (
-                  <>
-                    <tr key={r.employeeId} className="cursor-pointer hover:bg-gray-50" onClick={() => setExpanded(expanded === r.employeeId ? null : r.employeeId)}>
+                  <Fragment key={r.employeeId}>
+                    <tr className="cursor-pointer hover:bg-gray-50" onClick={() => setExpanded(expanded === r.employeeId ? null : r.employeeId)}>
                       <td className="mono text-xs">{r.employeeCode}</td>
                       <td>{r.fullName || r.employeeCode}</td>
                       <td className="text-right mono">{rupees(r.grossPaise)}</td>
@@ -410,14 +489,14 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                       </td>
                     </tr>
                     {expanded === r.employeeId && (
-                      <tr key={`${r.employeeId}-exp`}>
+                      <tr>
                         <td colSpan={8} className="bg-gray-50">
                           <div className="text-xs text-muted mb-1">Rule packs: {Object.entries(r.rulePackVersions).map(([k,v]) => `${k}=${v}`).join(', ')}</div>
                           <LineTable lines={r.lines} />
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

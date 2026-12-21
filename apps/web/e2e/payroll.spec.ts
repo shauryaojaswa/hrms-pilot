@@ -27,7 +27,11 @@ test('run payroll, inspect, approve as second user', async ({ page }) => {
 
   // Totals, then the line detail, then the trace behind a line.
   await expect(page.getByText(/Gross/i).first()).toBeVisible();
-  await page.getByText(code).first().click();
+  // The employee's row in the RESULTS table. The code is also on the screen in
+  // the blockers/warnings alert above the table, so the click is scoped to the
+  // table - "click the code" alone would open nothing.
+  const results = page.getByRole('table', { name: 'Payroll results' });
+  await results.getByRole('cell', { name: code, exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Trace' }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Trace' }).first().click();
   await expect(page.getByText(/Rule:/).first()).toBeVisible();
@@ -52,7 +56,10 @@ test('run payroll, inspect, approve as second user', async ({ page }) => {
   const confirm = dialog.getByRole('button', { name: /Confirm|Approve/i });
   await expect(confirm).toBeVisible();
   await confirm.click();
-  await expect(
-    page.getByText('Approved').or(page.getByText('APPROVED')).first(),
-  ).toBeVisible({ timeout: 15_000 });
+  // The run's STATE, not the stepper: the stepper lists every step of the
+  // lifecycle ("Approved" is one of them whether or not it has happened), so
+  // the state has to be read from the badge in the header - which says
+  // "Approved", not "APPROVED".
+  const status = page.getByRole('group', { name: 'Run status' });
+  await expect(status.getByText('Approved', { exact: true })).toBeVisible({ timeout: 15_000 });
 });

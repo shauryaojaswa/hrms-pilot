@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
 import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, Field, Select, Input } from '../_components/ui';
@@ -123,8 +123,8 @@ export default function PreviewPage() {
               </thead>
               <tbody>
                 {result.results.map((r: PayrollResult) => (
-                  <>
-                    <tr key={r.employeeId}>
+                  <Fragment key={r.employeeId}>
+                    <tr>
                       <td className="mono text-xs">{r.employeeCode}</td>
                       <td className="mono">{rupees(r.grossPaise)}</td>
                       <td className="mono">{rupees(r.employeeDeductionsPaise)}</td>
@@ -138,13 +138,13 @@ export default function PreviewPage() {
                       </td>
                     </tr>
                     {expanded === r.employeeId && (
-                      <tr key={`${r.employeeId}-exp`}>
+                      <tr>
                         <td colSpan={7} className="bg-gray-50">
                           <LineTable lines={r.lines} />
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 ))}
               </tbody>
             </table>

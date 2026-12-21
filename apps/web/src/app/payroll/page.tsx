@@ -4,14 +4,13 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
-import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
+import { Button, Card, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
 import { MonthPicker } from '@/components/ui/MonthPicker';
+import { StatusBadge, statusLabel } from '@/components/ui/StatusBadge';
 import { usePeriod } from '@/components/layout/PeriodContext';
 import type { RunSummary } from './_components/types';
 import { periodLabel } from './_components/period';
-
-// The run lifecycle the API actually uses (payroll_runs.status CHECK).
-const STATUSES = ['', 'DRAFT', 'COMPUTING', 'COMPUTED', 'PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'VOIDED'];
+import { RUN_STATUSES } from './_components/run-status';
 
 export default function PayrollRunsPage() {
   const router = useRouter();
@@ -101,8 +100,13 @@ export default function PayrollRunsPage() {
             />
           </Field>
           <Field label="Status">
+            {/* Every state the API can return, in words. A blank "All" that
+                sits above raw enums made the filter look like a debug view. */}
             <Select value={status} onChange={(e) => setStatus(e.target.value)}>
-              {STATUSES.map((s) => <option key={s} value={s}>{s || 'All'}</option>)}
+              <option value="">All statuses</option>
+              {RUN_STATUSES.map((s) => (
+                <option key={s} value={s}>{statusLabel(s)}</option>
+              ))}
             </Select>
           </Field>
         </div>
@@ -113,7 +117,10 @@ export default function PayrollRunsPage() {
       {loading ? (
         <div className="space-y-2">{[1,2,3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
       ) : items.length === 0 ? (
-        <EmptyState title="No payroll runs yet — create one" hint="Click New run to start." />
+        <EmptyState
+          title={year || month || status ? 'No runs match this month and status' : 'No payroll runs yet — create one'}
+          hint={year || month || status ? 'Try another month, or clear the status filter.' : 'Click New run to start.'}
+        />
       ) : (
         <Card>
           <table className="table">
@@ -125,14 +132,20 @@ export default function PayrollRunsPage() {
             <tbody>
               {items.map((r) => (
                 <tr key={r.runId} className="cursor-pointer hover:bg-gray-50" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
-                  <td>{periodLabel(r) || <span className="mono text-xs">{r.runId.slice(0, 8)}</span>}</td>
-                  <td><Badge tone={r.status === 'LOCKED' || r.status === 'APPROVED' ? 'success' : r.blockers?.length ? 'danger' : 'warning'}>{r.status}</Badge></td>
+                  <td>
+                    {/* The MONTH the run pays. The run id is still there, but
+                        under it: it identifies the run, it does not say which
+                        month the money is for. */}
+                    <div>{periodLabel(r) || 'Period unknown'}</div>
+                    <div className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</div>
+                  </td>
+                  <td><StatusBadge status={r.status} /></td>
                   <td className="mono">{rupees(r.totalGrossPaise)}</td>
                   <td className="mono">{rupees(r.totalDeductionsPaise)}</td>
                   <td className="mono">{rupees(r.totalNetPaise)}</td>
                   <td>{r.employeeCount}</td>
-                  <td><span className={r.blockers?.length ? 'text-red-600 font-semibold' : 'text-muted'}>{r.blockers?.length ?? 0}</span></td>
-                  <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-muted'}>{r.warnings?.length ?? 0}</span></td>
+                  <td><span className={r.blockers?.length ? 'text-red-600 font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
+                  <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
                   <td className="mono text-xs">{r.runHash?.slice(0, 12)}</td>
                 </tr>
               ))}
