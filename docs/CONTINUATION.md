@@ -750,27 +750,78 @@ A table that mixes local and deployed evidence is misleading, so they are separa
 
 - **The 26 browser journeys run against a LOCAL production build.** No browser has driven the
   deployed application since the new capabilities shipped.
-- A **401 proves a route exists and is guarded** - it does not prove the PDF renders correctly in
-  the deployed container. The rupee-sign bug (U+20B9 encoding to `0xB9`, which WinAnsi reads as a
-  superscript one) is exactly this class of failure, and it would not show up as a status code.
 - The new email capability is **not configured** in the deployed stack - see below.
 
-### A silent failure on the payslip delivery path
+**The font question IS closed, without writing to any tenant.** A 401 proves a route exists and is
+guarded; it does not prove the PDF renders. The rupee sign is exactly the glyph that fails
+silently - `₹` (U+20B9) encodes to byte `0xB9`, which WinAnsi reads as a superscript one - and it
+would never show up as a status code.
 
-`apps/api/src/release/release-channel.ts` has two defects that combine into a payroll incident:
+So it was settled by digest instead of by data. The golden-tested renderer proves the rupee glyph
+renders with a given font; a one-off task on the **deployed** api image (`v1-20261220-15e7a41`)
+listed `/app/assets` inside the running container:
 
-1. `FileDeliveryAdapter` defaults its root to a **Windows development path**
+| File | Deployed md5 | Repo md5 | |
+|---|---|---|---|
+| `NotoSans-Regular.ttf` | `2c157a50aeb376ee5a69032d7813ffb2` | `2c157a50aeb376ee5a69032d7813ffb2` | identical |
+| `NotoSans-Bold.ttf` | `8bedd188f4c137b79409d437de74f91f` | `8bedd188f4c137b79409d437de74f91f` | identical |
+| `LICENSE-OFL.txt` | `fce5baa9b16328f04e2afc29f6e4e882` | `fce5baa9b16328f04e2afc29f6e4e882` | identical |
+
+**The deployed container holds byte-identical fonts to the ones the golden tests use, so it can
+render a payslip.** No tenant data was read or written to prove it.
+
+What remains unproven is only the last hop: the *endpoint* serving a PDF end to end in production
+needs a payslip row in the tenant, and the pilot tenant's one payroll run predates payslip
+storage (the endpoint answers `404 no computed payslip for this employee and run`). Creating a
+payroll run in the deployed tenant is a production write and has not been done.
+
+### A silent failure on the payslip delivery path - FIXED
+
+`apps/api/src/release/release-channel.ts` had two defects that combined into a payroll incident:
+
+1. `FileDeliveryAdapter` defaulted its root to a **Windows development path**
    (`D:/code/cache/temp/opencode/hrms-payslips`). `DOCUMENT_STORE_PATH` is set in local compose
    and in tests, and **nowhere in Terraform**.
-2. `buildAdapter` **silently degrades**: asked for an EMAIL channel with no `SMTP_HOST`, it returns
+2. `buildAdapter` **silently degraded**: asked for an EMAIL channel with no `SMTP_HOST`, it returned
    a file adapter instead of failing.
 
-So a payslip released on the EMAIL channel in production is written to a Windows path inside an
-ephemeral Fargate container, is destroyed when the task is replaced, and **the caller is told the
-delivery succeeded**. The employee never receives their payslip and nobody is told.
+So a payslip released on the EMAIL channel in production was written to a Windows path inside an
+ephemeral Fargate container, destroyed when the task was replaced, and **the caller was told the
+delivery succeeded**. The employee never received their payslip and nobody was told.
 
-The intended destination is already provisioned and unused: `aws_s3_bucket.documents` exists and
-`iam.tf` grants `payslips/*`, but nothing writes to it.
+The intended destination was already provisioned and unused: `aws_s3_bucket.documents` exists and
+`iam.tf` grants `payslips/*`, but nothing wrote to it.
+
+**Fixed in `022c66b`.** The refusal shape was chosen by *where it lands*:
+
+- `buildAdapter` **throws** before anything records a success. It is called before the
+  `payroll_releases` insert, so a misconfigured channel means: no release row, no delivery rows,
+  the run stays `LOCKED`, and the API answers **503 naming the missing configuration**. The
+  alternative - rejecting each delivery - would have marked every employee `FAILED`, **published
+  the run**, and answered `PARTIAL`: a release that looks like it happened.
+- Two error classes, deliberately separate: `DeliveryConfigurationError` (the deployment cannot
+  deliver - knowable before the first attempt) and `UnknownDeliveryChannelError` (the request asked
+  for a channel that does not exist, which previously fell through to a no-op the same way).
+- The Windows default is gone. A test now reads every file under `apps/api/src/release/` and fails
+  if a Windows path or the old store name reappears.
+- A real **S3** destination was implemented, using the bucket and IAM grant that already existed.
+  Tenant isolation is in the interface, not by convention: the store's methods take
+  `(tenantId, name)` and never a raw key, the key is built as `payslips/<tenant>/<name>`, and a
+  name that tries to climb out of that prefix is refused before a request is made. Every
+  `PutObject` carries `ServerSideEncryption: 'aws:kms'`, and the bucket policy denies uploads
+  without it.
+
+**Still not proven against real S3** at the time of writing - the path was exercised against a
+faked S3 client, because the agent had no AWS access. That gap is being closed.
+
+### The same defect, one route over
+
+`apps/api/src/notifications/notification-transport.ts` had the identical shape on a neighbouring
+path: `LoggingNotificationTransport` logged the message and returned
+`{ providerMessageId: 'log-<id>' }` - **a reported delivery for a message that was never sent** -
+and it is the **default binding in production** (`notifications.module.ts:14`). A second gap
+sat behind it: `sendPending()` was only reachable from a controller endpoint, so in production
+nothing drained the notification outbox on a schedule.
 
 
 ## 8. Files worth knowing
