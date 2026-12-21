@@ -1,4 +1,10 @@
 import { cookies, headers } from 'next/headers';
+// The public reading surface is defined ONCE, in lib/public-paths.ts. This
+// file used to carry a second copy, and the two being in step is exactly what
+// made a redirect loop hard to see: the server and the client disagreed about
+// which pages were public, and a 401 on one of them sent the reader back to
+// the page they were already on.
+import { isPublicPath } from './public-paths';
 
 /**
  * What the server knows about the reader.
@@ -18,20 +24,9 @@ export const AUTH_MODE =
 
 export const SESSION_COOKIE = 'hrms_session';
 
-/** Pages that make up the product's public reading surface. */
-export const PUBLIC_PATHS = ['/login', '/about', '/contact', '/privacy'];
-
-/**
- * Whether a path is one of those pages.
- *
- * Matched exactly, not by prefix: `/privacy` is the public notice, but
- * `/privacy/console` is the tenant's privacy console and belongs to the
- * signed-in product. Prefix matching would let the console inherit the
- * notice's public status and render as an empty shell to anyone who asked.
- */
-export function isPublicPath(pathname: string): boolean {
-  return PUBLIC_PATHS.includes(pathname);
-}
+// Re-exported for callers that used to ask this file where the public surface
+// is. The definition lives in lib/public-paths.ts.
+export { isPublicPath };
 
 export interface SessionState {
   pathname: string;
