@@ -1,6 +1,6 @@
 # Delivery plan — 5 phases
 
-Status as of **18 Dec 2026**. Scope: a multi-tenant Indian HRMS whose salary engine is correct to
+Status as of **22 Dec 2026**. Scope: a multi-tenant Indian HRMS whose salary engine is correct to
 the paisa from day one, shipping first to one ~200-employee client and then to more tenants without
 a rewrite. Full architecture and rationale: [ARCHITECTURE.md](../ARCHITECTURE.md). Statutory audit
 trail: [ALGORITHMS.md](ALGORITHMS.md).
@@ -188,10 +188,10 @@ calculation errors; all statutory remittances reconciled; the next tenant can be
 
 | Phase | Content | Status |
 |---|---|---|
-| **1** | Salary engine + verified rules (all states) | **Core done** — the engine tests are part of the suite (an old revision said 2,984; the whole suite measured 677 tests on 21 Dec 2026); 6 states deliberately unencoded, loudly |
-| **2** | DB/RLS + API + the AWS shape | **Deployed 19 Dec 2026** — measured 21 Dec 2026: 50 migration files (50 applied locally), 123 RLS checks, 677 tests, 26 browser journeys (the last recorded run: 26/26 on 20 Dec). Re-run the commands in FEATURE-MATRIX §5 for the current counts |
+| **1** | Salary engine + verified rules (all states) | **Core done** — the engine tests are part of the suite (measured 22 Dec 2026: 983 tests in 114 files); 6 states deliberately unencoded, loudly |
+| **2** | DB/RLS + API + the AWS shape | **Deployed 22 Dec 2026** — 53 migration files applied in production (through 0069), 224 RLS checks, 983 tests, 27/27 browser journeys, deployed checks 39/40 (the one failure is the alarm subscriber, an owner input). The pilot runs `v1-20261222-e6dce41` |
 | **3** | Attendance, leave and real biometric automation | **The bridge exists** (punches → day sheet → payroll; the weekly off comes from the roster; a cross-midnight punch belongs to the day the shift started; regularization is maker-checked and a locked day cannot be changed). The device itself waits on the model and credentials |
-| **4** | Core HR, ESS, manager workflows and reporting | **The screens are built** - employee master, salary, leave, payroll run with the variance report, payslips, devices, compliance, reconciliation, the pre-flight report, the audit trail and the employee self-service. **The manager workflows are built too**: a reporting line, the team view, and one inbox of everything awaiting the manager, with the scope enforced in the service. Tenant administration (users, roles, feature flags, calendars) is built too. Recruitment, performance and assets are deliberately out of scope |
+| **4** | Core HR, ESS, manager workflows and reporting | **The screens are built and rebuilt** — the UI programme (22 Dec) replaced the second kit with one, gave the employee their own shell, and made the payroll console a control room (month strip, checklist, variance gate, trace drawer, release console with hold and publish-selected). The manager workflows are built: a reporting line, the team view, and one inbox of everything awaiting the manager, with the scope enforced in the service. Tenant administration is built too. Recruitment, performance and assets are deliberately out of scope |
 | **5** | Parallel run, go-live, tenant #2+ | **The comparison workspace is built and rehearsed twice** (import the incumbent, classify every difference, sign the report); **the onboarding kit is built** (a tenant template applied to a new tenant, with reconciliation counts and row-level errors, and the bank payment flag off); the drills, the security review and the deploy runbook are done; the hot paths are measured and the growth triggers are written down (ADR-017). **The client's own file and the portal/bank validation are human inputs** |
 
 **What is left is mostly not engineering:** AWS credentials and a domain, the client's employee master
