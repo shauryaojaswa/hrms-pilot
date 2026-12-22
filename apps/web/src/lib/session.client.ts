@@ -61,7 +61,18 @@ export async function fetchSelfSignup(): Promise<{
   return res.json();
 }
 
-export async function fetchMe(): Promise<{ tenantId: string; userId: string; roles: string[] } | null> {
+export interface MeResponse {
+  tenantId: string;
+  userId: string;
+  roles: string[];
+  /** The person's name and email, and the scope their membership carries. */
+  email: string | null;
+  fullName: string | null;
+  employeeId: string | null;
+  entityId: string | null;
+}
+
+export async function fetchMe(): Promise<MeResponse | null> {
   const res = await fetch(`${API_BASE}/v1/auth/me`, { credentials: 'include' });
   if (res.status === 401) return null;
   if (!res.ok) throw new Error('me failed');

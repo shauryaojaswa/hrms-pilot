@@ -1,10 +1,11 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { isAuthenticated, AUTH_MODE } from '@/lib/api';
-import { useDevContext } from '@/hooks/useDevContext';
+import { isAuthenticated } from '@/lib/api';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
+import { EmployeeShell } from './EmployeeShell';
+import { SessionProvider } from './SessionContext';
 import { ToastProvider } from '@/components/ui/Toast';
 import { PeriodContext, periodValue } from './PeriodContext';
 import { BrandingProvider, type Branding } from './BrandingContext';
@@ -15,6 +16,7 @@ import { BrandingProvider, type Branding } from './BrandingContext';
 // signed-in shell. Prefix matching let the console inherit the notice's
 // public status and render with no navigation at all.
 import { isPublicPath } from '@/lib/public-paths';
+import { shellFor } from './nav';
 
 /** The selected period survives a reload: it is the shell's one piece of state. */
 const PERIOD_KEY = 'hrms.period';
@@ -42,7 +44,12 @@ export interface AppShellProps {
 }
 
 /**
- * The signed-in shell: sidebar, top bar, period switcher.
+ * The signed-in shell - two of them, chosen by the route.
+ *
+ * An administrator gets the month-centric control room (sidebar, one period
+ * control); an employee gets their own shell with no administrator link in it.
+ * Both share the same providers, so branding, the period and the session are
+ * read the same way in both.
  *
  * Whether to draw the chrome is decided HERE, on the client, from the path the
  * browser is on - not from a header set at the edge. Deciding it on the server
@@ -82,20 +89,13 @@ export function AppShell({ children, branding, signedIn = true }: AppShellProps)
     if (!isAuthenticated()) router.replace('/login');
   }, [isPublic, pathname, router]);
 
-  const dev = useDevContext();
-  // The tenant's real name comes from BrandingContext inside TopBar; in dev
-  // the identity is a raw uuid, so show a short id rather than all 36 chars.
-  const userName = dev
-    ? `User ${dev.userId.slice(0, 8)}`
-    : AUTH_MODE === 'jwt'
-      ? 'Signed in'
-      : 'User';
-
   const wrapped = (
     <ToastProvider>
-      <PeriodContext.Provider value={periodValue(period, setPeriod)}>
-        <BrandingProvider branding={branding}>{children}</BrandingProvider>
-      </PeriodContext.Provider>
+      <SessionProvider signedIn={signedIn}>
+        <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+          <BrandingProvider branding={branding}>{children}</BrandingProvider>
+        </PeriodContext.Provider>
+      </SessionProvider>
     </ToastProvider>
   );
 
@@ -105,27 +105,45 @@ export function AppShell({ children, branding, signedIn = true }: AppShellProps)
   // sign-in page once the client runs.
   if (!signedIn) return wrapped;
 
+  if (shellFor(pathname) === 'employee') {
+    return (
+      <ToastProvider>
+        <SessionProvider signedIn={signedIn}>
+          <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+            <BrandingProvider branding={branding}>
+              <EmployeeShell>{children}</EmployeeShell>
+            </BrandingProvider>
+          </PeriodContext.Provider>
+        </SessionProvider>
+      </ToastProvider>
+    );
+  }
+
   return (
     <ToastProvider>
-      <PeriodContext.Provider value={periodValue(period, setPeriod)}>
-        <BrandingProvider branding={branding}>
-          <div className="min-h-screen flex">
-            {/* The first focusable element: 16 sidebar links should not come
-                before the page content for a keyboard user. */}
-            <a
-              href="#main"
-              className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-[var(--surface)] focus:px-3 focus:py-2 focus:text-sm focus:shadow-lg focus:outline-2 focus:outline-[var(--accent)]"
-            >
-              Skip to content
-            </a>
-            <Sidebar />
-            <div className="flex-1 flex flex-col min-w-0">
-              <TopBar userName={userName} period={period} onPeriodChange={setPeriod} />
-              <main className="flex-1 p-4 md:p-6" id="main">{children}</main>
+      <SessionProvider signedIn={signedIn}>
+        <PeriodContext.Provider value={periodValue(period, setPeriod)}>
+          <BrandingProvider branding={branding}>
+            <div className="flex min-h-screen">
+              {/* The first focusable element: the sidebar links should not come
+                  before the page content for a keyboard user. */}
+              <a
+                href="#main"
+                className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-[var(--surface)] focus:px-3 focus:py-2 focus:text-sm focus:shadow-lg focus:outline-2 focus:outline-[var(--accent)]"
+              >
+                Skip to content
+              </a>
+              <Sidebar />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <TopBar period={period} onPeriodChange={setPeriod} />
+                <main className="flex-1 p-4 md:p-6" id="main">
+                  {children}
+                </main>
+              </div>
             </div>
-          </div>
-        </BrandingProvider>
-      </PeriodContext.Provider>
+          </BrandingProvider>
+        </PeriodContext.Provider>
+      </SessionProvider>
     </ToastProvider>
   );
 }

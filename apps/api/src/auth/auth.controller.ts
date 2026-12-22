@@ -22,6 +22,7 @@ import {
 import { contextFromClaims } from './tenant-claims.js';
 import { cookieDomain, isSecureRequest } from './cookie-security.js';
 import { InvitesService } from '../invites/invites.service.js';
+import { DatabaseService } from '../db/database.service.js';
 
 /**
  * The message a person gets when their account exists but is not linked to
@@ -41,6 +42,7 @@ export class AuthController {
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SessionService) private readonly session: SessionService,
     @Inject(InvitesService) private readonly invites: InvitesService,
+    @Inject(DatabaseService) private readonly db: DatabaseService,
   ) {}
 
   private cognitoConfig(): CognitoConfig {
@@ -239,9 +241,45 @@ export class AuthController {
   }
 
   @Get('me')
-  async me(@Req() req: Request): Promise<{ tenantId: string; userId: string; roles: string[] }> {
+  async me(@Req() req: Request): Promise<{
+    tenantId: string;
+    userId: string;
+    roles: string[];
+    email: string | null;
+    fullName: string | null;
+    employeeId: string | null;
+    entityId: string | null;
+  }> {
     const ctx = await this.session.resolveFromCookie(req.header('cookie'));
     if (!ctx) throw new UnauthorizedException('no_session');
-    return { tenantId: ctx.tenantId, userId: ctx.userId, roles: ctx.roles };
+    // Who the person is, and what they are scoped to - server-authoritative,
+    // so a screen can show a name and choose a shell without guessing. The
+    // ROLES still come from the session (that is what the guard enforces);
+    // the profile is presentation, and a missing row leaves nulls rather than
+    // failing the endpoint a sign-in depends on.
+    const profile = await this.db.withTenant(ctx.tenantId, async (client) => {
+      const { rows } = await client.query<{
+        email: string | null;
+        full_name: string | null;
+        employee_id: string | null;
+        entity_id: string | null;
+      }>(
+        `SELECT u.email, u.full_name, m.employee_id, m.entity_id
+           FROM users u
+           LEFT JOIN memberships m ON m.tenant_id = u.tenant_id AND m.user_id = u.id
+          WHERE u.tenant_id = $1 AND u.id = $2`,
+        [ctx.tenantId, ctx.userId],
+      );
+      return rows[0] ?? null;
+    });
+    return {
+      tenantId: ctx.tenantId,
+      userId: ctx.userId,
+      roles: ctx.roles,
+      email: profile?.email ?? null,
+      fullName: profile?.full_name ?? null,
+      employeeId: profile?.employee_id ?? null,
+      entityId: profile?.entity_id ?? null,
+    };
   }
 }

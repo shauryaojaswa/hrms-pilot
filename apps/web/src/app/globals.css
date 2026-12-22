@@ -13,6 +13,64 @@
   --danger: #b42318;
   --warning: #b54708;
   --success: #067647;
+
+  /*
+    Semantic tone triples.
+    Badge, Alert, StatusBadge and the stepper each hardcoded these hexes, so
+    the same "warning" was four different literals in four files and theming
+    (or a future dark mode) would have broken all of them. The VALUES are
+    unchanged - they are the AA-verified ones - only their home moved.
+  */
+  --info-bg: #eff8ff;
+  --info-border: #b2ddff;
+  --info-text: #175cd3;
+  --success-bg: #ecfdf3;
+  --success-border: #abefc6;
+  --success-text: #067647;
+  --warning-bg: #fffaeb;
+  --warning-border: #fedf89;
+  --warning-text: #b54708;
+  --danger-bg: #fef3f2;
+  --danger-border: #fecdca;
+  --danger-text: #b42318;
+  --neutral-bg: #ffffff;
+  --neutral-border: #e4e7ec;
+  --neutral-text: #667085;
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* A 4px grid. Components reference the step, never an arbitrary number. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
+  --shadow-2: 0 4px 8px -2px rgba(16, 24, 40, 0.1), 0 2px 4px -2px rgba(16, 24, 40, 0.06);
+
+  /* 2px accent ring with a 2px offset, drawn as a double ring so it stays
+     visible on a coloured background as well as on white. */
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
+  /* 12 / 13 / 14 / 16 / 20 / 24 / 30. Money and codes always render with
+     tabular-nums (see .mono) so columns of rupees align to the paisa. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --text-2xl: 30px;
 }
 
 * {
@@ -23,9 +81,33 @@ body {
   background: var(--background);
   color: var(--text);
   font-family:
-    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans', sans-serif;
+    var(--font-sans, ui-sans-serif), var(--font-devanagari, 'Noto Sans Devanagari'), system-ui,
+    -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif;
+  font-size: var(--text-base);
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+/*
+  One focus treatment for everything that is not a text field. Inputs keep
+  their own outline (see .input:focus) because a ring on a bordered box reads
+  as a border change.
+*/
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .card {
@@ -76,7 +158,6 @@ body {
   outline: 2px solid rgba(21, 112, 239, 0.25);
   border-color: var(--accent);
 }
-
 .label {
   display: block;
   font-size: 13px;
@@ -107,6 +188,52 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+/* Compact is 32px rows: an operator scanning a month reads faster. */
+.table-compact th,
+.table-compact td {
+  padding: 6px 10px;
+}
+
+/* A header that sticks inside a table given its own scroll area. */
+.table thead.table-sticky-head th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+
+/* Totals belong inside the table, and stay visible while the rows scroll. */
+.table tfoot.table-totals td {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface);
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+}
+
+/* Every money and count column: right-aligned, and aligned to the digit. */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dialogs arrive, they do not pop: 180ms ease-out, and nothing at all when the
+   person has asked for reduced motion (the rule at the top of this file). */
+@keyframes hrms-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.dialog-enter {
+  animation: hrms-dialog-in var(--motion-base) var(--ease-out);
+}
+
 .badge {
   display: inline-block;
   border-radius: 999px;
@@ -117,21 +244,27 @@ body {
 }
 
 .badge-danger {
-  color: var(--danger);
-  border-color: #fecdca;
-  background: #fef3f2;
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
 }
 
 .badge-warning {
-  color: var(--warning);
-  border-color: #fedf89;
-  background: #fffaeb;
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
 }
 
 .badge-success {
-  color: var(--success);
-  border-color: #abefc6;
-  background: #ecfdf3;
+  color: var(--success-text);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+}
+
+.badge-info {
+  color: var(--info-text);
+  border-color: var(--info-border);
+  background: var(--info-bg);
 }
 
 .grid-2 {

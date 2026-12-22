@@ -27,13 +27,32 @@ export interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
  * occurred". Three built pages did exactly that and nothing caught it,
  * because no browser journey opened them.
  */
-export function Field({ label, error, hint, id, className, children, ...rest }: FieldProps) {
+export function Field({ label, error, hint, id, className, children, required, maxLength, value, ...rest }: FieldProps) {
   const inputId = id ?? `field-${label.replace(/\s+/g, '-').toLowerCase()}`;
+
+  const labelNode = (
+    <label htmlFor={inputId} className="label">
+      {label}
+      {required ? (
+        <span aria-hidden className="ml-0.5 text-[var(--danger)]">
+          *
+        </span>
+      ) : null}
+    </label>
+  );
+
+  const count =
+    typeof maxLength === 'number' && typeof value === 'string' ? (
+      <p className="mt-1 text-right text-xs text-[var(--muted)]">
+        {value.length}/{maxLength}
+      </p>
+    ) : null;
 
   const messages = (
     <>
       {error && <p className="mt-1 text-xs text-[var(--danger)]">{error}</p>}
       {hint && !error && <p className="mt-1 text-xs text-[var(--muted)]">{hint}</p>}
+      {count}
     </>
   );
 
@@ -41,15 +60,14 @@ export function Field({ label, error, hint, id, className, children, ...rest }: 
     // The child keeps its own id if it has one; the label points at it either
     // way, so the control is reachable by its label.
     const control = isValidElement(children)
-      ? cloneElement(children as React.ReactElement<{ id?: string }>, {
+      ? cloneElement(children as React.ReactElement<{ id?: string; required?: boolean }>, {
           id: (children.props as { id?: string }).id ?? inputId,
+          required: (children.props as { required?: boolean }).required ?? required,
         })
       : children;
     return (
       <div className="mb-3">
-        <label htmlFor={inputId} className="label">
-          {label}
-        </label>
+        {labelNode}
         {control}
         {messages}
       </div>
@@ -58,13 +76,14 @@ export function Field({ label, error, hint, id, className, children, ...rest }: 
 
   return (
     <div className="mb-3">
-      <label htmlFor={inputId} className="label">
-        {label}
-      </label>
+      {labelNode}
       <input
         id={inputId}
         className={`input ${error ? 'border-[var(--danger)]' : ''} ${className ?? ''}`.trim()}
         aria-invalid={!!error}
+        required={required}
+        maxLength={maxLength}
+        value={value}
         {...rest}
       />
       {messages}

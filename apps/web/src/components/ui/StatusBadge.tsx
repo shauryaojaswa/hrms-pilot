@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { AlertTriangle, Clock, Loader2, Lock, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react';
 import { Badge, type BadgeTone } from './Badge';
 
 /** The tone vocabulary shared by every status in the product. */
@@ -21,12 +23,19 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   WFH: 'info',
   MATERNITY: 'info',
   // Payroll runs
+  COMPUTING: 'info',
   COMPUTED: 'info',
   PENDING_APPROVAL: 'warning',
   APPROVED: 'success',
   LOCKED: 'success',
   FAILED: 'danger',
   VOIDED: 'neutral',
+  SUPERSEDED: 'neutral',
+  // Payslip release
+  GENERATED: 'info',
+  QUEUED: 'info',
+  SENT: 'success',
+  HELD: 'warning',
   // Statutory
   PENDING: 'warning',
   FILED: 'success',
@@ -55,6 +64,26 @@ const SPECIAL_LABEL: Record<string, string> = {
   NOT_VERIFIED: 'Not verified',
 };
 
+const ICON = 'h-3.5 w-3.5 shrink-0';
+
+/**
+ * Icons only where the icon says something the colour and the word do not:
+ * work in progress, waiting, refused, verified, locked. A check on every
+ * success state would be noise, and the word is always there.
+ */
+const STATUS_ICON: Record<string, ReactNode> = {
+  COMPUTING: <Loader2 className={`${ICON} animate-spin`} strokeWidth={1.75} />,
+  PENDING_APPROVAL: <Clock className={ICON} strokeWidth={1.75} />,
+  PENDING: <Clock className={ICON} strokeWidth={1.75} />,
+  QUEUED: <Clock className={ICON} strokeWidth={1.75} />,
+  FAILED: <XCircle className={ICON} strokeWidth={1.75} />,
+  REJECTED: <XCircle className={ICON} strokeWidth={1.75} />,
+  OVERDUE: <AlertTriangle className={ICON} strokeWidth={1.75} />,
+  VERIFIED: <ShieldCheck className={ICON} strokeWidth={1.75} />,
+  NOT_VERIFIED: <ShieldAlert className={ICON} strokeWidth={1.75} />,
+  LOCKED: <Lock className={ICON} strokeWidth={1.75} />,
+};
+
 /** An enum rendered for a human: FILED → Filed, PENDING_APPROVAL → Pending approval. */
 export function statusLabel(status: string): string {
   if (SPECIAL_LABEL[status]) return SPECIAL_LABEL[status];
@@ -79,5 +108,9 @@ export interface StatusBadgeProps {
  * underscores turned into words, never reinvented.
  */
 export function StatusBadge({ status, label, tone }: StatusBadgeProps) {
-  return <Badge tone={tone ?? STATUS_TONE[status] ?? 'neutral'}>{label ?? statusLabel(status)}</Badge>;
+  return (
+    <Badge tone={tone ?? STATUS_TONE[status] ?? 'neutral'} icon={STATUS_ICON[status]}>
+      {label ?? statusLabel(status)}
+    </Badge>
+  );
 }

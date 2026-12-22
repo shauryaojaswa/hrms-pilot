@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react';
 
 export type AlertTone = 'info' | 'success' | 'warning' | 'danger';
 
@@ -12,11 +13,20 @@ export interface AlertProps {
   className?: string;
 }
 
+/** The tone values live in globals.css; no component carries its own hexes. */
 const TONE_CLASS: Record<AlertTone, string> = {
-  info: 'border-[#b2ddff] bg-[#eff8ff] text-[#175cd3]',
-  success: 'border-[#abefc6] bg-[#ecfdf3] text-[var(--success)]',
-  warning: 'border-[#fedf89] bg-[#fffaeb] text-[var(--warning)]',
-  danger: 'border-[#fecdca] bg-[#fef3f2] text-[var(--danger)]',
+  info: 'border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-text)]',
+  success: 'border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-text)]',
+  warning: 'border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-text)]',
+  danger: 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)]',
+};
+
+/** The icon that goes with each tone - it accompanies the words, never replaces them. */
+const TONE_ICON: Record<AlertTone, ReactNode> = {
+  info: <Info className="h-4 w-4" strokeWidth={1.75} />,
+  success: <CheckCircle2 className="h-4 w-4" strokeWidth={1.75} />,
+  warning: <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />,
+  danger: <XCircle className="h-4 w-4" strokeWidth={1.75} />,
 };
 
 /**
@@ -33,9 +43,14 @@ export function Alert({ tone = 'info', title, children, action, role, className 
       role={role}
       className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${TONE_CLASS[tone]} ${className ?? ''}`.trim()}
     >
-      <div className="min-w-0">
-        {title && <p className="font-semibold">{title}</p>}
-        {children && <div className={title ? 'mt-1' : ''}>{children}</div>}
+      <div className="flex min-w-0 items-start gap-2">
+        <span aria-hidden className="mt-0.5 shrink-0">
+          {TONE_ICON[tone]}
+        </span>
+        <div className="min-w-0">
+          {title && <p className="font-semibold">{title}</p>}
+          {children && <div className={title ? 'mt-1' : ''}>{children}</div>}
+        </div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
     </div>

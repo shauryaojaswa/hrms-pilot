@@ -1,9 +1,43 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
+import localFont from 'next/font/local';
 import './globals.css';
 import { AppShell } from '@/components/layout/AppShell';
 import { SessionRequired } from '@/components/layout/SessionRequired';
 import { sessionState } from '@/lib/server-session';
+
+/**
+ * Type: Inter for Latin, Noto Sans Devanagari as the fallback family.
+ *
+ * Both are self-hosted from this repository (OFL, licences beside the files),
+ * so a build never reaches the network for a font and the product cannot be
+ * made slower by a third party. `display: swap` plus `adjustFontFallback`
+ * keeps the swap from shifting layout. Devanagari is loaded but not preloaded:
+ * English copy does not need it, and a Hindi reader gets it on first use.
+ */
+const inter = localFont({
+  src: [
+    { path: './fonts/inter-latin-400-normal.woff2', weight: '400', style: 'normal' },
+    { path: './fonts/inter-latin-500-normal.woff2', weight: '500', style: 'normal' },
+    { path: './fonts/inter-latin-600-normal.woff2', weight: '600', style: 'normal' },
+    { path: './fonts/inter-latin-700-normal.woff2', weight: '700', style: 'normal' },
+  ],
+  variable: '--font-sans',
+  display: 'swap',
+  preload: true,
+  adjustFontFallback: 'Arial',
+});
+
+const devanagari = localFont({
+  src: [
+    { path: './fonts/noto-sans-devanagari-devanagari-400-normal.woff2', weight: '400', style: 'normal' },
+    { path: './fonts/noto-sans-devanagari-devanagari-500-normal.woff2', weight: '500', style: 'normal' },
+    { path: './fonts/noto-sans-devanagari-devanagari-600-normal.woff2', weight: '600', style: 'normal' },
+  ],
+  variable: '--font-devanagari',
+  display: 'swap',
+  preload: false,
+});
 
 const DEFAULT_SITE = 'https://d2fra7jilxrhj8.cloudfront.net';
 
@@ -131,7 +165,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const needsSession = !hasSession && !publicPath && pathname !== '/';
 
   return (
-    <html lang="en">
+    <html lang="en" className={`${inter.variable} ${devanagari.variable}`}>
       <body>
         <script
           type="application/ld+json"
