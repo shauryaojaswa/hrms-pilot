@@ -23,15 +23,30 @@ updated 22 Dec 2026.
 114 files** green; production web build green; deployed checks **39/40** (the one
 failure is the deliberate alarm-subscriber gap, owner decision #1).
 
-**Deployed:** `v1-20261222-289984e` + `db-tools-20261222-289984e`; migrations
-through 0068 applied in production. **0069 is applied locally only** - the next
-deploy must run `run-db-task.ps1 -Command 'node db/scripts/migrate.mjs'`.
+**Deployed:** `v1-20261222-e6dce41` (api/web/worker) + `db-tools-20261222-e6dce41`;
+migrations through **0069** applied in production (`held`, `held_reason`,
+`held_by`, `held_at` on `payroll_release_deliveries` - confirmed by a
+db-tools task against the deployed database). Terraform rolled all four task
+definitions. The deployed API answers the extended `GET /v1/auth/me` with 200
+(`tools/session-probe/run.ps1`: expiry round-trip drift 0, cookie accepted) -
+which matters because the web now asks the server who the caller is on every
+page load. Deployed checks **39/40** (the one failure is the deliberate
+alarm-subscriber gap, owner decision #1).
 
-**Next, in order:** (1) e2e journeys on the merged UI, (2) U4 UI gates
-(brief at `D:\code\cache\temp\opencode\lanes\U4-ui-gates.md`: axe per route,
-overflow at six widths, keyboard journeys, visual baselines, Lighthouse),
-(3) deploy + migrate 0069 in production + `node tools/verify-all.mjs --e2e --deployed`,
-(4) update `docs/VERIFICATION-LAST-RUN.md`, `FEATURE-MATRIX.md`.
+**Browser journeys:** **27/27 green** after the merge (it was 12/27 the first
+time the lanes landed). The failures were a brand mark that never shrank (every
+page 68px too wide at a phone's width), a focus ring a Tailwind utility could
+switch off, an `aria-label` that hid the account button's visible text, an
+onboarding preview that printed raw JSON in a closed `<details>`, four invented
+zeros in the run wizard, two controls both called "History" - and journeys that
+had not caught up with deliberate changes (a tab is a link now, actions name
+their month, roles are chips, the audit trail shows words).
+
+**Next, in order:** (1) U4 UI gates (axe per route, overflow at six widths,
+keyboard journeys, visual baselines, Lighthouse), (2) `node tools/verify-all.mjs
+--e2e --deployed` for the committed record, (3) the next deploy carries the
+last raw-payload fixes and anything U4 finds, (4) update
+`docs/FEATURE-MATRIX.md`, `docs/CONTINUATION.md`.
 
 **Still open (unchanged):** alarm subscriber (owner), SMTP vs S3 acceptance
 (owner), recovery window (owner), SME sign-off on ~20 statutory rules, bank and
