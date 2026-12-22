@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Menu, X } from 'lucide-react';
 import { MonthPicker } from '@/components/ui/MonthPicker';
-import { groupedNav, isActive } from './nav';
+import { adminNav, isActive } from './nav';
 import { NAV_ICONS } from './nav-icons';
 import { BrandMark } from './BrandMark';
 import { UserMenu } from './UserMenu';
@@ -28,7 +28,10 @@ export function TopBar({ period, onPeriodChange }: TopBarProps) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const { status, session } = useSession();
-  const { home, groups } = groupedNav(status === 'ready' ? session.roles : null);
+  const { home, groups } = adminNav();
+  const known = status === 'ready' && Array.isArray(session.roles) && session.roles.length > 0;
+  const permitted = (item: { roles?: string[] }) =>
+    known && (!item.roles || item.roles.some((role) => (session.roles ?? []).includes(role)));
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur">
@@ -75,6 +78,8 @@ export function TopBar({ period, onPeriodChange }: TopBarProps) {
                 href={item.href}
                 onClick={() => setOpen(false)}
                 aria-current={isActive(item.href, pathname) ? 'page' : undefined}
+                // Hidden, not unmounted - see the note on adminNav().
+                hidden={!permitted(item)}
                 className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${
                   isActive(item.href, pathname) ? 'bg-[var(--background)] text-[var(--accent)]' : 'text-[var(--text)]'
                 }`}

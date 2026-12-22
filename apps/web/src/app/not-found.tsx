@@ -13,7 +13,10 @@ import Link from 'next/link';
  */
 export default function NotFound() {
   return (
-    <main className="mx-auto flex min-h-[70vh] max-w-3xl flex-col justify-center px-6 py-12">
+    // NOT a <main>: the shell already draws the page's <main id="main">, and
+    // a second one inside it is a duplicate landmark (axe's
+    // landmark-no-duplicate-main) that also buries the real one.
+    <div className="mx-auto flex min-h-[70vh] max-w-3xl flex-col justify-center px-6 py-12">
       <h1 className="text-2xl font-semibold">404 - that address does not exist</h1>
 
       <p className="mt-3 max-w-[75ch] text-sm leading-relaxed">
@@ -81,6 +84,6 @@ export default function NotFound() {
           Read the agent guide
         </Link>
       </p>
-    </main>
+    </div>
   );
 }

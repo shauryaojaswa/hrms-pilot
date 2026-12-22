@@ -85,6 +85,26 @@ export function visibleNav(roles: string[] | null | undefined, shell: NavShell):
   return items.filter((item) => !item.roles || item.roles.some((role) => roles.includes(role)));
 }
 
+/**
+ * EVERY administrator item, unfiltered.
+ *
+ * The shell renders these and hides the ones the caller may not use, rather
+ * than rendering only the permitted ones. The difference matters: the
+ * session's roles arrive after the first paint, and a nav that MOUNTS its
+ * links later replaces the node a keyboard user is standing on - their focus
+ * lands on nothing. A link that is merely hidden keeps its place.
+ */
+export function adminNav(): { home: NavItem[]; groups: { name: NavGroup; items: NavItem[] }[] } {
+  const items = NAV.filter((item) => item.shell === 'admin');
+  return {
+    home: items.filter((item) => !item.group),
+    groups: NAV_GROUPS.map((name) => ({
+      name,
+      items: items.filter((item) => item.group === name),
+    })).filter((group) => group.items.length > 0),
+  };
+}
+
 /** The nav split into the dashboard and the named groups, empty groups dropped. */
 export function groupedNav(roles: string[] | null | undefined): {
   home: NavItem[];

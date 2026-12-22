@@ -173,6 +173,7 @@ export default function BrandingPage() {
               ref={inputRef}
               type="file"
               accept="image/png,image/jpeg"
+              aria-label="Company logo file"
               className="block w-full text-sm"
               onChange={(event) => choose(event.target.files?.[0])}
             />

@@ -196,8 +196,12 @@ export default function AttendanceImportPage() {
         </p>
       </div>
 
+      {/* `min-w-0` on the grid's children: a grid item's minimum width is
+          its CONTENT's width by default, so the column table below would
+          widen the whole grid - and with it the document - by 92px on a
+          360px phone. The table scrolls inside its card; the page does not. */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="1 · File" subtitle="CSV or .xlsx, one row per employee per day">
+        <Card title="1 · File" subtitle="CSV or .xlsx, one row per employee per day" className="min-w-0">
           <FileDropzone
             file={file}
             onFile={onFile}
@@ -263,6 +267,7 @@ export default function AttendanceImportPage() {
           title="2 · Expected columns"
           subtitle="Only employee_code, date and status are required"
           actions={<Button variant="secondary" size="sm" onClick={downloadTemplate}>Download template</Button>}
+          className="min-w-0"
         >
           <Table>
             <THead>

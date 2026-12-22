@@ -134,7 +134,7 @@ export default function ReconciliationPage() {
       </Card>
       <Card>
         <Table>
-          <thead><tr><th>Employee</th><th>Component</th><th>Ours</th><th>Theirs</th><th>Diff</th><th>Class</th><th></th></tr></thead>
+          <thead><tr><th>Employee</th><th>Component</th><th>Ours</th><th>Theirs</th><th>Diff</th><th>Class</th><th><span className="sr-only">Classify</span></th></tr></thead>
           <tbody>
             {diffs.map((d) => (
               <tr key={d.id}>

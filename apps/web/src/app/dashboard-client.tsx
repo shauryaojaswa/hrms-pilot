@@ -88,12 +88,39 @@ export function DashboardClient() {
         <p className="text-xs text-[var(--muted)]">{monthLabel(year, month)}</p>
       </div>
 
-      {/* What needs a person - ANY month, not the one in the top bar. */}
-      {!allRuns.loading && !allRuns.error && attention.length > 0 && (
-        <Card
-          title="Needs your attention"
-          subtitle={`${attention.length} run${attention.length === 1 ? '' : 's'} waiting on a person`}
-        >
+      {/*
+        What needs a person - ANY month, not the one in the top bar.
+
+        The card is ALWAYS here, with its height reserved: it used to appear
+        only once the runs had loaded, which pushed the whole page down when
+        the answer arrived - the dashboard's cumulative layout shift, and a
+        page that moves under the reader's cursor is a page nobody trusts.
+        An empty answer gets its own honest line instead of an empty box.
+      */}
+      <Card
+        title="Needs your attention"
+        subtitle={
+          allRuns.loading
+            ? 'Loading'
+            : allRuns.error
+              ? 'Could not be read'
+              : `${attention.length} run${attention.length === 1 ? '' : 's'} waiting on a person`
+        }
+        className="min-h-[9rem]"
+      >
+        {allRuns.loading ? (
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-2/5" />
+            <Skeleton className="h-4 w-1/3" />
+          </div>
+        ) : allRuns.error ? (
+          <ErrorBanner message={allRuns.error} onRetry={allRuns.refetch} />
+        ) : attention.length === 0 ? (
+          <p className="text-sm text-[var(--muted)]">
+            Nothing is waiting on you. A run that needs a second signature, a review or a decision shows up here, whichever
+            month it belongs to.
+          </p>
+        ) : (
           <ul className="space-y-2">
             {attention.map((run) => {
               const label =
@@ -119,8 +146,8 @@ export function DashboardClient() {
               );
             })}
           </ul>
-        </Card>
-      )}
+        )}
+      </Card>
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

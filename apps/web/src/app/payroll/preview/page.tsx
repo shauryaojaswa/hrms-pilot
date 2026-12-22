@@ -77,7 +77,7 @@ export default function PreviewPage() {
       </Card>
 
       <Card>
-        <h3 className="font-semibold mb-2">Select employees</h3>
+        <h2 className="mb-2 font-semibold">Select employees</h2>
         {loadingEmps ? <Skeleton className="h-24" /> : (
           <div className="max-h-60 overflow-auto grid grid-cols-1 md:grid-cols-2 gap-1">
             {employees.map((e: any) => (

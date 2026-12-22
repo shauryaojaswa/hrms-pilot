@@ -2,6 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
+  snapshotPathTemplate: '{testDir}/__screenshots__/{arg}{ext}',
   fullyParallel: false,
   // Two workers, not the default (half the CPUs). Four browser workers plus
   // the API, the web server, Postgres and the payroll worker oversubscribe an

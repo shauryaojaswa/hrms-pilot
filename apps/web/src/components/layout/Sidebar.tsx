@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { groupedNav, isActive, type NavItem } from './nav';
+import { adminNav, isActive, type NavItem } from './nav';
 import { NAV_ICONS } from './nav-icons';
 import { BrandMark } from './BrandMark';
 import { useSession } from './SessionContext';
@@ -24,7 +24,17 @@ export function Sidebar() {
   const pathname = usePathname();
   const { status, session } = useSession();
   const roles = status === 'ready' ? session.roles : null;
-  const { home, groups } = groupedNav(roles);
+  const known = status === 'ready' && Array.isArray(session.roles) && session.roles.length > 0;
+  const { home, groups } = adminNav();
+
+  /**
+   * Whether the caller may use an item.
+   *
+   * While the roles are unknown NOTHING is permitted - a person whose roles
+   * could not be read gets no administrator links at all.
+   */
+  const permitted = (item: { roles?: string[] }) =>
+    known && (!item.roles || item.roles.some((role) => (roles ?? []).includes(role)));
 
   const link = (item: NavItem) => {
     const active = isActive(item.href, pathname);
@@ -35,6 +45,12 @@ export function Sidebar() {
         href={item.href}
         title={item.label}
         aria-current={active ? 'page' : undefined}
+        // HIDDEN, not unmounted. The session arrives after the first paint, so
+        // a nav that mounts its links later replaces the node a keyboard user
+        // is standing on - and their focus lands on nothing. A link that is
+        // merely hidden keeps its place in the tab order's story and comes
+        // back when it is allowed.
+        hidden={!permitted(item)}
         className={`flex items-center gap-2 rounded-md border-l-2 px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
           active
             ? 'border-[var(--accent)] bg-[var(--background)] text-[var(--accent)]'
@@ -54,7 +70,7 @@ export function Sidebar() {
         <BrandMark className="hidden xl:flex" />
       </div>
       <nav className="flex-1 overflow-y-auto px-2 py-2" aria-label="Primary">
-        {status === 'ready' && roles && roles.length > 0 ? null : (
+        {known ? null : (
           <p className="px-3 pb-2 text-xs text-[var(--muted)]">
             {status === 'loading'
               ? 'Loading your roles.'
@@ -64,7 +80,10 @@ export function Sidebar() {
         {home.map(link)}
         {groups.map((group) => (
           <div key={group.name} className="mt-3">
-            <div className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] xl:block">
+            <div
+              hidden={!group.items.some(permitted)}
+              className="hidden px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] xl:block"
+            >
               {group.name}
             </div>
             {group.items.map(link)}

@@ -23,7 +23,13 @@ export function EmptyState({ title, description, action, icon }: EmptyStateProps
           {icon}
         </span>
       ) : null}
-      <h3 className="text-sm font-semibold text-[var(--text)]">{title}</h3>
+      {/*
+        The title is a LEVEL 2 heading: an empty state IS the page's content
+        (there is nothing else to show), so it sits directly under the page's
+        h1. An h3 here skipped a level and axe's heading-order rule flagged it
+        on every page whose empty state was the first thing on it.
+      */}
+      <h2 className="text-sm font-semibold text-[var(--text)]">{title}</h2>
       {description && <p className="max-w-md text-xs text-[var(--muted)]">{description}</p>}
       {action && <div className="mt-2">{action}</div>}
     </div>

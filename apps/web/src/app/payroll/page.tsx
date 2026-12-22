@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { rupees, monthLabel as monthName } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
@@ -188,7 +189,10 @@ export default function PayrollRunsPage() {
         ];
         return (
           <Card>
-            <h3 className="font-semibold mb-2">Checklist — {period.period}</h3>
+            {/* A heading in an UNTITLED card is the card's own title, so it
+                is a level 2: the page's h1 is followed by this, and an h3
+                here skipped a level (axe's heading-order rule). */}
+            <h2 className="mb-2 font-semibold">Checklist - {period.period}</h2>
             <ul className="space-y-1 text-sm">
               {items.map((it, i) => (
                 <li key={i} className="flex items-center justify-between">
@@ -236,7 +240,7 @@ export default function PayrollRunsPage() {
         <>
           {/* Table for >= 900px */}
           <Card className="max-[899px]:hidden">
-            <Table>
+            <Table label="Payroll runs for the selected month">
               <THead>
                 <tr>
                   <th>Period</th><th>Status</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Employees</th><th>Blockers</th><th>Warnings</th><th className="hidden lg:table-cell">Hash</th>
@@ -246,10 +250,19 @@ export default function PayrollRunsPage() {
                 {visibleRuns.map((r) => (
                   <tr key={r.runId} className="cursor-pointer hover:bg-[var(--background)]" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
                     <td>
-                      <div>{periodLabel(r) || 'Period unknown'}</div>
-                      <div className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</div>
+                      {/* The period is the LINK, and it NAMES the run: a
+                          focusable opener has to say which thing it opens,
+                          and a row that only responds to a click cannot be
+                          opened with a keyboard at all. */}
+                      <Link
+                        href={`/payroll/runs/${r.runId}`}
+                        className="font-medium underline-offset-2 hover:underline"
+                      >
+                        {periodLabel(r) || 'Period unknown'}{' '}
+                        <span className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</span>
+                      </Link>
                       {r.status === 'FAILED' && r.failureReason && (
-                        <div className="text-xs text-[var(--danger)]">{r.failureReason}</div>
+                        <div className="text-xs text-[var(--danger-text)]">{r.failureReason}</div>
                       )}
                     </td>
                     <td><StatusBadge status={r.status} /></td>
@@ -257,8 +270,8 @@ export default function PayrollRunsPage() {
                     <td className="mono">{rupees(r.totalDeductionsPaise)}</td>
                     <td className="mono">{rupees(r.totalNetPaise)}</td>
                     <td>{r.employeeCount}</td>
-                    <td><span className={r.blockers?.length ? 'text-[var(--danger)] font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
-                    <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
+                    <td><span className={r.blockers?.length ? 'text-[var(--danger-text)] font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
+                    <td><span className={r.warnings?.length ? 'text-[var(--warning-text)] font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
                     <td className="mono text-xs hidden lg:table-cell">{r.runHash?.slice(0, 12)}</td>
                   </tr>
                 ))}
@@ -270,7 +283,14 @@ export default function PayrollRunsPage() {
             {visibleRuns.map((r) => (
               <Card key={r.runId} className="cursor-pointer" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
                 <div className="flex items-center justify-between">
-                  <div className="font-medium">{periodLabel(r) || 'Period unknown'}</div>
+                  <Link
+                    href={`/payroll/runs/${r.runId}`}
+                    className="font-medium underline-offset-2 hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {periodLabel(r) || 'Period unknown'}{' '}
+                    <span className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</span>
+                  </Link>
                   <StatusBadge status={r.status} />
                 </div>
                 <div className="mt-1 text-sm">Net: <span className="mono font-semibold">{rupees(r.totalNetPaise)}</span></div>

@@ -410,7 +410,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       />
 
       <Card>
-        <h3 className="font-semibold mb-2">Variance vs previous run</h3>
+        <h2 className="mb-2 font-semibold">Variance vs previous run</h2>
         {varianceLoading && <div className="text-sm text-muted">Loading…</div>}
         {varianceError && <ErrorBanner message={varianceError} />}
         {!varianceLoading && !varianceError && !variancePrevId && (
