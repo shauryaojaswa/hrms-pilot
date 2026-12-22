@@ -1015,6 +1015,31 @@ then deploy from the main repo tree (its CRLF migration files match production's
   tests) proves own-download bytes/headers/audit, colleague and cross-tenant 404 with no bytes
   or ledger rows, 403 and 400; the colleague test fails with 200 if the route is switched to the
   tenant transaction.
+- the TDS ledger has a writer and carries YTD forward (migration
+  `0072_tds_ledger_run_employee_unique.sql` adds a unique index on
+  `(tenant_id, run_id, employee_id)`, applied locally only). `persistRunOutput` (API sync path) and
+  the worker chunk loop both call the shared `writeTdsLedgerForResult` inside the same transaction
+  as the run's lines and statements: one row per employee with a `TDS.monthly.*` line, `fy` from
+  the period start (April-March), `taxable_paisa` = the TDS trace's annual projected taxable income,
+  `tax_paisa` = the month's TDS line, `ytd_tax_paisa` = prior ledger YTD + this month, `detail` =
+  monthly taxable salary after exemptions (the engine's annual-cap rule replayed against the same
+  rule pack), PT deducted, `monthsElapsedBefore` and the YTD-before figures. The assembler now reads
+  earlier periods of the same FY (joined to runs/periods, `VOIDED`/`SUPERSEDED` excluded, one figure
+  per period - latest run wins) into `ytdTaxablePaise`/`ytdTdsPaise`/`ytdPtPaise` instead of
+  hard-coded zero, so the annual projection stays flat and the instalment spreads the remaining tax
+  over the months left. The Form 16 / 130 reader does the same per-period dedupe and excludes
+  `VOIDED`/`SUPERSEDED` in the ledger path, the run fallback and the salary lookup.
+  `tds-ledger.integration.test.ts` (5 tests) proves April's row figures, replay + DB unique-index
+  refusal, May's snapshot carrying April's ledger YTD and paying the expected instalment, the worker
+  path writing the same row and a re-claimed job adding nothing, and a recomputed April keeping one
+  figure per period (latest run) in the certificate; the May and worker assertions fail against the
+  old zero-YTD/worker-no-ledger behaviour.
+- reminder sweep tolerates a tenant deleted mid-sweep: the global worker sweep can list a tenant
+  and then find it gone when the outbox insert hits the tenant FK (another test file's cleanup, or
+  an admin purge). `sweepNotificationReminders` now asks, inside that tenant's RLS context, whether
+  the tenant still exists; only a confirmed absence is skipped and reported as `vanishedTenants`,
+  every other failure is still counted and sent to `onError`. `notification-sweep-race.test.ts`
+  (3 tests) covers vanished, still-present and normal dispatch.
 
 **Lighthouse, re-measured signed in (23 Dec 2026).** The 22 Dec baseline had measured the
 unauthenticated redirect shell: in dev mode Lighthouse had no localStorage identity, so every route
@@ -1037,10 +1062,12 @@ final URL. Signed-in measurement (demo tenant, 5 employees, one COMPUTED run): *
 **Open, not code:** deploy needs the owner's AWS login (`aws sts get-caller-identity` fails with
 expired credentials; CI `Deploy (OIDC)` still fails with no credentials); OIDC deploy role, alarm
 subscriber, SMTP/SES vs S3 delivery path; optional migrations for leave decision notes and
-notification preferences were never written (next free number is 0072 after
-`0071_notification_sweep.sql`). The migration CRLF/checksum drift is closed (`48fb505`,
-`.gitattributes`; a clean clone matches the ledger byte-for-byte and CI DB verify + fresh-migrate
-pass). The three notification product decisions are settled and wired (`9153202`).
+notification preferences were never written (next free number is 0073 after
+`0072_tds_ledger_run_employee_unique.sql`); migrations `0070`, `0071` and `0072` are applied
+locally and still need applying to the production database with the next deploy. The migration
+CRLF/checksum drift is closed (`48fb505`, `.gitattributes`; a clean clone matches the ledger
+byte-for-byte and CI DB verify + fresh-migrate pass). The three notification product decisions are
+settled and wired (`9153202`).
 
 ## 8. Files worth knowing
 

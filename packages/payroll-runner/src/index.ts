@@ -25,3 +25,13 @@ export {
   type CreateRunArgs,
   type PersistArgs,
 } from './persist.js';
+
+export {
+  financialYearOf,
+  readPriorTdsYtd,
+  tdsLedgerRowFor,
+  writeTdsLedgerForResult,
+  type TdsLedgerDetail,
+  type TdsLedgerRow,
+  type TdsYtd,
+} from './tds-ledger.js';

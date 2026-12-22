@@ -16,6 +16,7 @@ import type {
   ComponentDef,
   EmployeeSnapshot,
 } from '@hrms/payroll-engine';
+import { financialYearOf, readPriorTdsYtd, type TdsYtd } from './tds-ledger.js';
 
 /**
  * A payroll input is missing or unusable (no salary version, no dates).
@@ -357,6 +358,15 @@ export async function assembleSnapshots(
     if (!tdsByEmployee.has(row.employee_id)) tdsByEmployee.set(row.employee_id, row);
   }
 
+  // What earlier months of the SAME financial year already put in the TDS
+  // ledger: the taxable salary (after exemptions), the TDS deducted and the
+  // professional tax. Without this every month's projection started from
+  // zero and deducted the annual tax afresh as `remaining` shrank.
+  const priorTdsByEmployee: Map<string, TdsYtd> =
+    tdsDeclarations.rows.length === 0
+      ? new Map()
+      : await readPriorTdsYtd(client, ids, financialYearOf(period.periodStart), period.periodStart);
+
   const oneTimeByEmployee = new Map<string, OneTimeRow[]>();
   for (const row of oneTimeEntries.rows) {
     const list = oneTimeByEmployee.get(row.employee_id) ?? [];
@@ -619,12 +629,13 @@ export async function assembleSnapshots(
         for (const [k, v] of Object.entries(deductions)) {
           mappedDeductions[keyMap[k] ?? k] = v;
         }
+        const prior = priorTdsByEmployee.get(employee.id);
         return {
           regime: decl.regime,
           monthsElapsedBefore,
-          ytdTaxablePaise: 0n as Paise,
-          ytdTdsPaise: 0n as Paise,
-          ytdPtPaise: 0n as Paise,
+          ytdTaxablePaise: (prior?.taxable ?? 0n) as Paise,
+          ytdTdsPaise: (prior?.tds ?? 0n) as Paise,
+          ytdPtPaise: (prior?.pt ?? 0n) as Paise,
           previousEmployerIncomePaise: BigInt(decl.previous_employer_income_paisa) as Paise,
           previousEmployerTdsPaise: BigInt(decl.previous_employer_tds_paisa) as Paise,
           deductions: mappedDeductions,

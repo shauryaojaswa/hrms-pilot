@@ -12,6 +12,7 @@ import {
   createRunRow,
   loadEffectivePacks,
   recordStep,
+  writeTdsLedgerForResult,
 } from '@hrms/payroll-runner';
 import { NotificationOutbox } from '../../api/src/notifications/notification-outbox.js';
 import { buildNotificationTransport } from '../../api/src/notifications/notification-transport.js';
@@ -273,6 +274,7 @@ async function runPayrollJob(
   };
   const outcome = await db.withTenant(tenantId, async (client) => {
     let runId = payload.runId;
+    let periodId: string | undefined;
     let periodStart = payload.period?.periodStart;
     let periodEnd = payload.period?.periodEnd;
     let entityId = payload.entityId;
@@ -299,6 +301,7 @@ async function runPayrollJob(
       );
       const row = run.rows[0];
       if (row) {
+        periodId = row.period_id;
         entityId = row.entity_id;
         status = row.status;
         chunkSize = row.chunk_size ?? chunkSize;
@@ -353,16 +356,18 @@ async function runPayrollJob(
         entityId = entity.rows[0]?.id;
         if (!entityId) throw new Error('no legal entity configured for this tenant');
       }
+      periodId = periodRow.rows[0]!.id;
       runId = await createRunRow({
         client,
         tenantId,
-        periodId: periodRow.rows[0]!.id,
+        periodId,
         entityId,
         userId: createdBy,
         engineVersion: '0.2.0',
       });
       status = 'COMPUTING';
     }
+    if (!periodId) throw new Error('payroll run has no period id');
 
     // Terminal or already done: no-op.
     if (status === 'COMPUTED' || status === 'APPROVED' || status === 'LOCKED' || status === 'PENDING_APPROVAL') {
@@ -580,6 +585,21 @@ async function runPayrollJob(
          ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
         [tenantId, runId, input.snapshot.employeeId, employeeResult.netPaise.toString()],
       );
+
+      // The employee's TDS ledger entry, in the same transaction as their
+      // statement and lines. The sync path writes it in persistRunOutput; the
+      // worker writes its chunk outputs itself, so it must call the same
+      // shared helper - otherwise a worker-computed run would leave the
+      // ledger empty and the next month would project TDS from zero YTD.
+      await writeTdsLedgerForResult({
+        client,
+        tenantId,
+        runId,
+        periodId,
+        periodStart,
+        input,
+        employeeResult,
+      });
     }
 
     const newDone = employeeIds.length - remaining.length + chunkIds.length;

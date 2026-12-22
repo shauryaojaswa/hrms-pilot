@@ -13,6 +13,7 @@
  */
 import type pg from 'pg';
 import type { ComputeInput, PayrollResult, RunResult } from '@hrms/payroll-engine';
+import { writeTdsLedgerForResult } from './tds-ledger.js';
 
 export interface CreateRunArgs {
   client: pg.PoolClient;
@@ -76,11 +77,20 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
 
   // Retry safety: if lines already exist, never overwrite the header from new
   // data. Verify the frozen result hash matches before doing anything.
-  const existing = await client.query<{ snapshot_hash: string | null }>(
-    `SELECT snapshot_hash FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+  const existing = await client.query<{
+    snapshot_hash: string | null;
+    period_id: string;
+    start_date: string;
+  }>(
+    `SELECT r.snapshot_hash, r.period_id, p.start_date::text AS start_date
+       FROM payroll_runs r
+       JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+      WHERE r.tenant_id = $1 AND r.id = $2`,
     [tenantId, runId],
   );
-  const existingHash = existing.rows[0]?.snapshot_hash ?? null;
+  const run = existing.rows[0];
+  if (!run) throw new Error(`payroll run ${runId} not found for tenant ${tenantId}`);
+  const existingHash = run.snapshot_hash ?? null;
   if (existingHash !== null && existingHash !== args.result.runHash) {
     throw new Error(
       `retry hash mismatch for run ${runId}: expected ${existingHash}, got ${args.result.runHash}`,
@@ -165,6 +175,20 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
         ),
       ],
     );
+
+    // The TDS ledger row of this employee, in the SAME transaction as the
+    // lines and the statement: the certificate reads it and the next month's
+    // projection carries its detail forward. A no-op when the employee has no
+    // TDS computation.
+    await writeTdsLedgerForResult({
+      client,
+      tenantId,
+      runId,
+      periodId: run.period_id,
+      periodStart: run.start_date,
+      input,
+      employeeResult,
+    });
   }
 
   await client.query(

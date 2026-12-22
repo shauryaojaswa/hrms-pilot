@@ -428,27 +428,44 @@ export class Form16Service {
               l.taxable_paisa::text AS taxable_paise,
               l.tax_paisa::text AS tax_paise
          FROM tds_ledger l
+         JOIN payroll_runs r ON r.tenant_id = l.tenant_id AND r.id = l.run_id
          JOIN payroll_periods p ON p.tenant_id = l.tenant_id AND p.id = l.period_id
         WHERE l.tenant_id = $1 AND l.employee_id = $2 AND l.fy = $3
-        ORDER BY p.year, p.month`,
+          AND r.status NOT IN ('VOIDED', 'SUPERSEDED')
+        ORDER BY p.year, p.month, r.created_at DESC, l.id DESC`,
       [tenantId, employeeId, financialYear],
     );
 
-    if (ledger.rows.length > 0) {
-      const salary = await this.salaryByPeriod(client, tenantId, employeeId);
-      const rows: LedgerRow[] = ledger.rows.map((row) => ({
+    // One period, ONE figure - the same rule the payroll-run fallback applies:
+    // a month that was run twice (a recompute) keeps the latest run's ledger
+    // entry and the earlier row is not added on top of it.
+    const ledgerRows: LedgerRow[] = [];
+    const ledgerSeen = new Set<string>();
+    for (const row of ledger.rows) {
+      if (ledgerSeen.has(row.period_id)) continue;
+      ledgerSeen.add(row.period_id);
+      ledgerRows.push({
         period_id: row.period_id,
         year: row.year,
         month: row.month,
-        salary_paise: salary.get(row.period_id) ?? '0',
+        salary_paise: '0',
         taxable_paise: row.taxable_paise,
         tax_paise: row.tax_paise,
+      });
+    }
+
+    if (ledgerRows.length > 0) {
+      const salary = await this.salaryByPeriod(client, tenantId, employeeId);
+      const rows: LedgerRow[] = ledgerRows.map((row) => ({
+        ...row,
+        salary_paise: salary.get(row.period_id) ?? '0',
       }));
       return {
         rows,
         source: 'TDS_LEDGER',
         note:
-          `Figures are the ${rows.length} entries the TDS ledger holds for ${financialYear}. ` +
+          `Figures are the ${rows.length} monthly entries the TDS ledger holds for ${financialYear} ` +
+          '(one per period; a recomputed period keeps its latest run). ' +
           'The salary column is the gross pay of the matching payroll period.',
       };
     }
@@ -472,7 +489,7 @@ export class Form16Service {
            ON s.tenant_id = l.tenant_id AND s.run_id = l.run_id AND s.employee_id = l.employee_id
         WHERE l.tenant_id = $1 AND l.employee_id = $2 AND l.component_code = 'TDS'
           AND p.start_date >= $3::date AND p.start_date <= $4::date
-          AND r.status <> 'VOIDED'
+          AND r.status NOT IN ('VOIDED', 'SUPERSEDED')
         ORDER BY p.year, p.month, r.created_at DESC`,
       [tenantId, employeeId, bounds.start, bounds.end],
     );
@@ -517,7 +534,8 @@ export class Form16Service {
          FROM payroll_statements s
          JOIN payroll_runs r ON r.tenant_id = s.tenant_id AND r.id = s.run_id
          JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
-        WHERE s.tenant_id = $1 AND s.employee_id = $2 AND r.status <> 'VOIDED'
+        WHERE s.tenant_id = $1 AND s.employee_id = $2
+          AND r.status NOT IN ('VOIDED', 'SUPERSEDED')
         ORDER BY p.year, p.month, r.created_at DESC`,
       [tenantId, employeeId],
     );
