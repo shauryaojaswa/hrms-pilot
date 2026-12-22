@@ -39,10 +39,13 @@
     "pg": "^8.23.1",
     "squawk-cli": "^2.75.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "decimal.js": "^10.4.3"
+  },
+  "overrides": {
+    "postcss": "^8.5.35"
   },
   "engines": {
     "node": ">=22"

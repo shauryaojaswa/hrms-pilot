@@ -161,7 +161,14 @@ function startWorker(): number | null {
  * not merely that it once was.
  */
 async function waitForWorker(timeoutMs = 45_000): Promise<void> {
-  const logPath = join(__dirname, '.worker.log');
+  // The SAME run-scoped file the worker writes to. This used to be a
+  // hard-coded `.worker.log`, while the worker writes `.worker.<run id>.log`:
+  // so the wait read a file the worker never wrote. On a machine where an
+  // older run had left a `.worker.log` behind, that stale file still said
+  // "worker alive" and the wait passed on it - the suite went green against a
+  // DEAD worker. On a clean machine (every CI run) the file did not exist and
+  // the wait timed out with the worker saying nothing at all.
+  const logPath = join(__dirname, WORKER_LOG);
   const deadline = Date.now() + timeoutMs;
   let last = '';
   while (Date.now() < deadline) {

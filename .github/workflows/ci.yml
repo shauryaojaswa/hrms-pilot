@@ -314,7 +314,7 @@ jobs:
       # The smoke test is the point of the job, but the image is also the thing
       # that ships. A known-vulnerable base image is a finding, not a footnote.
       - name: Scan the API image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: hrms-api:ci
           format: 'table'
@@ -323,7 +323,7 @@ jobs:
           exit-code: '1'
 
       - name: Scan the web image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: hrms-web:ci
           format: 'table'
@@ -354,7 +354,7 @@ jobs:
         run: npm audit --audit-level=high
 
       - name: Scan the lockfile
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           scan-type: 'lockfile'
           scan-ref: 'package-lock.json'

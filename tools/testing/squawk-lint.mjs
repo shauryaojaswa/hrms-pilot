@@ -86,9 +86,20 @@ function runSquawk() {
   }
 }
 
-/** A finding is identified by where it is and what it says. */
+/**
+ * A finding is identified by where it is and what it says.
+ *
+ * The path is NORMALISED to forward slashes. squawk reports the path it was
+ * given, so on Windows it says `db\migrations\0001_platform.sql` and on Linux
+ * `db/migrations/0001_platform.sql`. The baseline is written on whichever
+ * machine wrote it, so without this the same finding has two spellings: the
+ * gate matched every finding locally and reported "baseline (known) 0" in CI,
+ * with all 236 findings marked NEW and all 236 baseline entries "resolved" -
+ * a red gate that said the opposite of what was true.
+ */
 function keyOf(finding) {
-  return [finding.file, finding.line, finding.rule_name, finding.message].join('|');
+  const file = String(finding.file ?? '').replace(/\\/g, '/');
+  return [file, finding.line, finding.rule_name, finding.message].join('|');
 }
 
 function countBy(findings, field) {
@@ -109,7 +120,9 @@ if (reportPath) {
 
 if (writeBaseline) {
   const baseline = findings.map((f) => ({
-    file: f.file,
+    // Normalised to forward slashes, so the file is identical whichever
+    // machine wrote it and whichever machine reads it.
+    file: String(f.file ?? '').replace(/\\/g, '/'),
     line: f.line,
     rule_name: f.rule_name,
     message: f.message,

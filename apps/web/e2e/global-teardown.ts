@@ -54,7 +54,21 @@ export default async function globalTeardown() {
   const pid = Number(readFileSync(PID_PATH, 'utf8').trim());
   if (Number.isFinite(pid) && pid > 0) {
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+      if (process.platform === 'win32') {
+        // taskkill /T also takes the children - the worker is started through
+        // tsx, which is itself a process.
+        execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+      } else {
+        // taskkill does not exist on Linux, so the CI runner never stopped its
+        // worker: the teardown threw the error away and the worker kept
+        // polling the database until the runner was torn down.
+        //
+        // The positive pid, not the process group: the worker is started
+        // through tsx and is NOT detached, so it shares the suite's process
+        // group and `-pid` would signal the group. tsx relays SIGTERM to the
+        // node process it started, and the worker shuts down cleanly on it.
+        process.kill(pid, 'SIGTERM');
+      }
     } catch {
       /* it already exited */
     }
