@@ -696,6 +696,7 @@ export class PayrollService {
       const { rows } = await client.query<{
         id: string;
         status: string;
+        failure_reason: string | null;
         engine_version: string;
         snapshot_hash: string | null;
         created_at: Date;
@@ -709,7 +710,7 @@ export class PayrollService {
         pf_admin_top_up_paisa: string;
         lwf_employer_min_top_up_paisa: string;
       }>(
-        `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_at,
+        `SELECT r.id, r.status, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at,
                 p.year, p.month,
                 coalesce(sum(s.gross_paisa), 0) AS gross,
                 coalesce(sum(s.deductions_paisa), 0) AS deductions,
@@ -722,7 +723,7 @@ export class PayrollService {
            JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
            LEFT JOIN payroll_statements s ON s.tenant_id = r.tenant_id AND s.run_id = r.id
           WHERE ${conditions.join(' AND ')}
-          GROUP BY r.id, r.status, r.engine_version, r.snapshot_hash, r.created_at, p.year, p.month
+          GROUP BY r.id, r.status, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at, p.year, p.month
           ORDER BY r.created_at DESC
           LIMIT 200`,
         params,
@@ -733,6 +734,17 @@ export class PayrollService {
         return {
           runId: row.id,
           status: row.status,
+          /**
+           * WHY it failed, and WHEN it started.
+           *
+           * The list is where a manager looks for the run that needs
+           * attention, so the reason and the clock belong here and not only
+           * on the run's own page: a failed row that does not say why is a
+           * row a manager has to open to learn what to do.
+           */
+          failureReason: row.failure_reason ?? null,
+          createdAt:
+            row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
           engineVersion: row.engine_version,
           runHash: row.snapshot_hash ?? '',
           periodYear: row.year,
