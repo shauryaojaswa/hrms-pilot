@@ -153,16 +153,24 @@ export class OnboardingPreflightService {
         id: string;
         employee_id: string;
         actor_id: string;
+        actor_name: string | null;
+        actor_email: string | null;
         reason: string;
         created_at: Date;
         expires_at: Date | null;
       }>(
-        `SELECT id, employee_id, actor_id, reason, created_at, expires_at
-           FROM onboarding_overrides
-          WHERE tenant_id = $1
-            AND revoked_at IS NULL
-            AND (expires_at IS NULL OR expires_at > now())
-          ORDER BY created_at DESC`,
+        // The grantor is joined by NAME. An override is the loudest surface in
+        // the product - it is the sentence a payroll officer reads to decide
+        // whether to proceed - and it named the person by UUID. A name the
+        // reader cannot use is not a name.
+        `SELECT o.id, o.employee_id, o.actor_id, o.reason, o.created_at, o.expires_at,
+                u.full_name AS actor_name, u.email AS actor_email
+           FROM onboarding_overrides o
+           LEFT JOIN users u ON u.tenant_id = o.tenant_id AND u.id = o.actor_id
+          WHERE o.tenant_id = $1
+            AND o.revoked_at IS NULL
+            AND (o.expires_at IS NULL OR o.expires_at > now())
+          ORDER BY o.created_at DESC`,
         [context.tenantId],
       );
 
@@ -223,7 +231,8 @@ export class OnboardingPreflightService {
             message:
               `${employee.employee_code} is missing required document(s): ${names}. ` +
               `Payroll processing is allowed by an audited override (${override.id}), ` +
-              `granted by ${override.actorId} on ${override.grantedAt}: ${override.reason} ` +
+              `granted by ${overrideRow?.actor_name ?? overrideRow?.actor_email ?? 'an administrator'} ` +
+              `on ${override.grantedAt}: ${override.reason} ` +
               'The identity is NOT verified.',
             action:
               'Ask the employee for the missing document(s), and check the override is still needed. ' +

@@ -441,6 +441,11 @@ describe('the pre-flight finding', () => {
     expect(finding.message).toMatch(/audited override/i);
     // And it says in words that nothing was verified.
     expect(finding.message).toMatch(/NOT verified/i);
+    // The grantor is named. This is the loudest sentence in the product - it is
+    // what a payroll officer reads before deciding to proceed - and it used to
+    // name the person by UUID, which no reader can use.
+    expect(finding.message, 'the grantor is named').toContain('checker@test.com');
+    expect(finding.message, 'the grantor is not a uuid').not.toContain(checker);
   });
 });
 
