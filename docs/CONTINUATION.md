@@ -1,9 +1,46 @@
-# Continuation — read this first
+# Continuation - read this first
 
 Everything needed to resume in one place: what is built, what is verified, how to run it,
-what is left before the pilot, and what is deliberately unfinished. Written 17 Dec 2026.
+what is left before the pilot, and what is deliberately unfinished. Written 17 Dec 2026,
+updated 22 Dec 2026.
 
 ---
+
+## Latest state (22 Dec 2026, end of the UI programme)
+
+**Landed today (all on `origin/main`):**
+
+| Commit | What |
+|---|---|
+| `abb407d` | Zombie-run reconciliation: migration 0068 (`reconcile_abandoned_payroll_runs`), worker tick at start + every 60s, 4 tests, `run-db-task.ps1` stderr fix. The 19 Dec orphan (`73dc9ed1`) healed in production at 07:07:16Z with the reason its job carried. |
+| `b49d6ad` | Every P0/P1 UI finding of `docs/UI-UX-FINDINGS.md`: dashboard attention across ALL months, FAILED reason end to end + `createdAt`, no fabricated "vs prev", grouped warnings, table overflow, one month control, validation picker, reconciliation honesty, audit actor names + human labels, 404 route list. |
+| `289984e` | U0 foundations: tokens, Inter + Noto Sans Devanagari (self-hosted, OFL), lucide icons, 18 kit components, AdminShell + EmployeeShell, role-aware nav from `GET /v1/auth/me`, `docs/design/UI-SYSTEM.md`. |
+| `0dc7515` | Self surface: `GET /v1/self/attendance` (bounded 62 days), `/v1/self/leave-balances`, `/v1/self/tds-declarations`, `POST /v1/self/leave-requests` (idempotent, overlap-refusing). The self route-table tripwire now covers EVERY self controller + a behavioural proof that a body cannot name an employee. |
+| `4f14335` | Release console: migration 0069 (`held` on a delivery), publish selected/all (order-insensitive `employeeIds`, hashed), hold/unhold with reason + audit, retry refuses held, PUBLISHED only when the release is complete. |
+| `1c12743` | The four lanes merged: second kit DELETED, payroll console (month strip, checklist, tabs, trace drawer, release tab), people/admin screens, the employee's own six destinations, branded login, `docs/design/UX-PATTERNS.md` + `COMPETITOR-UX-NOTES.md`. |
+
+**Verification after the merge:** typecheck (monorepo + web) clean; **983 tests /
+114 files** green; production web build green; deployed checks **39/40** (the one
+failure is the deliberate alarm-subscriber gap, owner decision #1).
+
+**Deployed:** `v1-20261222-289984e` + `db-tools-20261222-289984e`; migrations
+through 0068 applied in production. **0069 is applied locally only** - the next
+deploy must run `run-db-task.ps1 -Command 'node db/scripts/migrate.mjs'`.
+
+**Next, in order:** (1) e2e journeys on the merged UI, (2) U4 UI gates
+(brief at `D:\code\cache\temp\opencode\lanes\U4-ui-gates.md`: axe per route,
+overflow at six widths, keyboard journeys, visual baselines, Lighthouse),
+(3) deploy + migrate 0069 in production + `node tools/verify-all.mjs --e2e --deployed`,
+(4) update `docs/VERIFICATION-LAST-RUN.md`, `FEATURE-MATRIX.md`.
+
+**Still open (unchanged):** alarm subscriber (owner), SMTP vs S3 acceptance
+(owner), recovery window (owner), SME sign-off on ~20 statutory rules, bank and
+statutory file formats UNVERIFIED until the destinations accept them, real-data
+parallel runs, `memberships.scopes` employeeId widening, per-employee TDS
+declaration write + self document download (API gaps U3 reported).
+
+---
+
 
 ## 0. How this programme is run
 
