@@ -42,6 +42,15 @@ zeros in the run wizard, two controls both called "History" - and journeys that
 had not caught up with deliberate changes (a tab is a link now, actions name
 their month, roles are chips, the audit trail shows words).
 
+**Live drive (deployed pilot, real browser):** PASS - signed in through the
+hosted UI, 15 routes walked, each rendering its own heading ("Payroll runs",
+"My team", "Pre-flight validation", "Reconciliation", "Audit trail", "Home",
+"Tenant administration"...), **36 navigations** (the redirect loop was 885),
+**zero 401s**, one 403 on `/v1/self/profile` (the pilot's user is not
+employee-bound, and the page still renders its heading), and
+`/v1/auth/me` answering **200** after the walk plus 30 seconds - the new
+server-authoritative session surface holds in production.
+
 **Next, in order:** (1) U4 UI gates (axe per route, overflow at six widths,
 keyboard journeys, visual baselines, Lighthouse), (2) `node tools/verify-all.mjs
 --e2e --deployed` for the committed record, (3) the next deploy carries the
