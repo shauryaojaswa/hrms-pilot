@@ -1,6 +1,7 @@
 ﻿'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -11,7 +12,15 @@ import { errorMessage } from '../../_components/errors';
 import { TdsForm } from '../../_components/TdsForm';
 import type { Employee, TdsDeclaration } from '../../_components/types';
 import { PageHeader } from '../../_components/ui';
+import { EmployerForm16Card } from './_components/EmployerForm16Card';
 
+/**
+ * THE EMPLOYEE'S TDS PAGE - the employer's side.
+ *
+ * The declaration form the officer records or corrects, the certificate the
+ * employer may issue and download, and a way to the company-wide desk where
+ * the declaration window is opened and closed.
+ */
 export default function TdsPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
@@ -22,6 +31,7 @@ export default function TdsPage() {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [tick, setTick] = useState(0);
+  const financialYears = useMemo(() => financialYearOptions(), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,8 +108,30 @@ export default function TdsPage() {
             initial={declaration}
             onSaved={(saved) => setDeclaration(saved)}
           />
+          <EmployerForm16Card employeeId={id} financialYears={financialYears} />
+          <p className="text-sm text-[var(--muted)]">
+            The declaration window for the whole company - who has not declared, and which
+            declarations are waiting for a decision - is on the{' '}
+            <Link href="/employees/tds" className="font-medium text-[var(--text)] hover:underline">
+              TDS desk
+            </Link>
+            .
+          </p>
         </>
       )}
     </div>
   );
+}
+
+/**
+ * The financial years the employer may act on: this one and the last.
+ *
+ * The Indian financial year runs from 1 April, so a year is chosen by its
+ * April, never by its January.
+ */
+function financialYearOptions(): string[] {
+  const now = new Date();
+  const year = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+  const label = (start: number) => `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+  return [label(year), label(year - 1)];
 }

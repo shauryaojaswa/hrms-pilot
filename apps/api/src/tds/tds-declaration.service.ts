@@ -14,8 +14,10 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from '@nes
 import { paise, type Paise } from '@hrms/money';
 import type { ExemptionKind, TdsDeductions, TdsInput } from '@hrms/payroll-engine';
 import { DatabaseService } from '../db/database.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 import { ValidationError } from '../common/validation.js';
-import type { TenantContext } from '../tenancy/tenant-context.js';
+import type { ActorKind, TenantContext } from '../tenancy/tenant-context.js';
+import { TdsWindowService } from './tds-window.service.js';
 import {
   currentFinancialYear,
   normalizeTdsDeclaration,
@@ -159,7 +161,10 @@ const SELECT_COLUMNS = `id, employee_id, regime, financial_year, hra_monthly_ren
 @Injectable()
 export class TdsDeclarationsService {
   // Explicit @Inject: esbuild emits no design:paramtypes metadata.
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(TdsWindowService) private readonly window: TdsWindowService,
+  ) {}
 
   /** The current declaration (open row), else the latest recorded one for the year. */
   async get(
@@ -185,13 +190,32 @@ export class TdsDeclarationsService {
     });
   }
 
-  /** Record a new declaration version; the previous open one is closed. */
+  /**
+   * Record a new declaration version; the previous open one is closed.
+   *
+   * `actorKind` decides what the audit trail keeps:
+   *
+   *   `TENANT_USER`    the officer who recorded it - the whole declaration is
+   *                     kept, because the officer's own act IS the record.
+   *   `EMPLOYEE_SELF`  the employee declaring their own figures - the audit
+   *                     row keeps the FACT (who, when, which year, which
+   *                     regime, from which day) and not the rupee amounts.
+   *                     The self surface's own rule: an audit row cannot be
+   *                     withdrawn when the person leaves, so it does not
+   *                     carry what the declaration row already holds.
+   *
+   * The WINDOW is checked inside the same transaction as the write: a window
+   * that closed a second ago must refuse this declaration, and one that
+   * closes a second later must not.
+   */
   async record(
     context: TenantContext,
     employeeId: string,
     body: unknown,
+    options: { actorKind?: ActorKind } = {},
   ): Promise<TdsDeclarationResource> {
     const declaration = this.parse(body);
+    const actorKind = options.actorKind ?? 'TENANT_USER';
     return this.db.withTenant(context.tenantId, async (client) => {
       const employee = await client.query<{ id: string }>(
         `SELECT id FROM employees WHERE tenant_id = $1 AND id = $2`,
@@ -199,15 +223,25 @@ export class TdsDeclarationsService {
       );
       if (employee.rows.length === 0) throw new NotFoundException('employee not found');
 
+      // The window is the employer's deadline. A declaration filed after it
+      // closed is refused, and the refusal names the day it closed.
+      await this.window.assertAcceptsDeclarations(
+        client,
+        context.tenantId,
+        declaration.financialYear,
+      );
+
       // Close the currently open version. A declaration recorded today
-      // supersedes yesterday's; earlier rows keep their own dates.
+      // supersedes yesterday's; earlier rows keep their own dates. The row
+      // that is closed is the one that was in force BEFORE the new one, so
+      // it ends the day before the new declaration begins.
       await client.query(
         `UPDATE tds_declarations
-            SET valid_to = current_date - 1,
+            SET valid_to = $4::date - 1,
                 recorded_until = now()
           WHERE tenant_id = $1 AND employee_id = $2 AND financial_year = $3
-            AND recorded_until IS NULL AND valid_from < current_date`,
-        [context.tenantId, employeeId, declaration.financialYear],
+            AND recorded_until IS NULL AND valid_from < $4::date`,
+        [context.tenantId, employeeId, declaration.financialYear, declaration.validFrom],
       );
 
       // A same-day re-declaration corrects that day's row instead of keeping two.
@@ -216,7 +250,7 @@ export class TdsDeclarationsService {
            (tenant_id, employee_id, regime, financial_year, hra_monthly_rent_paisa, hra_city,
             children_count, annual_claims, deductions, previous_employer_income_paisa,
             previous_employer_tds_paisa, annual_employer_nps_paisa, valid_from, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, current_date, $13)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13::date, $14)
          ON CONFLICT (tenant_id, employee_id, financial_year, valid_from)
          DO UPDATE SET
            regime = EXCLUDED.regime,
@@ -246,17 +280,38 @@ export class TdsDeclarationsService {
           declaration.previousEmployerIncomePaise,
           declaration.previousEmployerTdsPaise,
           declaration.annualEmployerNpsPaise,
+          declaration.validFrom,
           context.userId,
         ],
       );
       const row = rows[0]!;
       const resource = toResource(row);
 
-      await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-         VALUES ($1, $2, 'tds.declaration.recorded', 'tds_declaration', $3, $4::jsonb)`,
-        [context.tenantId, context.userId, row.id, JSON.stringify(resource)],
-      );
+      if (actorKind === 'EMPLOYEE_SELF') {
+        // The FACT of the declaration, not its rupee amounts.
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'tds.declaration.self_declared',
+          entity: 'tds_declaration',
+          entityId: row.id,
+          after: {
+            actorKind: 'EMPLOYEE_SELF',
+            financialYear: declaration.financialYear,
+            validFrom: declaration.validFrom,
+            regime: declaration.regime,
+          },
+        });
+      } else {
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'tds.declaration.recorded',
+          entity: 'tds_declaration',
+          entityId: row.id,
+          after: resource,
+        });
+      }
       return resource;
     });
   }

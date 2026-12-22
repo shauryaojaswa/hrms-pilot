@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
 import { formatDate, formatDateTime, rupees } from '@/lib/format';
 import { Badge } from '@/components/ui/Badge';
@@ -10,26 +10,34 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { regimeLabel } from '../_components/labels';
 import { NotLinkedCard, SelfLoading } from '../_components/SelfStates';
+import { DeclarationForm, type SelfDeclaration } from './_components/DeclarationForm';
+import { Form16Card } from './_components/Form16Card';
 
 /**
- * THE EMPLOYEE'S TAX DECLARATIONS - a read-only record.
+ * THE EMPLOYEE'S TAX PAGE.
  *
- * The API offers GET only: the employee can see what was declared, and the
- * CURRENT version is the one payroll actually reads. It is drawn first and
- * marked, so "what I last typed" is never mistaken for "what is being used".
+ * Three things, kept apart:
+ *
+ *   * what is ON FILE - the declarations the employee has filed, with the one
+ *     payroll is using now drawn first and marked, so "what I last typed" is
+ *     never mistaken for "what is being used";
+ *   * the DECLARATION FORM - the employee declares their own figures, with
+ *     the regime explained in words rather than in a code;
+ *   * the CERTIFICATE - Form 16, or Form 130 from the financial year 2026-27.
  *
  * The declaration carries two free-form objects (`annualClaims` by exemption
  * kind, `deductions` by Chapter VI-A section). They are rendered as NAMED
  * rows with rupee amounts - never as `[object Object]`, and never with a
  * section key left unexplained.
  *
- * Changing a declaration is not available here: there is no self endpoint for
- * it, so the page says who to ask instead of drawing a form that cannot save.
+ * The form is the employee's own: the API's self route takes no employee id,
+ * so nobody - not even a mistake in the browser - can file on somebody else's
+ * behalf.
  */
 
 type TdsDeclaration = {
   id: string;
-  regime: string;
+  regime: 'NEW' | 'OLD';
   financialYear: string;
   hraMonthlyRentPaisa: string | null;
   hraCity: string | null;
@@ -160,6 +168,7 @@ export default function SelfTaxPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [unbound, setUnbound] = useState(false);
+  const [certificateError, setCertificateError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -188,6 +197,11 @@ export default function SelfTaxPage() {
     void load();
   }, [load]);
 
+  // Both are computed BEFORE the early returns below: a hook that runs only
+  // on some renders is a hook that breaks.
+  const financialYears = useMemo(() => financialYearOptions(), []);
+  const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
   if (loading) return <SelfLoading />;
   if (unbound) {
     return (
@@ -213,46 +227,73 @@ export default function SelfTaxPage() {
     <div className="space-y-6">
       <PageHeader
         title="Tax"
-        subtitle="What you have declared, and what payroll is using now."
+        subtitle="What you have declared, what payroll is using now, and your certificate."
       />
 
-      {declarations.length === 0 ? (
-        <EmptyState
-          title="No tax declaration on file"
-          description="Your employer records your declaration. If you need to declare investments or rent, ask your payroll team."
-        />
-      ) : (
-        <>
-          <section aria-labelledby="current-declaration" className="space-y-3">
-            <h2 id="current-declaration" className="text-base font-semibold">
-              In use now
-            </h2>
-            {current ? (
-              <DeclarationCard declaration={current} />
-            ) : (
-              <p className="text-sm text-[var(--muted)]">
-                No declaration is open for payroll right now. The most recent one is in the
-                history below.
-              </p>
-            )}
-          </section>
+      <Form16Card financialYears={financialYears} onError={setCertificateError} />
+      {certificateError && <ErrorBanner message={certificateError} />}
 
-          {history.length > 0 && (
-            <section aria-labelledby="declaration-history" className="space-y-3">
-              <h2 id="declaration-history" className="text-base font-semibold">
-                Earlier declarations
-              </h2>
-              {history.map((declaration) => (
-                <DeclarationCard key={declaration.id} declaration={declaration} />
-              ))}
-            </section>
-          )}
-        </>
+      <section aria-labelledby="current-declaration" className="space-y-3">
+        <h2 id="current-declaration" className="text-base font-semibold">
+          In use now
+        </h2>
+        {current ? (
+          <DeclarationCard declaration={current} />
+        ) : (
+          <EmptyState
+            title="No declaration is open for payroll right now"
+            description="Declare your figures below and payroll will use them from the day you choose."
+          />
+        )}
+      </section>
+
+      {history.length > 0 && (
+        <section aria-labelledby="declaration-history" className="space-y-3">
+          <h2 id="declaration-history" className="text-base font-semibold">
+            Earlier declarations
+          </h2>
+          {history.map((declaration) => (
+            <DeclarationCard key={declaration.id} declaration={declaration} />
+          ))}
+        </section>
       )}
 
-      <p className="text-xs text-[var(--muted)]">
-        This page is a record. To change a declaration, ask your employer&apos;s payroll team.
-      </p>
+      <section aria-labelledby="declare-heading" className="space-y-3">
+        <h2 id="declare-heading" className="text-base font-semibold">
+          Declare or change your figures
+        </h2>
+        <p className="text-sm text-[var(--muted)]">
+          Sending a declaration replaces the one before it from the day you choose. Nothing is
+          deleted: the earlier version stays on file.
+        </p>
+        <DeclarationForm
+          current={current as SelfDeclaration}
+          financialYears={financialYears}
+          today={today}
+          onSaved={(saved) => {
+            setDeclarations((prev) => [
+              {
+                ...(saved as unknown as TdsDeclaration),
+                current: true,
+              },
+              ...prev.map((row) => ({ ...row, current: false })),
+            ]);
+          }}
+        />
+      </section>
     </div>
   );
+}
+
+/**
+ * The financial years the employee may act on: this one and the last.
+ *
+ * The Indian financial year runs from 1 April, so a year is chosen by its
+ * April, never by its January.
+ */
+function financialYearOptions(): string[] {
+  const now = new Date();
+  const year = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+  const label = (start: number) => `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+  return [label(year), label(year - 1)];
 }

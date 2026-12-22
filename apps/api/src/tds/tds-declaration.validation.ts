@@ -18,6 +18,16 @@ export const REGIMES = ['NEW', 'OLD'] as const;
 export type Regime = (typeof REGIMES)[number];
 
 /**
+ * The two decisions the employer can take on a declaration.
+ *
+ * They are the outcome vocabulary of a REVIEW, not a status column: the
+ * decision lives in its own record, and the declaration itself is never
+ * rewritten by a review.
+ */
+export const REVIEW_DECISIONS = ['APPROVED', 'REJECTED'] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+
+/**
  * Exemption kinds the engine consumes in `TdsInput.annualClaims`. `NONE` is
  * not a claim and is rejected.
  */
@@ -70,6 +80,74 @@ export function requireFinancialYear(value: unknown, field: string): string {
     throw new ValidationError(`${field} is not a valid financial year: ${value}`);
   }
   return value.trim();
+}
+
+/**
+ * The calendar bounds of a financial year: 1 April to 31 March.
+ *
+ * This is the SAME boundary the form rule uses (apps/api/src/exports/tds-form.ts
+ * decides the form from these dates); this helper only turns the year into the
+ * two dates every other date check is made against. It decides no form.
+ */
+export function financialYearBounds(financialYear: string): { start: string; end: string } {
+  const year = requireFinancialYear(financialYear, 'financialYear');
+  const start = Number(year.slice(0, 4));
+  return {
+    start: `${start}-04-01`,
+    end: `${start + 1}-03-31`,
+  };
+}
+
+/** 'YYYY-MM-DD', and a REAL date (2026-02-30 is refused). */
+export function requireIsoDay(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    throw new ValidationError(`${field} must be a YYYY-MM-DD date`);
+  }
+  const day = value.trim();
+  const parsed = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) {
+    throw new ValidationError(`${field} must be a real date`);
+  }
+  return day;
+}
+
+/** The decision on a declaration: APPROVED or REJECTED, and nothing else. */
+export function requireReviewDecision(value: unknown): ReviewDecision {
+  const decision = String(value ?? '').trim().toUpperCase();
+  if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+    throw new ValidationError('decision must be APPROVED or REJECTED');
+  }
+  return decision;
+}
+
+/**
+ * The remark on a decision.
+ *
+ * A rejection without a reason is a refusal the employee cannot act on, so a
+ * rejection MUST carry one. An approval may carry one (it is read back to the
+ * employee), but it is not required.
+ */
+export function requireRemarks(value: unknown, decision: ReviewDecision): string | null {
+  if (value === undefined || value === null) {
+    if (decision === 'REJECTED') {
+      throw new ValidationError('a rejection must say why');
+    }
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new ValidationError('remarks must be text');
+  }
+  const remarks = value.trim();
+  if (remarks.length === 0) {
+    if (decision === 'REJECTED') {
+      throw new ValidationError('a rejection must say why');
+    }
+    return null;
+  }
+  if (remarks.length > 500) {
+    throw new ValidationError('remarks must be 500 characters or fewer');
+  }
+  return remarks;
 }
 
 /**
@@ -137,6 +215,16 @@ function normalizeDeductions(source: Record<string, unknown>): Record<string, st
 export interface NormalizedTdsDeclaration {
   regime: Regime;
   financialYear: string;
+  /**
+   * The day the declaration takes effect.
+   *
+   * It is a DATE and not a timestamp: a declaration is effective-dated, and
+   * the payroll snapshot asks "which declaration was in force on the day the
+   * period ended". Today by default; it may be backdated inside the financial
+   * year, and it may NEVER be in the future - a claim cannot take effect
+   * before it was made.
+   */
+  validFrom: string;
   hraMonthlyRentPaise: string | null;
   hraCity: string | null;
   childrenCount: number;
@@ -157,6 +245,21 @@ export function normalizeTdsDeclaration(body: unknown): NormalizedTdsDeclaration
       ? currentFinancialYear()
       : requireFinancialYear(source['financialYear'], 'financialYear');
 
+  const today = new Date().toISOString().slice(0, 10);
+  const bounds = financialYearBounds(financialYear);
+  const validFrom =
+    source['validFrom'] === undefined || source['validFrom'] === null
+      ? today
+      : requireIsoDay(source['validFrom'], 'validFrom');
+  if (validFrom > today) {
+    throw new ValidationError('validFrom cannot be in the future');
+  }
+  if (validFrom < bounds.start) {
+    throw new ValidationError(
+      `validFrom cannot be before the financial year starts (${bounds.start})`,
+    );
+  }
+
   let hraCity: string | null = null;
   if (source['hraCity'] !== undefined && source['hraCity'] !== null) {
     if (typeof source['hraCity'] !== 'string') {
@@ -168,6 +271,7 @@ export function normalizeTdsDeclaration(body: unknown): NormalizedTdsDeclaration
   return {
     regime,
     financialYear,
+    validFrom,
     hraMonthlyRentPaise: optionalPaiseString(source['hraMonthlyRentPaise'], 'hraMonthlyRentPaise'),
     hraCity,
     childrenCount: requireChildrenCount(source['childrenCount']),
