@@ -38,6 +38,26 @@ const COLUMNS: ColumnSpec[] = [
 const REQUIRED = COLUMNS.filter((column) => column.required).map((column) => column.name);
 const KNOWN = COLUMNS.map((column) => column.name);
 
+/**
+ * A value a person can read.
+ *
+ * The coverage line and a rejected row used to fall back to JSON.stringify -
+ * the raw payload. When the API sends a string it is shown as it is; when it
+ * sends an object it is shown as fields, because a person reading an import
+ * result is not debugging it.
+ */
+function readable(value: unknown): string {
+  if (value === null || value === undefined) return '-';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return '-';
+    return entries.map(([key, item]) => `${key}: ${readable(item)}`).join(', ');
+  }
+  return String(value);
+}
+
 /** A workbook is a ZIP of XML: the browser cannot read its header row. */
 function isWorkbook(file: File): boolean {
   const name = file.name.toLowerCase();
@@ -297,9 +317,7 @@ export default function AttendanceImportPage() {
           ) : null}
 
           {coverage ? (
-            <p className="mb-3 text-xs text-[var(--muted)]">
-              Coverage: {typeof coverage === 'string' ? coverage : JSON.stringify(coverage)}
-            </p>
+            <p className="mb-3 text-xs text-[var(--muted)]">Coverage: {readable(coverage)}</p>
           ) : (
             <p className="mb-3 text-xs text-[var(--muted)]">
               Coverage: review the rejected rows and source file to confirm every expected day was present. The import does not create missing employees.
@@ -325,7 +343,7 @@ export default function AttendanceImportPage() {
                     <TR key={index}>
                       <TD className="mono text-xs">{entry.row ?? entry.line ?? '—'}</TD>
                       <TD className="mono text-xs">{entry.employeeCode ?? entry.employee_code ?? '—'}</TD>
-                      <TD className="text-xs text-[var(--danger)]">{entry.message ?? entry.error ?? JSON.stringify(entry)}</TD>
+                      <TD className="text-xs text-[var(--danger-text)]">{entry.message ?? entry.error ?? readable(entry)}</TD>
                     </TR>
                   ))}
                 </TBody>

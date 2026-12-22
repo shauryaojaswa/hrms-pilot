@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useApi } from '@/hooks/useApi';
 import { api } from '@/lib/api';
 import { EmployeeTabs } from '../../_components/EmployeeTabs';
@@ -274,7 +275,9 @@ export default function EmployeeDocumentsPage() {
               {items.map((doc) => (
                 <tr key={doc.id}>
                   <td>{doc.documentType}</td>
-                  <td>{doc.status}</td>
+                  <td>
+                    <StatusBadge status={doc.status} />
+                  </td>
                   <td>
                     <VerificationBadge
                       verificationStatus={doc.verificationStatus}

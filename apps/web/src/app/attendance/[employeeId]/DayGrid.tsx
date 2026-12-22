@@ -12,6 +12,7 @@ import { MonthPicker } from '@/components/ui/MonthPicker';
 import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { formatDate, monthLabel } from '@/lib/format';
@@ -323,7 +324,9 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
             {employee ? employee.fullName : 'Employee'}
             {employee ? <span className="ml-2 text-sm font-normal text-[var(--muted)]">{employee.employeeCode}</span> : null}
             {employee?.status && employee.status !== 'ACTIVE' ? (
-              <span className="ml-2 align-middle"><Badge tone="warning">{employee.status}</Badge></span>
+              <span className="ml-2 align-middle">
+                <StatusBadge status={employee.status} />
+              </span>
             ) : null}
           </h1>
           <p className="text-sm text-[var(--muted)]">
@@ -535,9 +538,7 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                         </td>
                         <td className="py-2 pr-3">{r.reason}</td>
                         <td className="py-2 pr-3">
-                          <Badge tone={r.status === 'APPROVED' ? 'success' : r.status === 'REJECTED' ? 'danger' : 'warning'}>
-                            {r.status}
-                          </Badge>
+                          <StatusBadge status={r.status} />
                         </td>
                         <td className="py-2 pr-3 text-xs text-[var(--muted)]">
                           <div>{r.requestedBy.slice(0, 8)}…</div>

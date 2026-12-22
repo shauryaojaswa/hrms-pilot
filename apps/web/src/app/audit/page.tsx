@@ -68,13 +68,29 @@ function changes(e: Entry): Change[] {
   return out;
 }
 
+/**
+ * The one-line summary of an entry.
+ *
+ * A created or removed row used to print its whole payload as JSON - the
+ * raw record, not what a human needs. It now reads as fields.
+ */
+function fields(value: unknown): string {
+  if (value === null || value === undefined) return 'nothing';
+  if (typeof value !== 'object') return String(value);
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return 'nothing';
+  return entries
+    .map(([key, item]) => `${key}: ${item === null ? 'null' : item === undefined ? 'nothing' : typeof item === 'object' ? JSON.stringify(item) : String(item)}`)
+    .join(', ');
+}
+
 function summary(e: Entry): string {
   const list = changes(e);
   if (list.length > 0) {
     return list.map((c) => `${c.key}: ${c.before} → ${c.after}`).join('; ');
   }
-  if (e.after && !e.before) return `created: ${JSON.stringify(e.after)}`;
-  if (e.before && !e.after) return `removed: ${JSON.stringify(e.before)}`;
+  if (e.after && !e.before) return `created: ${fields(e.after)}`;
+  if (e.before && !e.after) return `removed: ${fields(e.before)}`;
   return '—';
 }
 
