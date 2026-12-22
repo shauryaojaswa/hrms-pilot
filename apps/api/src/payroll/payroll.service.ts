@@ -784,6 +784,7 @@ export class PayrollService {
         snapshot_hash: string | null;
         created_by: string | null;
         created_at: Date;
+        failure_reason: string | null;
         total_employee_count: number;
         computed_employee_count: number;
         entity_id: string;
@@ -793,6 +794,7 @@ export class PayrollService {
         period_end: string;
       }>(
         `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_by, r.created_at,
+                r.failure_reason,
                 r.total_employee_count, r.computed_employee_count, r.entity_id,
                 coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
                 coalesce(r.lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa,
@@ -899,6 +901,14 @@ export class PayrollService {
       const summary: RunSummary = {
         runId: run.rows[0]!.id,
         status: run.rows[0]!.status,
+        // Why it failed, and when it started. The LIST already returned both;
+        // the DETAIL did not, so the run page said "The API returned no reason"
+        // while the dashboard - reading the same database - showed the reason
+        // in full. A screen that says "no reason" when a reason exists is worse
+        // than one that shows nothing: it tells the operator to go and read the
+        // server logs for something the product already knows.
+        failureReason: run.rows[0]!.failure_reason ?? null,
+        createdAt: run.rows[0]!.created_at?.toISOString?.() ?? undefined,
         engineVersion: run.rows[0]!.engine_version,
         runHash: run.rows[0]!.snapshot_hash ?? '',
         financialYear,

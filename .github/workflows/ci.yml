@@ -356,11 +356,16 @@ jobs:
       - name: Audit the dependencies
         run: npm audit --audit-level=high
 
+      # trivy dropped the `lockfile` subcommand, so `scan-type: lockfile` now
+      # fails with `unknown command "lockfile" for "trivy"`. The filesystem scan
+      # is what replaced it: it reads package-lock.json and node_modules, which
+      # is strictly more than the old lockfile scan covered.
       - name: Scan the lockfile
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          scan-type: 'lockfile'
-          scan-ref: 'package-lock.json'
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
           exit-code: '1'
