@@ -211,7 +211,7 @@ export function TdsForm({ employeeId, initial, onSaved }: TdsFormProps) {
         subtitle="Old regime only (employer NPS is allowed in both)"
       >
         {values.regime === 'NEW' && (
-          <p className="mb-3 rounded-md border border-[#fedf89] bg-[#fffaeb] px-3 py-2 text-xs text-[var(--warning)]">
+          <p className="mb-3 rounded-md border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3 py-2 text-xs text-[var(--warning-text)]">
             The new regime ignores these claims except the employer NPS contribution. They are
             still saved so you can switch regime later.
           </p>

@@ -230,7 +230,7 @@ export default function AdminPage() {
           {Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-5 w-full" />)}
         </div>
       ) : users.length === 0 ? (
-        <EmptyState title="No users bound" description="Bind the first user to start granting access." action={<Button onClick={openBind}>Bind user</Button>} />
+        <EmptyState title="No users bound" description="Bind the first user to start granting access." />
       ) : filtered.length === 0 ? (
         <EmptyState title="No users match" description={`No user matches "${search}".`} action={<Button variant="secondary" size="sm" onClick={() => setSearch('')}>Clear search</Button>} />
       ) : (
@@ -255,7 +255,13 @@ export default function AdminPage() {
                       <span className="block mono text-[10px] text-[var(--muted)]">{u.userId.slice(0, 8)}…</span>
                     </TD>
                     <TD className="text-xs">{u.email || '—'}</TD>
-                    <TD className="text-xs">{u.roles.join(', ') || '—'}</TD>
+                    <TD className="text-xs">
+                    <div className="flex flex-wrap gap-1">
+                      {u.roles.length > 0 ? u.roles.map((role) => (
+                        <span key={role} className="rounded-full border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]">{role}</span>
+                      )) : <span className="text-[var(--muted)]">—</span>}
+                    </div>
+                  </TD>
                     <TD className="text-xs">
                       {u.employeeId
                         ? `employee ${employees.find((e) => e.id === u.employeeId)?.fullName ?? u.employeeId}`
@@ -268,7 +274,7 @@ export default function AdminPage() {
                       <div className="flex flex-wrap gap-2">
                         <Button variant="secondary" size="sm" onClick={() => { setEditing(u); setEditRoles(u.roles); }}>Role</Button>
                         <Button variant="secondary" size="sm" onClick={() => setConfirming(u)}>
-                          {u.status === 'DISABLED' ? 'Reactivate' : 'Deactivate'}
+                          {u.status === 'DISABLED' ? 'Reactivate' : 'Deactivate / revoke access'}
                         </Button>
                       </div>
                     </TD>
@@ -283,7 +289,7 @@ export default function AdminPage() {
 
       <div>
         <h2 className="text-lg font-semibold">Feature flags</h2>
-        <p className="text-sm text-[var(--muted)]">Per-tenant switches. A flag nobody understands is a switch nobody dares to touch - each one is described below, and a switch that changes the tenant asks first.</p>
+        <p className="text-sm text-[var(--muted)]">Per-tenant switches. A flag nobody understands is a switch nobody dares to touch - each one is described below, and a switch that changes the tenant asks first. Last-changed metadata is not provided by the API.</p>
         <Card flush className="mt-3">
           <Table>
             <THead>
@@ -364,7 +370,7 @@ export default function AdminPage() {
         title={confirming?.status === 'DISABLED' ? `Reactivate ${confirming?.fullName}?` : `Deactivate ${confirming?.fullName}?`}
         message={confirming?.status === 'DISABLED'
           ? 'The user can use the product again with the roles they already have.'
-          : 'The user keeps their record but cannot use the product until an administrator reactivates them. This is the safe alternative to deleting access.'}
+          : 'The user keeps their record but cannot use the product until an administrator reactivates them. This revokes product access (session access) and is the safe alternative to deleting access.'}
         confirmLabel={confirming?.status === 'DISABLED' ? 'Reactivate' : 'Deactivate'}
         loading={confirmBusy}
         onConfirm={() => void setStatus()}

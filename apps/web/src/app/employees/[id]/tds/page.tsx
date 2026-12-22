@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
@@ -6,6 +6,7 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useApi } from '@/hooks/useApi';
 import { api, ApiError } from '@/lib/api';
+import { EmployeeTabs } from '../../_components/EmployeeTabs';
 import { errorMessage } from '../../_components/errors';
 import { TdsForm } from '../../_components/TdsForm';
 import type { Employee, TdsDeclaration } from '../../_components/types';
@@ -51,6 +52,8 @@ export default function TdsPage() {
     };
   }, [id, tick]);
 
+  const name = employee.data?.fullName ?? 'Employee';
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -60,9 +63,13 @@ export default function TdsPage() {
             ? `${employee.data.fullName} · ${employee.data.employeeCode}`
             : 'Tax regime, HRA and investment claims'
         }
-        backHref={`/employees/${id}`}
-        backLabel="Employee"
+        breadcrumbs={[
+          { label: 'Employees', href: '/employees' },
+          { label: name, href: `/employees/${id}` },
+          { label: 'TDS' },
+        ]}
       />
+      {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {employee.error && <ErrorBanner message={employee.error} onRetry={employee.refetch} />}
 

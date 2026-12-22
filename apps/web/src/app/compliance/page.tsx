@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { api } from '@/lib/api';
-import { formatDate, rupees } from '@/lib/format';
+import { formatDate, rupees, monthLabel } from '@/lib/format';
 import { paiseToRupeeInput, rupeesToPaise } from '@/lib/money';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -16,6 +16,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { usePeriod } from '@/components/layout/PeriodContext';
+import { Alert } from '@/components/ui/Alert';
 
 type Item = {
   id: string;
@@ -124,9 +125,12 @@ export default function CompliancePage() {
       <div>
         <h1 className="text-xl font-semibold">Compliance calendar</h1>
         <p className="text-sm text-[var(--muted)]">
-          {period.period} · file formats are unverified against the portals; this records what the operator declares.
+          {monthLabel(period.year, period.month)} · {period.financialYear}
         </p>
       </div>
+      <Alert tone="info" title="File formats are unverified against the portals">
+        This records what the operator declares. Validate each format before filing.
+      </Alert>
       {error ? <ErrorBanner message={error} onRetry={() => void load()} /> : null}
       {loading ? (
         <div className="card space-y-3 p-5">
@@ -153,6 +157,7 @@ export default function CompliancePage() {
                 <TH>Due</TH>
                 <TH>Due (₹)</TH>
                 <TH>Filed (₹)</TH>
+                <TH>Reference</TH>
                 <TH>Status</TH>
                 <TH>Diff (₹)</TH>
                 <TH><span className="sr-only">Actions</span></TH>
@@ -176,6 +181,7 @@ export default function CompliancePage() {
                     </TD>
                     <TD className="mono">{rupees(it.amountDuePaise)}</TD>
                     <TD className="mono">{it.lastFiling ? rupees(it.lastFiling.amountFiledPaise) : '—'}</TD>
+                    <TD className="mono text-xs">{it.lastFiling?.reference ?? '—'}</TD>
                     <TD><StatusBadge status={overdue ? 'OVERDUE' : it.status} /></TD>
                     <TD className="mono">{it.differencePaise ? rupees(it.differencePaise) : '—'}</TD>
                     <TD><Button size="sm" onClick={() => openFiling(it)}>Record filing</Button></TD>

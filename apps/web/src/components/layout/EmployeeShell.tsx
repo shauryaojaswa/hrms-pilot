@@ -50,7 +50,7 @@ export function EmployeeShell({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="employee-shell flex min-h-screen flex-col">
       {/* The first focusable element: the tab bar must not come before the
           page content for a keyboard user. */}
       <a

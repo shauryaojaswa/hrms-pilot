@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
@@ -89,6 +90,8 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
   const [regNote, setRegNote] = useState('');
   const [regSubmitting, setRegSubmitting] = useState(false);
   const [regActionId, setRegActionId] = useState<string | null>(null);
+  const [focusedDay, setFocusedDay] = useState<string | null>(null);
+  const [focusAnnouncement, setFocusAnnouncement] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -177,6 +180,32 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
     },
     [days],
   );
+
+  const focusDayButton = useCallback((date: string) => {
+    setFocusedDay(date);
+    const day = days[date];
+    const label = day ? `${formatDate(date)}, ${STATUS_LABEL[day.status]}` : `${formatDate(date)}, no row`;
+    setFocusAnnouncement(label);
+    const el = document.getElementById(`day-${date}`);
+    if (el instanceof HTMLElement) el.focus();
+  }, [days]);
+
+  const onDayKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, date: string) => {
+    const idx = period.days.indexOf(date);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = Math.min(period.days.length - 1, idx + 1);
+    else if (event.key === 'ArrowLeft') nextIdx = Math.max(0, idx - 1);
+    else if (event.key === 'ArrowDown') nextIdx = Math.min(period.days.length - 1, idx + 7);
+    else if (event.key === 'ArrowUp') nextIdx = Math.max(0, idx - 7);
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = period.days.length - 1;
+    if (nextIdx >= 0 && nextIdx !== idx) {
+      event.preventDefault();
+      const next = period.days[nextIdx];
+      if (next) focusDayButton(next);
+    }
+  }, [period.days, focusDayButton]);
 
   const applyDraft = useCallback(() => {
     if (!draft) return;
@@ -352,6 +381,7 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
           </div>
 
           <div className="card p-4">
+            <div className="sr-only" aria-live="polite" aria-atomic="true">{focusAnnouncement}</div>
             <div
               className="mb-2 hidden text-xs font-semibold uppercase tracking-wide text-[var(--muted)] md:grid"
               style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}
@@ -360,35 +390,45 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                 <div key={day} className="px-1">{day}</div>
               ))}
             </div>
-            <div className="hidden md:grid" style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
+            <div className="hidden md:grid" role="grid" aria-label="Attendance month grid. Use arrow keys to move between days." style={{ gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
               {Array.from({ length: firstWeekday }, (_, index) => (
-                <div key={`blank-${index}`} />
+                <div key={`blank-${index}`} aria-hidden="true" />
               ))}
               {period.days.map((date) => {
                 const day = days[date];
                 const dirty = dirtyDates.includes(date);
                 const weekend = [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay());
+                const isFocused = focusedDay === date;
+                const isAnomaly = day ? (day.status === 'ABSENT' || day.status === 'LOP_LEAVE' || day.status === 'HALF_DAY') : false;
                 return (
                   <button
                     key={date}
+                    id={`day-${date}`}
                     type="button"
-                    onClick={() => openEditor(date)}
-                    className="relative rounded-lg border p-1.5 text-left transition hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    onClick={() => { setFocusedDay(date); openEditor(date); }}
+                    onFocus={() => setFocusedDay(date)}
+                    onKeyDown={(e) => onDayKeyDown(e, date)}
+                    tabIndex={isFocused || (!focusedDay && date === period.days[0]) ? 0 : -1}
+                    className="relative rounded-lg border p-1.5 text-left transition hover:border-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                     style={{
                       minHeight: 78,
-                      borderColor: day ? 'var(--border)' : '#f0f1f3',
-                      background: day ? 'var(--surface)' : weekend ? '#fafafa' : '#fff',
+                      borderColor: isFocused ? 'var(--accent)' : (day ? 'var(--border)' : 'var(--border)'),
+                      background: day ? 'var(--surface)' : weekend ? 'var(--background)' : 'var(--surface)',
+                      boxShadow: isFocused ? '0 0 0 2px var(--surface), 0 0 0 4px var(--accent)' : undefined,
                     }}
-                    aria-label={`Edit ${formatDate(date)}${day ? `, ${STATUS_LABEL[day.status]}` : ', no row'}`}
+                    aria-label={`Edit ${formatDate(date)}${day ? `, ${STATUS_LABEL[day.status]}` : ', no row'}${isAnomaly ? '. Anomaly: regularization may be needed.' : ''}`}
                   >
                     <div className="mb-1 flex items-center justify-between">
                       <span className="text-xs tabular-nums text-[var(--muted)]">{Number(date.slice(8, 10))}</span>
-                      {dirty ? (
-                        <span
-                          title="Unsaved change"
-                          style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--warning)' }}
-                        />
-                      ) : null}
+                      <div className="flex items-center gap-1">
+                        {isAnomaly ? <span title="Anomaly" aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--danger)' }} /> : null}
+                        {dirty ? (
+                          <span
+                            title="Unsaved change"
+                            style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--warning)' }}
+                          />
+                        ) : null}
+                      </div>
                     </div>
                     {day ? (
                       <>
@@ -473,7 +513,7 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                 <table className="w-full text-sm" style={{ borderCollapse: 'collapse' }}>
                   <thead>
                     <tr className="text-left text-xs uppercase tracking-wide text-[var(--muted)]">
-                      <th className="py-2 pr-3">Date</th>
+                      <th className="sticky left-0 z-10 bg-[var(--surface)] py-2 pr-3">Date</th>
                       <th className="py-2 pr-3">Requested change</th>
                       <th className="py-2 pr-3">Original</th>
                       <th className="py-2 pr-3">Reason</th>
@@ -485,7 +525,7 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
                   <tbody>
                     {regularizations.map((r) => (
                       <tr key={r.id} style={{ borderTop: '1px solid var(--border)' }}>
-                        <td className="py-2 pr-3 tabular-nums">{formatDate(r.date)}</td>
+                        <td className="sticky left-0 z-10 bg-[var(--surface)] py-2 pr-3 tabular-nums">{formatDate(r.date)}</td>
                         <td className="py-2 pr-3">
                           <span className="font-medium">{STATUS_LABEL[r.requestedStatus] ?? r.requestedStatus}</span>
                           <span className="text-[var(--muted)]"> · {r.requestedWorkedMinutes}m / OT {r.requestedOtMinutes}m</span>
@@ -557,6 +597,12 @@ export function DayGrid({ employeeId, initialPeriodStart, initialPeriodEnd }: Da
       >
         {draft ? (
           <div>
+            {(draft.status === 'ABSENT' || draft.status === 'LOP_LEAVE' || draft.status === 'HALF_DAY') ? (
+              <div className="mb-3 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3 py-2 text-sm">
+                <div className="font-medium text-[var(--warning-text)]">This day looks like an anomaly ({STATUS_LABEL[draft.status]}).</div>
+                <p className="mt-1 text-xs text-[var(--muted)]">If this is wrong, submit a regularization request with a reason. A different person must approve it before payroll uses it.</p>
+              </div>
+            ) : null}
             <Select
               label="Status"
               value={draft.status}

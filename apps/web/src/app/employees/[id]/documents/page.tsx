@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
@@ -8,6 +8,7 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useApi } from '@/hooks/useApi';
 import { api } from '@/lib/api';
+import { EmployeeTabs } from '../../_components/EmployeeTabs';
 import { PageHeader } from '../../_components/ui';
 import { VerificationBadge } from '../../../documents/_components/VerificationBadge';
 import {
@@ -125,9 +126,13 @@ export default function EmployeeDocumentsPage() {
       <PageHeader
         title="Documents"
         subtitle={checklistHeadline(gates)}
-        backHref={`/employees/${id}`}
-        backLabel="Employee"
+        breadcrumbs={[
+          { label: 'Employees', href: '/employees' },
+          { label: 'Employee', href: `/employees/${id}` },
+          { label: 'Documents' },
+        ]}
       />
+      {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {checklist.error && <ErrorBanner message={checklist.error} onRetry={checklist.refetch} />}
 
@@ -140,7 +145,7 @@ export default function EmployeeDocumentsPage() {
       {gates && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Gate 1 - presence. */}
-          <Card title="On file" subtitle="What the employee uploaded">
+          <Card title="On file" subtitle="Presence checklist (what was uploaded)">
             <p className="text-sm">{gates.presence?.requiredCount ? gates.presence.presentCount : 0} of{' '}
               {gates.presence?.requiredCount ?? 0} required documents on file.</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
@@ -148,31 +153,46 @@ export default function EmployeeDocumentsPage() {
                 ? `Missing: ${gates.presence.missing.join(', ')}`
                 : 'Nothing required is missing.'}
             </p>
+            <p className="mt-3 text-xs text-[var(--muted)]">Presence is not verification.</p>
           </Card>
 
           {/* Gate 2 - verification. */}
-          <Card title="Identity" subtitle="Confirmed by a licensed provider">
+          <Card title="Verification" subtitle="A licensed provider confirms identity">
             <p className="text-sm">
               {gates.verification?.available
                 ? `Verification state: ${gates.verification.state}`
-                : 'Identity verification: not available - no verification service is configured'}
+                : 'No verification service is configured. A document on file is NOT verified (today: NoopVerifier means NOT_VERIFIED is the honest state).'}
             </p>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              A file on file is not a verified identity.
+            <p className="mt-2 text-xs text-[var(--muted)]">
+              A file on file is not a verified identity. Verification is separate from presence.
             </p>
           </Card>
 
           {/* Gate 3 - processing. */}
-          <Card title="Payroll processing" subtitle="A decision, not a document status">
+          <Card title="Processing allowed" subtitle="A decision (presence OR an audited override)">
             <p className="text-sm">{processingLine(gates)}</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {gates.processing?.identityVerified
                 ? 'The identity was confirmed by a provider.'
-                : 'This says nothing about the identity.'}
+                : 'This does not say the identity was verified.'}
             </p>
             {override && (
-              <p className="mt-2 text-xs text-[var(--muted)]">{override}</p>
+              <p className="mt-2 rounded-md border border-[var(--warning-border)] bg-[var(--warning-bg)] px-2 py-1 text-xs text-[var(--warning-text)]">
+                {override}
+              </p>
             )}
+            <div className="mt-3">
+              <Button
+                variant="secondary"
+                disabled
+                disabledReason="An override is an audited decision. Use the existing audited override action for this tenant when it is available; this screen does not invent one."
+              >
+                Record audited override
+              </Button>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                The override button is loud and audited: no silent bypass here.
+              </p>
+            </div>
           </Card>
         </div>
       )}

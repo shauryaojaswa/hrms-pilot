@@ -12,10 +12,14 @@ import { Table, TBody, TD, TH, THead, TR, EmptyTableRow } from '@/components/ui/
 import { usePeriod } from '@/components/layout/PeriodContext';
 import { monthLabel } from '@/lib/format';
 import {
+  DAY_STATUSES,
+  STATUS_LABEL,
+  STATUS_STYLE,
   formatDays,
   minutesToHours,
   periodForMonth,
   summarizeDays,
+  type DayStatus,
   type DaySummary,
 } from './_components/data';
 import { usePeriodSheets } from './_components/hooks';
@@ -65,13 +69,29 @@ export default function AttendanceOverviewPage() {
 
   const failed = rows.filter((row) => row.error).length;
 
+  const statusCounts = useMemo(() => {
+    const counts: Record<DayStatus, number> = {
+      PRESENT: 0, HALF_DAY: 0, ABSENT: 0, WEEKLY_OFF: 0, HOLIDAY: 0,
+      PAID_LEAVE: 0, LOP_LEAVE: 0, ON_DUTY: 0, WFH: 0, MATERNITY: 0,
+    };
+    for (const row of rows) {
+      if (row.error) continue;
+      for (const day of row.days) {
+        counts[day.status] = (counts[day.status] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [rows]);
+
+  const statusTotal = useMemo(() => DAY_STATUSES.reduce((n, s) => n + (statusCounts[s] ?? 0), 0), [statusCounts]);
+
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Attendance</h1>
           <p className="text-sm text-[var(--muted)]">
-            {monthLabel(year, monthNumber)} · {period.days.length} days · one row per employee
+            {monthLabel(year, monthNumber)} A� {period.days.length} days A� one row per employee
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -86,15 +106,18 @@ export default function AttendanceOverviewPage() {
             onChange={(event) => setQuery(event.target.value)}
             aria-label="Search employees"
           />
-          <Link href="/attendance/import" className="btn btn-secondary">
-            Import attendance
-          </Link>
-          <Link href="/attendance/punches" className="btn btn-secondary">
-            Punch log
-          </Link>
-          <Link href="/attendance/lock" className="btn btn-secondary">
-            Lock period
-          </Link>
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1">
+            <span className="px-2 text-xs font-medium text-[var(--muted)]">Actions</span>
+            <Link href="/attendance/import" className="btn btn-secondary">
+              Import
+            </Link>
+            <Link href="/attendance/punches" className="btn btn-secondary">
+              Punches
+            </Link>
+            <Link href="/attendance/lock" className="btn btn-secondary">
+              Lock
+            </Link>
+          </div>
           <button type="button" className="btn btn-secondary" onClick={reload} disabled={loading}>
             Refresh
           </button>
@@ -104,9 +127,78 @@ export default function AttendanceOverviewPage() {
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Employees" value={rows.length} hint={failed ? `${failed} sheet(s) failed to load` : 'Sheets loaded for the period'} />
         <Stat label="Payable days" value={formatDays(totals.payableDays)} hint="Recorded non-LOP days, half days as 0.5" tone="success" />
-        <Stat label="LOP days" value={formatDays(totals.lopDays)} hint="Absent + LOP leave + ½ per half day" tone={totals.lopDays > 0 ? 'danger' : 'default'} />
+        <Stat label="LOP days" value={formatDays(totals.lopDays)} hint="Absent + LOP leave + A� per half day" tone={totals.lopDays > 0 ? 'danger' : 'default'} />
         <Stat label="Overtime" value={minutesToHours(totals.otMinutes)} hint={`${totals.otMinutes} minutes`} tone="warning" />
       </div>
+
+      {!loading && rows.length > 0 ? (
+        <div className="card mb-4 p-4">
+          <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Month status summary</h2>
+              <p className="text-xs text-[var(--muted)]">Distribution of recorded day statuses for {monthLabel(year, monthNumber)}. Uses the same status color language as the day grid.</p>
+            </div>
+            <div className="text-xs text-[var(--muted)]">Total recorded day entries: <span className="tabular-nums font-medium text-[var(--text)]">{statusTotal}</span></div>
+          </div>
+
+          <div className="mb-3" aria-hidden="true">
+            <div className="flex h-4 w-full overflow-hidden rounded-full border border-[var(--border)] bg-[var(--background)]">
+              {DAY_STATUSES.map((status) => {
+                const count = statusCounts[status] ?? 0;
+                if (count === 0 || statusTotal === 0) return null;
+                const pct = (count / statusTotal) * 100;
+                const style = STATUS_STYLE[status];
+                return (
+                  <div
+                    key={status}
+                    title={`${STATUS_LABEL[status]}: ${count}`}
+                    style={{ width: `${pct}%`, background: style.border, minWidth: count > 0 ? 2 : 0 }}
+                  />
+                );
+              })}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {DAY_STATUSES.map((status) => {
+                const count = statusCounts[status] ?? 0;
+                const style = STATUS_STYLE[status];
+                return (
+                  <span key={status} className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                    <span style={{ width: 10, height: 10, borderRadius: 2, background: style.background, border: `1px solid ${style.border}` }} />
+                    {STATUS_LABEL[status]}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Text alternative for screen readers (and for anyone who needs exact counts). */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs" aria-label="Attendance status counts text alternative">
+              <thead>
+                <tr className="text-left text-[var(--muted)]">
+                  <th className="py-1 pr-3 font-medium">Status</th>
+                  <th className="py-1 pr-3 font-medium text-right">Count</th>
+                  <th className="py-1 font-medium">Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                {DAY_STATUSES.map((status) => (
+                  <tr key={status} className="border-t border-[var(--border)]">
+                    <td className="py-1 pr-3">
+                      <span className="inline-flex items-center gap-2">
+                        <span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 2, background: STATUS_STYLE[status].background, border: `1px solid ${STATUS_STYLE[status].border}` }} />
+                        {STATUS_LABEL[status]}
+                      </span>
+                    </td>
+                    <td className="py-1 pr-3 text-right tabular-nums">{statusCounts[status] ?? 0}</td>
+                    <td className="py-1 text-[var(--muted)]">{status === 'PRESENT' ? 'Worked day' : status === 'HALF_DAY' ? 'Half day (0.5 payable / 0.5 LOP)' : status === 'ABSENT' ? 'Absent (LOP)' : status === 'LOP_LEAVE' ? 'Leave without pay' : status === 'PAID_LEAVE' ? 'Paid leave' : status === 'WEEKLY_OFF' ? 'Weekly off' : status === 'HOLIDAY' ? 'Holiday' : status === 'ON_DUTY' ? 'On duty' : status === 'WFH' ? 'Work from home' : 'Maternity'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
 
       {error ? <div className="mb-4"><ErrorBanner message={error} onRetry={reload} /></div> : null}
 
@@ -129,13 +221,13 @@ export default function AttendanceOverviewPage() {
           action={<Link href="/employees" className="btn btn-primary">Go to employees</Link>}
         />
       ) : visible.length === 0 ? (
-        <EmptyState title="No matches" description={`No employee matches “${query}”.`} />
+        <EmptyState title="No matches" description={`No employee matches �?o${query}�??.`} />
       ) : (
         <div className="card p-0">
           <Table>
             <THead>
               <TR>
-                <TH>Employee</TH>
+                <TH className="sticky left-0 z-10 bg-[var(--surface)]">Employee</TH>
                 <TH>Present</TH>
                 <TH>Half</TH>
                 <TH>Absent</TH>
@@ -160,7 +252,7 @@ export default function AttendanceOverviewPage() {
                     onClick={open}
                     className="cursor-pointer hover:bg-[var(--background)] focus-within:bg-[var(--background)]"
                   >
-                    <TD>
+                    <TD className="sticky left-0 z-10 bg-[var(--surface)]">
                       <Link
                         href={href}
                         className="font-medium hover:underline"
@@ -171,36 +263,35 @@ export default function AttendanceOverviewPage() {
                       <div className="text-xs text-[var(--muted)]">
                         {row.employee.employeeCode}
                         {row.error ? (
-                          <> · <span className="text-[var(--danger)]">sheet failed: {row.error}</span></>
+                          <> A� <span className="text-[var(--danger)]">sheet failed: {row.error}</span></>
                         ) : (
-                          <> · {row.days.length}/{period.days.length} days recorded</>
+                          <> A� {row.days.length}/{period.days.length} days recorded</>
                         )}
                       </div>
                     </TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.present}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.halfDays}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.absent}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.lopLeave}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.paidLeave}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.weeklyOff}</TD>
-                    <TD className="tabular-nums">{row.error ? '—' : summary.holidays}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.present}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.halfDays}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.absent}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.lopLeave}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.paidLeave}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.weeklyOff}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : summary.holidays}</TD>
                     <TD
-                     
                       className="tabular-nums"
-                      title={`On duty ${summary.onDuty} · WFH ${summary.wfh} · Maternity ${summary.maternity}`}
+                      title={`On duty ${summary.onDuty} A� WFH ${summary.wfh} A� Maternity ${summary.maternity}`}
                     >
-                      {row.error ? '—' : summary.onDuty + summary.wfh + summary.maternity}
+                      {row.error ? '�?"' : summary.onDuty + summary.wfh + summary.maternity}
                     </TD>
-                    <TD className="tabular-nums">{row.error ? '—' : minutesToHours(summary.otMinutes)}</TD>
-                    <TD className="tabular-nums font-medium">{row.error ? '—' : formatDays(summary.payableDays)}</TD>
+                    <TD className="tabular-nums">{row.error ? '�?"' : minutesToHours(summary.otMinutes)}</TD>
+                    <TD className="tabular-nums font-medium">{row.error ? '�?"' : formatDays(summary.payableDays)}</TD>
                     <TD className="tabular-nums">
-                      {row.error ? '—' : summary.lopDays > 0 ? <StatusBadge status="LOP_LEAVE" label={formatDays(summary.lopDays)} /> : '0'}
+                      {row.error ? '�?"' : summary.lopDays > 0 ? <StatusBadge status="LOP_LEAVE" label={formatDays(summary.lopDays)} /> : '0'}
                     </TD>
                   </tr>
                 );
               })}
               <TR>
-                <TD className="font-semibold">Total</TD>
+                <TD className="sticky left-0 z-10 bg-[var(--surface)] font-semibold">Total</TD>
                 <TD className="tabular-nums font-semibold">{totals.present}</TD>
                 <TD className="tabular-nums font-semibold">{totals.halfDays}</TD>
                 <TD className="tabular-nums font-semibold">{totals.absent}</TD>
@@ -221,7 +312,7 @@ export default function AttendanceOverviewPage() {
 
       <p className="mt-3 text-xs text-[var(--muted)]">
         Payable days count every recorded day that earns pay (weekly offs and holidays included) with a half
-        day as 0.5. LOP days are absent + LOP leave + 0.5 per half day — the days payroll will not pay.
+        day as 0.5. LOP days are absent + LOP leave + 0.5 per half day �?" the days payroll will not pay.
         Click a row to open the day grid.
       </p>
     </div>

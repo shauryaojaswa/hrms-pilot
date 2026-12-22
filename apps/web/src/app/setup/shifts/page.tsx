@@ -344,7 +344,7 @@ export default function ShiftsPage() {
                     className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs"
                     style={{
                       borderColor: checked ? 'var(--accent)' : 'var(--border)',
-                      background: checked ? '#eff8ff' : 'var(--surface)',
+                      background: checked ? 'var(--info-bg)' : 'var(--surface)',
                     }}
                   >
                     <input

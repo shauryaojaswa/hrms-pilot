@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
 import { useToast } from '@/hooks/useToast';
 import { api, ApiError } from '@/lib/api';
 
@@ -15,6 +17,23 @@ interface Counts {
   skipped: Record<string, number>;
   refused: number;
   errors: Array<{ item: string; message: string; hint: string }>;
+}
+
+const SECTIONS: Array<[string, string]> = [
+  ['legalEntities', 'Legal entities'],
+  ['workLocations', 'Work locations'],
+  ['departments', 'Departments'],
+  ['designations', 'Designations'],
+  ['salaryStructures', 'Salary structures'],
+  ['leaveTypes', 'Leave types'],
+  ['shifts', 'Shifts'],
+  ['holidays', 'Holidays'],
+  ['statutoryRegistrations', 'Statutory registrations'],
+  ['users', 'Users'],
+];
+
+function countItems(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
 }
 
 export default function OnboardingPage() {
@@ -44,6 +63,7 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     if (!selected) { setDetail(null); return; }
+    setResult(null);
     void (async () => {
       try {
         const d = await api.get<any>(`/v1/onboarding/templates/${selected}`);
@@ -71,88 +91,140 @@ export default function OnboardingPage() {
   if (error) return <ErrorBanner message={error} />;
 
   const t = detail?.template ?? {};
+  const previewErrors: Array<{ item?: string; message?: string; hint?: string; row?: unknown }> =
+    Array.isArray(detail?.errors) ? detail.errors : Array.isArray(detail?.rowErrors) ? detail.rowErrors : [];
+  const totalItems = SECTIONS.reduce((n, [key]) => n + countItems(t[key]), 0) + (t.featureFlags && typeof t.featureFlags === 'object' ? Object.keys(t.featureFlags).length : 0);
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Onboarding</h1>
+      <div>
+        <h1 className="text-xl font-semibold">Onboarding</h1>
+        <p className="text-sm text-[var(--muted)]">Apply a saved template to set up this tenant. Review the preview before applying.</p>
+      </div>
+
       {templates.length === 0 ? (
         <EmptyState title="No templates" description="No onboarding templates saved for this tenant." />
       ) : (
         <>
-          <div className="flex gap-2 items-center">
-            <select value={selected ?? ''} onChange={(e) => setSelected(e.target.value)} className="border rounded px-2 py-1">
-              {templates.map((tpl) => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}
-            </select>
-            <Button onClick={apply} disabled={applying || !selected}>{applying ? 'Applying...' : 'Apply template'}</Button>
-          </div>
+          <Card title="Choose a template" subtitle="Select a template, review what it contains, then apply it.">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="block">
+                <span className="label">Template</span>
+                <select value={selected ?? ''} onChange={(e) => setSelected(e.target.value)} className="input">
+                  {templates.map((tpl) => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}
+                </select>
+              </label>
+              <Button onClick={apply} disabled={applying || !selected} loading={applying}>
+                Apply template
+              </Button>
+            </div>
+            <p className="mt-2 text-xs text-[var(--muted)]">Applying creates missing records and skips existing ones. Nothing is applied until you click “Apply template”.</p>
+          </Card>
 
           {detail && (
-            <div className="border rounded p-3 space-y-2">
-              <div className="font-medium">{detail.name}</div>
-              <StructuredTemplate template={t} />
-            </div>
+            <Card title="Preview before apply" subtitle={`Template: ${detail.name ?? 'Selected template'}. The counts below are items in the template (not a prediction of created records).`}>
+              <div className="mb-3 grid gap-3 sm:grid-cols-3">
+                <div className="rounded-lg border border-[var(--border)] p-3">
+                  <div className="text-xs text-[var(--muted)]">Template items</div>
+                  <div className="text-lg font-semibold tabular-nums">{totalItems}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] p-3">
+                  <div className="text-xs text-[var(--muted)]">Sections with items</div>
+                  <div className="text-lg font-semibold tabular-nums">{SECTIONS.filter(([key]) => countItems(t[key]) > 0).length + (t.featureFlags && typeof t.featureFlags === 'object' && Object.keys(t.featureFlags).length > 0 ? 1 : 0)}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] p-3">
+                  <div className="text-xs text-[var(--muted)]">Row errors from API</div>
+                  <div className="text-lg font-semibold tabular-nums">{previewErrors.length}</div>
+                </div>
+              </div>
+
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Section</TH>
+                    <TH className="text-right">Items in template</TH>
+                    <TH>What will be attempted</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {SECTIONS.map(([key, label]) => {
+                    const count = countItems(t[key]);
+                    return (
+                      <TR key={key}>
+                        <TD className="font-medium">{label}</TD>
+                        <TD className="text-right tabular-nums">{count}</TD>
+                        <TD className="text-xs text-[var(--muted)]">{count === 0 ? 'No items in this template section.' : `Apply will attempt ${count} item(s); existing records may be skipped.`}</TD>
+                      </TR>
+                    );
+                  })}
+                  <TR>
+                    <TD className="font-medium">Feature flags</TD>
+                    <TD className="text-right tabular-nums">{t.featureFlags && typeof t.featureFlags === 'object' ? Object.keys(t.featureFlags).length : 0}</TD>
+                    <TD className="text-xs text-[var(--muted)]">{t.featureFlags && typeof t.featureFlags === 'object' && Object.keys(t.featureFlags).length > 0 ? 'Flags will be applied as provided by the template.' : 'No feature flags in this template.'}</TD>
+                  </TR>
+                </TBody>
+              </Table>
+
+              <div className="mt-4 space-y-2">
+                {SECTIONS.map(([key, label]) => {
+                  const arr = t[key];
+                  if (!Array.isArray(arr) || arr.length === 0) return null;
+                  return (
+                    <details key={key} className="rounded-lg border border-[var(--border)] p-3">
+                      <summary className="cursor-pointer text-sm font-medium">{label} ({arr.length})</summary>
+                      <ul className="mt-2 list-disc pl-5 text-xs text-[var(--muted)]">
+                        {arr.map((it: any, i: number) => (
+                          <li key={i}>{typeof it === 'object' ? (it.name ?? it.code ?? it.userId ?? JSON.stringify(it)) : String(it)}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  );
+                })}
+                {t.featureFlags && typeof t.featureFlags === 'object' && Object.keys(t.featureFlags).length > 0 ? (
+                  <details className="rounded-lg border border-[var(--border)] p-3">
+                    <summary className="cursor-pointer text-sm font-medium">Feature flags ({Object.keys(t.featureFlags).length})</summary>
+                    <ul className="mt-2 list-disc pl-5 text-xs text-[var(--muted)]">
+                      {Object.entries(t.featureFlags).map(([k, v]) => <li key={k}>{k}: {String(v)}</li>)}
+                    </ul>
+                  </details>
+                ) : null}
+              </div>
+
+              {previewErrors.length > 0 ? (
+                <div className="mt-4 rounded-lg border border-[var(--danger)] bg-[var(--surface)] p-3">
+                  <div className="font-medium text-[var(--danger)]">Row errors from API</div>
+                  <ul className="mt-2 list-disc pl-5 text-sm">
+                    {previewErrors.map((e: any, i: number) => (
+                      <li key={i}>{e.item ?? `Row ${i + 1}`}: {e.message ?? 'Error'}{e.hint ? ` — ${e.hint}` : ''}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </Card>
           )}
 
           {result && (
-            <div className="border rounded p-3 space-y-2">
-              <div className="font-medium">Reconciliation</div>
-              <div className="text-sm">Refused: {result.refused}</div>
-              <table className="text-sm w-full">
-                <thead><tr><th>Entity</th><th>Created</th><th>Skipped</th></tr></thead>
-                <tbody>
-                  {Object.keys(result.created).map((k) => (
-                    <tr key={k}><td>{k}</td><td>{result.created[k]}</td><td>{result.skipped[k]}</td></tr>
+            <Card title="Apply result" subtitle="Actual outcome reported by the API after applying the template.">
+              <div className="mb-3 text-sm">Refused: <span className="tabular-nums font-medium">{result.refused}</span></div>
+              <Table>
+                <THead><TR><TH>Entity</TH><TH className="text-right">Created</TH><TH className="text-right">Skipped</TH></TR></THead>
+                <TBody>
+                  {Object.keys(result.created ?? {}).map((k) => (
+                    <TR key={k}><TD>{k}</TD><TD className="text-right tabular-nums">{result.created[k]}</TD><TD className="text-right tabular-nums">{result.skipped?.[k] ?? 0}</TD></TR>
                   ))}
-                </tbody>
-              </table>
-              {result.errors.length > 0 && (
-                <div>
-                  <div className="font-medium text-red-600">Row-level errors</div>
-                  <ul className="text-sm list-disc pl-5">
+                </TBody>
+              </Table>
+              {result.errors?.length > 0 && (
+                <div className="mt-4">
+                  <div className="font-medium text-[var(--danger)]">Row-level errors</div>
+                  <ul className="mt-2 list-disc pl-5 text-sm">
                     {result.errors.map((e, i) => <li key={i}>{e.item}: {e.message} — {e.hint}</li>)}
                   </ul>
                 </div>
               )}
-            </div>
+            </Card>
           )}
         </>
-      )}
-    </div>
-  );
-}
-
-function StructuredTemplate({ template }: { template: any }) {
-  const sections: Array<[string, any[]]> = [
-    ['Legal entities', template.legalEntities],
-    ['Work locations', template.workLocations],
-    ['Departments', template.departments],
-    ['Designations', template.designations],
-    ['Salary structures', template.salaryStructures],
-    ['Leave types', template.leaveTypes],
-    ['Shifts', template.shifts],
-    ['Holidays', template.holidays],
-    ['Statutory registrations', template.statutoryRegistrations],
-    ['Users', template.users],
-  ];
-  return (
-    <div className="space-y-2 text-sm">
-      {sections.map(([label, arr]) => (
-        <div key={label}>
-          <div className="font-medium">{label} ({Array.isArray(arr) ? arr.length : 0})</div>
-          {Array.isArray(arr) && arr.length > 0 && (
-            <ul className="pl-4 list-disc">
-              {arr.map((it, i) => <li key={i}>{typeof it === 'object' ? (it.name ?? it.code ?? it.userId ?? JSON.stringify(it)) : String(it)}</li>)}
-            </ul>
-          )}
-        </div>
-      ))}
-      {template.featureFlags && (
-        <div>
-          <div className="font-medium">Feature flags</div>
-          <ul className="pl-4 list-disc">
-            {Object.entries(template.featureFlags).map(([k, v]) => <li key={k}>{k}: {String(v)}</li>)}
-          </ul>
-        </div>
       )}
     </div>
   );

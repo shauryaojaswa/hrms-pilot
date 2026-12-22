@@ -62,14 +62,12 @@ export const NAV: NavItem[] = [
 
   // ---- Employee shell ----------------------------------------------------
   { href: '/self', label: 'Home', shell: 'employee', icon: 'home', tab: true },
-  // The destinations below are being built; until their routes exist they are
-  // not rendered (ready: false). The lane that owns app/self/** flips them on.
-  { href: '/self/payslips', label: 'Payslips', shell: 'employee', icon: 'payslips', tab: true, ready: false },
-  { href: '/self/leave', label: 'Leave', shell: 'employee', icon: 'leave', tab: true, ready: false },
-  { href: '/self/attendance', label: 'Attendance', shell: 'employee', icon: 'attendance', tab: true, ready: false },
-  { href: '/self/documents', label: 'Documents', shell: 'employee', icon: 'documents', ready: false },
-  { href: '/self/tax', label: 'Tax', shell: 'employee', icon: 'tax', ready: false },
-  { href: '/self/letters', label: 'Letters', shell: 'employee', icon: 'letters', ready: false },
+  { href: '/self/payslips', label: 'Payslips', shell: 'employee', icon: 'payslips', tab: true },
+  { href: '/self/leave', label: 'Leave', shell: 'employee', icon: 'leave', tab: true },
+  { href: '/self/attendance', label: 'Attendance', shell: 'employee', icon: 'attendance', tab: true },
+  { href: '/self/documents', label: 'Documents', shell: 'employee', icon: 'documents' },
+  { href: '/self/tax', label: 'Tax', shell: 'employee', icon: 'tax' },
+  { href: '/self/letters', label: 'Letters', shell: 'employee', icon: 'letters' },
 ];
 
 /**
@@ -108,10 +106,34 @@ export function employeeNav(): { tabs: NavItem[]; more: NavItem[] } {
   return { tabs: items.filter((item) => item.tab), more: items.filter((item) => !item.tab) };
 }
 
-/** The active link: exact for the dashboard, prefix for everything else. */
+/** The active link: exact for the pages that have their own sub-nav, prefix for the rest. */
 export function isActive(href: string, pathname: string | null): boolean {
-  if (href === '/') return pathname === '/';
+  // The dashboard and the employee home have children with their own links:
+  // "Home" must not stay lit while the person is on their payslips.
+  if (href === '/' || href === '/self') return pathname === href;
   return pathname === href || (pathname?.startsWith(href + '/') ?? false);
+}
+
+/**
+ * A role, in words.
+ *
+ * `payroll.rules.publish` is an internal capability name. A person reading
+ * their own account menu should see what they can DO, not the key the
+ * guard checks - and an unknown role shows as itself rather than as nothing.
+ */
+const ROLE_LABELS: Record<string, string> = {
+  'hr.view': 'HR (read)',
+  'hr.write': 'HR (edit)',
+  'payroll.view': 'Payroll (read)',
+  'payroll.run': 'Payroll (run)',
+  'payroll.approve': 'Payroll (approve)',
+  'payroll.export': 'Payroll (export)',
+  'payroll.bank': 'Payroll (bank payments)',
+  'payroll.rules.publish': 'Payroll (rule changes)',
+};
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role;
 }
 
 /** Which shell a path belongs to. Everything under /self is the employee's. */

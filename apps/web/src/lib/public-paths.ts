@@ -12,7 +12,7 @@
  * So the list lives here, once, and both the shell and the request wrapper use
  * it. Keep them in step; there is deliberately no second copy.
  */
-export const PUBLIC_PATHS = ['/login', '/about', '/contact', '/privacy'] as const;
+export const PUBLIC_PATHS = ['/login', '/auth/callback', '/about', '/contact', '/privacy'] as const;
 
 /** Whether a pathname is one of the public pages. */
 export function isPublicPath(pathname: string | null | undefined): boolean {

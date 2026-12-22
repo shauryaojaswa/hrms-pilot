@@ -37,6 +37,32 @@
   --neutral-border: #e4e7ec;
   --neutral-text: #667085;
 
+  /*
+    Attendance status chips: the day-grid colour language. The statuses that
+    mean something semantic reuse the trios above (PRESENT is success, ABSENT
+    is danger - #b42318, the red axe accepted, not the #d92d20 the chip
+    carried at 4.44:1). The rest have their own, because a calendar where two
+    different days are the same colour tells a payroll manager nothing.
+  */
+  --chip-weekly-off-text: #475467;
+  --chip-weekly-off-bg: #f2f4f7;
+  --chip-weekly-off-border: #d0d5dd;
+  --chip-holiday-text: #6941c6;
+  --chip-holiday-bg: #f4f3ff;
+  --chip-holiday-border: #d9d6fe;
+  --chip-lop-text: #c4320a;
+  --chip-lop-bg: #fff6ed;
+  --chip-lop-border: #f9dbaf;
+  --chip-on-duty-text: #0e7090;
+  --chip-on-duty-bg: #ecfdff;
+  --chip-on-duty-border: #a5f0fc;
+  --chip-wfh-text: #3538cd;
+  --chip-wfh-bg: #eef4ff;
+  --chip-wfh-border: #c7d7fe;
+  --chip-maternity-text: #c11574;
+  --chip-maternity-bg: #fdf2fa;
+  --chip-maternity-border: #fcceee;
+
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -232,6 +258,18 @@ body {
 
 .dialog-enter {
   animation: hrms-dialog-in var(--motion-base) var(--ease-out);
+}
+
+/*
+  An employee uses their shell with one thumb. Every control a finger can
+  reach there is at least 44px tall - the WCAG 2.2 target-size floor -
+  whatever size its operator twin happens to be. Inline links inside a
+  sentence are inline elements and are untouched by this.
+*/
+.employee-shell button,
+.employee-shell [role='button'],
+.employee-shell .btn {
+  min-height: 44px;
 }
 
 .badge {

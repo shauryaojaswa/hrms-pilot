@@ -209,7 +209,7 @@ export function EmployeeForm({
     <form onSubmit={submit} noValidate className="space-y-4">
       {serverError && <ErrorBanner message={serverError} />}
       {referenceError && (
-        <div className="rounded-lg border border-[#fedf89] bg-[#fffaeb] px-4 py-3 text-sm text-[var(--warning)]">
+        <div className="rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] px-4 py-3 text-sm text-[var(--warning-text)]">
           {referenceError}
         </div>
       )}

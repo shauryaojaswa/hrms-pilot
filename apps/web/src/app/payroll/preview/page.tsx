@@ -3,7 +3,14 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
-import { Button, Card, Badge, Skeleton, EmptyState, ErrorBanner, Field, Select, Input } from '../_components/ui';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import { Badge } from '@/components/ui/Badge';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { Field } from '@/components/ui/Field';
+import { Select } from '@/components/ui/Select';
 import { LineTable } from '../_components/LineTable';
 import { TotalsCards } from '../_components/TotalsCards';
 import type { PayrollRunResult, PayrollResult } from '../_components/types';
@@ -63,9 +70,9 @@ export default function PreviewPage() {
 
       <Card>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <Field label="Period start"><Input value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} placeholder="2026-04-01" /></Field>
-          <Field label="Period end"><Input value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} placeholder="2026-04-30" /></Field>
-          <Field label="Financial year"><Input value={financialYear} onChange={(e) => setFinancialYear(e.target.value)} placeholder="2026-27" /></Field>
+          <Field label="Period start"><input className="input" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} placeholder="2026-04-01" /></Field>
+          <Field label="Period end"><input className="input" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} placeholder="2026-04-30" /></Field>
+          <Field label="Financial year"><input className="input" value={financialYear} onChange={(e) => setFinancialYear(e.target.value)} placeholder="2026-27" /></Field>
         </div>
       </Card>
 

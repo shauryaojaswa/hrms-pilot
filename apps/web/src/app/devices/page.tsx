@@ -290,6 +290,11 @@ export default function DevicesPage() {
           </Button>
         </Card>
 
+        {active.length === 0 ? (
+          <Card title="Import a device file" subtitle="Available after a device is registered">
+            <p className="text-sm text-[var(--muted)]">Register a device first, then import its CSV here. The import uses the same gateway as live punches.</p>
+          </Card>
+        ) : (
         <Card title="Import a device file" subtitle="The CSV the device exports goes through the same gateway">
           <Select
             label="Device"
@@ -336,6 +341,7 @@ export default function DevicesPage() {
             </div>
           ) : null}
         </Card>
+        )}
       </div>
 
       <Card title="Registered devices" subtitle="A revoked device cannot post punches any more">

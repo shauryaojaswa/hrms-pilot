@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { LogOut, User as UserIcon } from 'lucide-react';
 import { AUTH_MODE, clearDevContext } from '@/lib/api';
 import { logout } from '@/lib/session.client';
+import { roleLabel } from './nav';
 import { useSession } from './SessionContext';
 
 /**
@@ -64,7 +65,7 @@ export function UserMenu() {
             <p className="truncate text-xs text-[var(--muted)]">{session.email}</p>
           ) : null}
           <p className="mt-1 text-xs text-[var(--muted)]">
-            {roles.length > 0 ? roles.join(', ') : 'roles not known to this browser'}
+            {roles.length > 0 ? roles.map(roleLabel).join(', ') : 'roles not known to this browser'}
           </p>
           <button
             type="button"

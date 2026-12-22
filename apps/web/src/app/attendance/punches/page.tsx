@@ -116,7 +116,7 @@ export default function PunchLogPage() {
       </div>
 
       <div className="card mb-4 p-4">
-        <div className="mb-3 rounded-lg border border-[#b2ddff] bg-[#eff8ff] px-4 py-3 text-sm text-[var(--accent)]">
+        <div className="mb-3 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] px-4 py-3 text-sm text-[var(--info-text)]">
           Biometric device pushes (and web check-in) land here as raw punches. Day status is computed from
           them on the attendance sheet. This log is read-only; correct a day on the sheet instead.
         </div>

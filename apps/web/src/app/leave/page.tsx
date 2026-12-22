@@ -68,6 +68,7 @@ export default function LeavePage() {
   const [savingType, setSavingType] = useState(false);
 
   const [deciding, setDeciding] = useState<{ request: Request; decision: 'approve' | 'reject' } | null>(null);
+  const [decisionReason, setDecisionReason] = useState('');
   const [decisionBusy, setDecisionBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -168,10 +169,16 @@ export default function LeavePage() {
 
   const decide = async () => {
     if (!deciding) return;
+    if (deciding.decision === 'reject' && !decisionReason.trim()) {
+      setError('A reason is required to reject a leave request.');
+      return;
+    }
     setDecisionBusy(true);
     try {
-      await api.post(`/v1/leave/requests/${deciding.request.id}/${deciding.decision}`);
+      const body = deciding.decision === 'reject' ? { reason: decisionReason.trim() } : undefined;
+      await api.post(`/v1/leave/requests/${deciding.request.id}/${deciding.decision}`, body);
       setDeciding(null);
+      setDecisionReason('');
       await load();
       if (employeeId) await loadBalances(employeeId);
     } catch (reason: unknown) {
@@ -196,8 +203,7 @@ export default function LeavePage() {
           <p className="text-sm text-[var(--muted)]">Types, balances and requests - the leave payroll pays for.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" onClick={() => setTypeOpen(true)}>New leave type</Button>
-          <Button onClick={openApply} disabled={types.length === 0}>Raise a request</Button>
+          <Button onClick={openApply} disabled={types.length === 0} disabledReason={types.length === 0 ? 'Create a leave type first.' : undefined}>Raise a request</Button>
         </div>
       </div>
 
@@ -220,7 +226,7 @@ export default function LeavePage() {
             <Card
               title="Leave types"
               subtitle="What can be taken, and how much"
-              actions={<Button variant="secondary" size="sm" onClick={() => setTypeOpen(true)}>New</Button>}
+              actions={<Button variant="secondary" size="sm" onClick={() => setTypeOpen(true)}>New leave type</Button>}
             >
               {types.length === 0 ? (
                 <EmptyState
@@ -285,7 +291,7 @@ export default function LeavePage() {
           <Card
             title="Requests"
             subtitle="Approve or reject a pending request here"
-            actions={<Button variant="secondary" size="sm" onClick={openApply} disabled={types.length === 0}>Raise a request</Button>}
+            actions={undefined}
           >
             {requests.length === 0 ? (
               <EmptyState
@@ -296,7 +302,7 @@ export default function LeavePage() {
             ) : (
               <Table>
                 <THead>
-                  <TR><TH>Employee</TH><TH>Type</TH><TH>Days</TH><TH>Period</TH><TH>Status</TH><TH><span className="sr-only">Actions</span></TH></TR>
+                  <TR><TH>Employee</TH><TH>Type</TH><TH>Days</TH><TH>Period</TH><TH>Status</TH><TH>Reason</TH><TH><span className="sr-only">Actions</span></TH></TR>
                 </THead>
                 <TBody>
                   {requests.map((r) => (
@@ -306,6 +312,7 @@ export default function LeavePage() {
                       <TD className="tabular-nums">{r.days}</TD>
                       <TD className="whitespace-nowrap text-xs">{formatDate(r.start_date)} – {formatDate(r.end_date)}</TD>
                       <TD><StatusBadge status={r.status} /></TD>
+                      <TD className="text-xs text-[var(--muted)]">{r.reason || '—'}</TD>
                       <TD>
                         {r.status === 'PENDING' ? (
                           <div className="flex gap-2">
@@ -387,16 +394,35 @@ export default function LeavePage() {
       </Modal>
 
       <ConfirmDialog
-        open={deciding !== null}
-        title={deciding?.decision === 'approve' ? 'Approve this request?' : 'Reject this request?'}
-        message={deciding?.decision === 'approve'
-          ? `Approving writes paid-leave attendance for ${formatDate(deciding?.request.start_date)} – ${formatDate(deciding?.request.end_date)} and takes ${deciding?.request.days} day(s) from the balance.`
-          : 'The request is marked rejected and the balance is untouched.'}
-        confirmLabel={deciding?.decision === 'approve' ? 'Approve' : 'Reject'}
+        open={deciding?.decision === 'approve'}
+        title="Approve this request?"
+        message={deciding ? `Approving writes paid-leave attendance for ${formatDate(deciding.request.start_date)} to ${formatDate(deciding.request.end_date)} and takes ${deciding.request.days} day(s) from the balance.` : ''}
+        confirmLabel="Approve"
         loading={decisionBusy}
         onConfirm={() => void decide()}
-        onCancel={() => setDeciding(null)}
+        onCancel={() => { setDeciding(null); setDecisionReason(''); }}
       />
+      <Modal
+        open={deciding?.decision === 'reject'}
+        title="Reject this request?"
+        onClose={() => { setDeciding(null); setDecisionReason(''); }}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => { setDeciding(null); setDecisionReason(''); }}>Cancel</Button>
+            <Button variant="danger" loading={decisionBusy} disabled={!decisionReason.trim()} onClick={() => void decide()}>
+              Reject request
+            </Button>
+          </>
+        }
+      >
+        <p className="mb-3 text-sm text-[var(--muted)]">The request is marked rejected and the balance is untouched. A reason is required.</p>
+        <Field
+          label="Reason for rejection"
+          value={decisionReason}
+          onChange={(e) => setDecisionReason(e.target.value)}
+          placeholder="Explain why this request is rejected"
+        />
+      </Modal>
     </div>
   );
 }

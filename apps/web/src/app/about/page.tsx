@@ -5,13 +5,44 @@
  * they must render with no JavaScript at all: the entry page is server
  * rendered, and the content is real - what the product does, who runs it and
  * how it treats data.
+ *
+ * They are also the agent surface: the prose is complete, the links are real,
+ * and the Markdown negotiation at the edge (middleware.ts) depends on the
+ * response staying a plain server render. Do not turn these into client
+ * components.
  */
-const SITE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://d2fra7jilxrhj8.cloudfront.net';
+const PROSE =
+  'mx-auto max-w-3xl px-6 py-12 text-sm leading-relaxed text-[var(--text)] ' +
+  '[&_h1]:text-2xl [&_h1]:font-semibold ' +
+  '[&_h2]:mt-8 [&_h2]:text-lg [&_h2]:font-semibold ' +
+  '[&_p]:mt-3 [&_p]:max-w-[75ch] ' +
+  '[&_ul]:mt-3 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5 ' +
+  '[&_li]:max-w-[75ch] ' +
+  '[&_a]:text-[var(--accent)] [&_a]:underline ' +
+  '[&_strong]:font-semibold';
+
+function TrustStrip() {
+  return (
+    <div className="mt-5 flex flex-wrap gap-2 text-xs">
+      {['Your data stays in India', 'Maker-checker on every payment', 'Every rupee traceable'].map(
+        (line) => (
+          <span
+            key={line}
+            className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[var(--muted)]"
+          >
+            {line}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
 
 export default function AboutPage() {
   return (
-    <main style={{ maxWidth: '52rem', margin: '0 auto', padding: '3rem 1.5rem', lineHeight: 1.6 }}>
+    <main className={PROSE}>
       <h1>About HRMS</h1>
+      <TrustStrip />
 
       <p>
         HRMS is a multi-tenant Human Resources Management System and payroll
@@ -37,8 +68,9 @@ export default function AboutPage() {
           employee has no attendance for the period: presence is never assumed.
         </li>
         <li>
-          <strong>Employee self-service and manager approvals,</strong> with
-          leave balances and tax declarations on the employee side.
+          <strong>Employee self-service and manager approvals.</strong> An
+          employee sees their own profile, payslips, leave requests, documents
+          and letters; a manager approves for their direct reports.
         </li>
         <li>
           <strong>Reconciliation and compliance.</strong> A workspace compares

@@ -30,14 +30,12 @@ type Report = {
 };
 
 export default function ValidationPage() {
-  // The shell owns the month - the top bar's selector is the one source of
-  // truth. This page used to keep its own free-text YYYY-MM input, which
-  // could disagree with the bar and accepted "13" or "abc".
   const { period, setPeriod, year, month } = usePeriod();
   const [report, setReport] = useState<Report | null>(null);
   const [history, setHistory] = useState<Report[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'findings' | 'history'>('findings');
 
   const run = async () => {
     setLoading(true); setError(null);
@@ -54,6 +52,7 @@ export default function ValidationPage() {
     try {
       const h: any = await api.get('/v1/validation/reports');
       setHistory(Array.isArray(h) ? h : h?.items ?? []);
+      setTab('history');
     } catch (e: any) { setError(e?.message ?? 'Failed'); }
   };
 
@@ -62,17 +61,18 @@ export default function ValidationPage() {
       <h1 className="text-xl font-semibold">Pre-flight validation</h1>
       {error && <ErrorBanner message={error} />}
       <Card>
-        <div className="flex gap-2 mb-2 items-end">
-          {/* The same month picker as the top bar, bound to the same state,
-              and the action names the month so a check cannot be mistaken
-              for another month's. */}
+        <div className="flex gap-2 mb-2 items-end flex-wrap">
           <MonthPicker value={period} onChange={setPeriod} ariaLabel="Validation month" />
           <Button onClick={run} disabled={loading}>Check {monthLabel(year, month)}</Button>
-          <Button onClick={loadHistory}>History</Button>
+          <Button variant="secondary" onClick={loadHistory}>History</Button>
         </div>
       </Card>
+      <div className="flex gap-2 border-b border-[var(--border)]">
+        <button type="button" className={`px-3 py-1.5 text-sm ${tab === 'findings' ? 'border-b-2 border-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]'}`} onClick={() => setTab('findings')}>Findings</button>
+        <button type="button" className={`px-3 py-1.5 text-sm ${tab === 'history' ? 'border-b-2 border-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]'}`} onClick={() => setTab('history')}>History</button>
+      </div>
       {loading && <Skeleton className="h-12" />}
-      {report && (
+      {tab === 'findings' && report && (
         <>
           <Card>
             <h2 className="font-medium mb-2">Summary</h2>
@@ -83,43 +83,54 @@ export default function ValidationPage() {
               ))}
             </ul>
           </Card>
-          <Card>
-            <h2 className="font-medium mb-2">Findings by employee</h2>
-            {report.findings.length === 0 ? <EmptyState title="Nothing to fix" /> : (
-              <table className="table">
-                <thead><tr><th>Employee</th><th>Severity</th><th>Code</th><th>What is wrong</th><th>What to do</th></tr></thead>
-                <tbody>
-                  {report.findings.map((f, i) => (
-                    <tr key={i}>
-                      <td>{f.employeeCode ?? '-'}</td>
-                      <td><Badge>{f.severity}</Badge></td>
-                      <td>{f.code}</td>
-                      <td>{f.message}</td>
-                      <td>{f.action}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </Card>
+          {(['BLOCKER','WARNING'] as const).map((sev) => {
+            const fs = report.findings.filter((f) => f.severity === sev);
+            if (fs.length === 0) return null;
+            return (
+              <Card key={sev}>
+                <h2 className="font-medium mb-2">{sev === 'BLOCKER' ? 'Blockers' : 'Warnings'} ({fs.length})</h2>
+                <table className="table">
+                  <thead><tr><th>Employee</th><th>Code</th><th>What is wrong</th><th>What to do</th><th></th></tr></thead>
+                  <tbody>
+                    {fs.map((f, i) => (
+                      <tr key={i}>
+                        <td>{f.employeeCode ?? '-'}</td>
+                        <td>{f.code}</td>
+                        <td>{f.message}</td>
+                        <td>{f.action}</td>
+                        <td>
+                          {f.employeeId ? (
+                            <a className="text-xs text-[var(--accent)] underline" href={`/employees/${f.employeeId}`}>Open resolver</a>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </Card>
+            );
+          })}
+          {report.findings.length === 0 && <EmptyState title="Nothing to fix" />}
         </>
       )}
-      {history.length > 0 && (
+      {tab === 'history' && (
         <Card>
           <h2 className="font-medium mb-2">Stored reports</h2>
-          <table className="table">
-            <thead><tr><th>Period</th><th>Run at</th><th>Ready</th><th>Findings</th></tr></thead>
-            <tbody>
-              {history.map((h) => (
-                <tr key={h.reportId}>
-                  <td>{h.period}</td>
-                  <td>{h.runAt}</td>
-                  <td>{h.summary?.readyCount}</td>
-                  <td>{h.findings?.length ?? 0}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {history.length === 0 ? <EmptyState title="No stored reports" /> : (
+            <table className="table">
+              <thead><tr><th>Period</th><th>Run at</th><th>Ready</th><th>Findings</th></tr></thead>
+              <tbody>
+                {history.map((h) => (
+                  <tr key={h.reportId}>
+                    <td>{h.period}</td>
+                    <td>{h.runAt}</td>
+                    <td>{h.summary?.readyCount}</td>
+                    <td>{h.findings?.length ?? 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </Card>
       )}
     </div>

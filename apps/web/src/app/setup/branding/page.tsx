@@ -177,16 +177,42 @@ export default function BrandingPage() {
               onChange={(event) => choose(event.target.files?.[0])}
             />
             {preview ? (
-              <div className="flex items-center gap-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={preview.url}
-                  alt="The chosen logo"
-                  className="h-12 max-h-12 w-auto max-w-[160px] rounded border border-[var(--border)] bg-white object-contain p-1"
-                />
-                <span className="text-xs text-[var(--muted)]">
-                  {preview.name} &middot; {Math.round(preview.size / 1024)} KB
-                </span>
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={preview.url}
+                    alt="The chosen logo"
+                    className="h-12 max-h-12 w-auto max-w-[160px] rounded border border-[var(--border)] bg-white object-contain p-1"
+                  />
+                  <span className="text-xs text-[var(--muted)]">
+                    {preview.name} &middot; {Math.round(preview.size / 1024)} KB
+                  </span>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+                    <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-[var(--muted)]">Shell preview</div>
+                    <div className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-white px-3 py-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={preview.url} alt="" aria-hidden="true" className="h-6 w-auto max-w-[120px] object-contain" />
+                      <span className="text-sm font-medium text-[var(--text)]">{branding?.tenantName ?? 'Your company'}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+                    <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-[var(--muted)]">Payslip preview</div>
+                    <div className="rounded-md border border-[var(--border)] bg-white p-3">
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={preview.url} alt="" aria-hidden="true" className="h-8 w-auto max-w-[120px] object-contain" />
+                        <div className="text-right text-[10px] text-[var(--muted)]">
+                          <div className="font-medium text-[var(--text)]">{branding?.tenantName ?? 'Your company'}</div>
+                          <div>Payslip (sample)</div>
+                        </div>
+                      </div>
+                      <div className="mt-2 text-[10px] text-[var(--muted)]">Employee name · Month · Net pay</div>
+                    </div>
+                  </div>
+                </div>
               </div>
             ) : null}
             <div className="flex items-center gap-2">

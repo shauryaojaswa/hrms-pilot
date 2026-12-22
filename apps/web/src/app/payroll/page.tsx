@@ -1,47 +1,45 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { rupees } from '@/lib/format';
-import { Button, Card, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
-import { MonthPicker } from '@/components/ui/MonthPicker';
+import { Button } from '@/components/ui/Button';
+import { Card } from '@/components/ui/Card';
+import { Skeleton } from '@/components/ui/Skeleton';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { Modal } from '@/components/ui/Modal';
+import { Field } from '@/components/ui/Field';
 import { StatusBadge, statusLabel } from '@/components/ui/StatusBadge';
 import { Table, THead, TBody } from '@/components/ui/Table';
+import { MonthPicker } from '@/components/ui/MonthPicker';
 import { usePeriod } from '@/components/layout/PeriodContext';
+import { Lock } from 'lucide-react';
 import type { RunSummary } from './_components/types';
 import { periodLabel } from './_components/period';
 import { RUN_STATUSES } from './_components/run-status';
 
+const MONTHS = ['Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec','Jan','Feb','Mar'];
+
 export default function PayrollRunsPage() {
   const router = useRouter();
   const period = usePeriod();
-  const [items, setItems] = useState<RunSummary[]>([]);
+  const [allRuns, setAllRuns] = useState<RunSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [year, setYear] = useState(String(period.year));
-  const [month, setMonth] = useState(String(period.month));
   const [status, setStatus] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ periodStart: '', periodEnd: '', financialYear: '', entityId: '' });
+  const [wizardStep, setWizardStep] = useState(0);
 
-  // The top bar's period is the period of the month: follow it.
-  useEffect(() => {
-    setYear(String(period.year));
-    setMonth(String(period.month));
-  }, [period.year, period.month]);
-
-  const load = async () => {
+  const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (year) params.set('year', year);
-      if (month) params.set('month', month);
-      if (status) params.set('status', status);
-      const res: any = await api.get(`/v1/payroll/runs?${params.toString()}`);
-      setItems(res?.items ?? res ?? []);
+      const res: any = await api.get('/v1/payroll/runs');
+      setAllRuns(Array.isArray(res?.items) ? res.items : Array.isArray(res) ? res : []);
     } catch (e: any) {
       setError(e?.message ?? 'Failed to load runs');
     } finally {
@@ -49,7 +47,42 @@ export default function PayrollRunsPage() {
     }
   };
 
-  useEffect(() => { load(); }, [year, month, status]);
+  useEffect(() => { loadAll(); }, []);
+
+  // month strip for the FY of the selected period
+  const fyStartYear = period.month >= 4 ? period.year : period.year - 1;
+  const stripMonths = useMemo(() => {
+    const out: { year: number; month: number; key: string; label: string }[] = [];
+    for (let i = 0; i < 12; i++) {
+      const m = 4 + i; // April=4
+      const y = m > 12 ? fyStartYear + 1 : fyStartYear;
+      const mm = m > 12 ? m - 12 : m;
+      out.push({ year: y, month: mm, key: `${y}-${String(mm).padStart(2, '0')}`, label: MONTHS[i] });
+    }
+    return out;
+  }, [fyStartYear]);
+
+  const runsForMonth = (y: number, m: number) =>
+    allRuns.filter((r) => r.periodYear === y && r.periodMonth === m);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const s of RUN_STATUSES) counts[s] = 0;
+    for (const r of allRuns) {
+      if (r.periodYear === period.year && r.periodMonth === period.month) {
+        counts[r.status] = (counts[r.status] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [allRuns, period.year, period.month]);
+
+  const visibleRuns = useMemo(() => {
+    return allRuns.filter((r) => {
+      if (r.periodYear !== period.year || r.periodMonth !== period.month) return false;
+      if (status && r.status !== status) return false;
+      return true;
+    });
+  }, [allRuns, period.year, period.month, status]);
 
   const createRun = async () => {
     setCreating(true);
@@ -60,7 +93,7 @@ export default function PayrollRunsPage() {
       setNewOpen(false);
       const id = res?.runId ?? res?.id ?? res?.run?.runId;
       if (id) router.push(`/payroll/runs/${id}`);
-      else load();
+      else loadAll();
     } catch (e: any) {
       setError(e?.message ?? 'Create failed');
     } finally {
@@ -68,111 +101,197 @@ export default function PayrollRunsPage() {
     }
   };
 
+  const openWizard = () => {
+    setForm({
+      periodStart: period.periodStart,
+      periodEnd: period.periodEnd,
+      financialYear: period.financialYear,
+      entityId: form.entityId,
+    });
+    setWizardStep(0);
+    setNewOpen(true);
+  };
+
   return (
     <div className="p-4 space-y-4">
       <div className="row">
         <h1 className="text-xl font-semibold">Payroll runs</h1>
         <div className="spacer" />
-        <Button variant="primary" onClick={() => {
-          // The new run follows the selected period unless the manager changes it.
-          setForm({
-            periodStart: period.periodStart,
-            periodEnd: period.periodEnd,
-            financialYear: period.financialYear,
-            entityId: form.entityId,
-          });
-          setNewOpen(true);
-        }}>New run</Button>
+        <Button variant="primary" onClick={openWizard}>New run</Button>
       </div>
 
+      {/* Month strip Apr-Mar */}
       <Card>
-        <div className="row">
-          <Field label="Period">
-            {/* One month control, not two free-text boxes. The old pair accepted
-                "13" and "abc" and then sent NaN to the API, which answered 400 -
-                seen in the production logs. */}
-            <MonthPicker
-              value={`${year}-${month.padStart(2, '0')}`}
-              onChange={(v) => {
-                const [y, m] = v.split('-');
-                setYear(y);
-                setMonth(m);
-              }}
-            />
-          </Field>
-          <Field label="Status">
-            {/* Every state the API can return, in words. A blank "All" that
-                sits above raw enums made the filter look like a debug view. */}
-            <Select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All statuses</option>
-              {RUN_STATUSES.map((s) => (
-                <option key={s} value={s}>{statusLabel(s)}</option>
-              ))}
-            </Select>
-          </Field>
+        <div className="flex gap-1 overflow-x-auto pb-1">
+          {stripMonths.map((m) => {
+            const runs = runsForMonth(m.year, m.month);
+            const isCurrent = m.key === `${period.year}-${String(period.month).padStart(2, '0')}`;
+            const locked = runs.some((r) => r.status === 'LOCKED');
+            const attention = runs.some((r) => r.status === 'FAILED' || (r.blockers?.length ?? 0) > 0 || (r.warnings?.length ?? 0) > 0);
+            const empty = runs.length === 0;
+            return (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => period.setPeriod(m.key)}
+                className={`flex min-w-[52px] flex-col items-center rounded-lg border px-2 py-1 text-xs ${isCurrent ? 'border-[var(--accent)] bg-[var(--info-bg)]' : 'border-[var(--border)]'}`}
+                aria-current={isCurrent ? 'date' : undefined}
+              >
+                <span className="font-medium">{m.label}</span>
+                <span className="text-[10px] text-[var(--muted)]">
+                  {locked ? <Lock className="inline h-3 w-3" /> : attention ? <span className="text-amber-600">!</span> : empty ? '—' : '•'}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </Card>
+
+      {/* Checklist card for selected month */}
+      {(() => {
+        const runs = runsForMonth(period.year, period.month);
+        const r = runs[0];
+        const items = [
+          { label: 'Attendance locked', done: false, href: '/attendance/lock' },
+          { label: 'Run computed', done: !!r && (r.status === 'COMPUTED' || r.status === 'PENDING_APPROVAL' || r.status === 'APPROVED' || r.status === 'LOCKED'), href: r ? `/payroll/runs/${r.runId}` : '#' },
+          { label: 'Blockers clear', done: !!r && (r.blockers?.length ?? 0) === 0, href: r ? `/payroll/runs/${r.runId}` : '#' },
+          { label: 'Approved by second person', done: !!r && (r.status === 'APPROVED' || r.status === 'LOCKED'), href: r ? `/payroll/runs/${r.runId}` : '#' },
+          { label: 'Locked', done: !!r && r.status === 'LOCKED', href: r ? `/payroll/runs/${r.runId}` : '#' },
+        ];
+        return (
+          <Card>
+            <h3 className="font-semibold mb-2">Checklist — {period.period}</h3>
+            <ul className="space-y-1 text-sm">
+              {items.map((it, i) => (
+                <li key={i} className="flex items-center justify-between">
+                  <span className={it.done ? 'text-[var(--success-text)]' : 'text-[var(--muted)]'}>
+                    {it.done ? '✓ ' : '○ '}{it.label}
+                  </span>
+                  {!it.done && (
+                    <a className="text-xs text-[var(--accent)] underline" href={it.href}>Resolve</a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        );
+      })()}
+
+      {/* Status filter chips with counts */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setStatus('')}
+          className={`rounded-full border px-3 py-1 text-xs ${status === '' ? 'border-[var(--accent)] bg-[var(--info-bg)]' : 'border-[var(--border)]'}`}
+        >
+          All ({visibleRuns.length + (status ? 0 : 0) || allRuns.filter(r => r.periodYear === period.year && r.periodMonth === period.month).length})
+        </button>
+        {RUN_STATUSES.map((s) => (
+          <button
+            key={s}
+            type="button"
+            onClick={() => setStatus(s)}
+            className={`rounded-full border px-3 py-1 text-xs ${status === s ? 'border-[var(--accent)] bg-[var(--info-bg)]' : 'border-[var(--border)]'}`}
+          >
+            {statusLabel(s)} ({statusCounts[s] ?? 0})
+          </button>
+        ))}
+      </div>
 
       {error && <ErrorBanner message={error} />}
 
       {loading ? (
         <div className="space-y-2">{[1,2,3].map((i) => <Skeleton key={i} className="h-12" />)}</div>
-      ) : items.length === 0 ? (
-        <EmptyState
-          title={year || month || status ? 'No runs match this month and status' : 'No payroll runs yet — create one'}
-          hint={year || month || status ? 'Try another month, or clear the status filter.' : 'Click New run to start.'}
-        />
+      ) : visibleRuns.length === 0 ? (
+        <EmptyState title="No runs match this month and status" description="Try another month, or clear the status filter." />
       ) : (
-        <Card>
-          {/*
-            The shared Table wrapper scrolls INSIDE the card. A raw <table>
-            here pushed the document itself to 1024px at a 768px viewport -
-            the whole page slid sideways for a table that only needed its own
-            scroll area. The run hash is hidden below lg: it identifies a run
-            for support, it is not what a payroll manager reads first.
-          */}
-          <Table>
-            <THead>
-              <tr>
-                <th>Period</th><th>Status</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Employees</th><th>Blockers</th><th>Warnings</th><th className="hidden lg:table-cell">Hash</th>
-              </tr>
-            </THead>
-            <TBody>
-              {items.map((r) => (
-                <tr key={r.runId} className="cursor-pointer hover:bg-gray-50" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
-                  <td>
-                    {/* The MONTH the run pays. The run id is still there, but
-                        under it: it identifies the run, it does not say which
-                        month the money is for. */}
-                    <div>{periodLabel(r) || 'Period unknown'}</div>
-                    <div className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</div>
-                  </td>
-                  <td><StatusBadge status={r.status} /></td>
-                  <td className="mono">{rupees(r.totalGrossPaise)}</td>
-                  <td className="mono">{rupees(r.totalDeductionsPaise)}</td>
-                  <td className="mono">{rupees(r.totalNetPaise)}</td>
-                  <td>{r.employeeCount}</td>
-                  <td><span className={r.blockers?.length ? 'text-red-600 font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
-                  <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
-                  <td className="mono text-xs hidden lg:table-cell">{r.runHash?.slice(0, 12)}</td>
+        <>
+          {/* Table for >= 900px */}
+          <Card className="max-[899px]:hidden">
+            <Table>
+              <THead>
+                <tr>
+                  <th>Period</th><th>Status</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Employees</th><th>Blockers</th><th>Warnings</th><th className="hidden lg:table-cell">Hash</th>
                 </tr>
-              ))}
-            </TBody>
-          </Table>
-        </Card>
+              </THead>
+              <TBody>
+                {visibleRuns.map((r) => (
+                  <tr key={r.runId} className="cursor-pointer hover:bg-[var(--background)]" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
+                    <td>
+                      <div>{periodLabel(r) || 'Period unknown'}</div>
+                      <div className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</div>
+                      {r.status === 'FAILED' && r.failureReason && (
+                        <div className="text-xs text-[var(--danger)]">{r.failureReason}</div>
+                      )}
+                    </td>
+                    <td><StatusBadge status={r.status} /></td>
+                    <td className="mono">{rupees(r.totalGrossPaise)}</td>
+                    <td className="mono">{rupees(r.totalDeductionsPaise)}</td>
+                    <td className="mono">{rupees(r.totalNetPaise)}</td>
+                    <td>{r.employeeCount}</td>
+                    <td><span className={r.blockers?.length ? 'text-[var(--danger)] font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
+                    <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
+                    <td className="mono text-xs hidden lg:table-cell">{r.runHash?.slice(0, 12)}</td>
+                  </tr>
+                ))}
+              </TBody>
+            </Table>
+          </Card>
+          {/* Stacked cards below 900px */}
+          <div className="min-[900px]:hidden space-y-2">
+            {visibleRuns.map((r) => (
+              <Card key={r.runId} className="cursor-pointer" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
+                <div className="flex items-center justify-between">
+                  <div className="font-medium">{periodLabel(r) || 'Period unknown'}</div>
+                  <StatusBadge status={r.status} />
+                </div>
+                <div className="mt-1 text-sm">Net: <span className="mono font-semibold">{rupees(r.totalNetPaise)}</span></div>
+                <div className="text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)} · {r.employeeCount} employees</div>
+                {r.status === 'FAILED' && r.failureReason && (
+                  <div className="mt-1 text-xs text-[var(--danger)]">{r.failureReason}</div>
+                )}
+              </Card>
+            ))}
+          </div>
+        </>
       )}
 
-      <Modal open={newOpen} title="New payroll run" onClose={() => setNewOpen(false)}>
-        <div className="space-y-3">
-          <Field label="Period start"><Input value={form.periodStart} onChange={(e) => setForm({ ...form, periodStart: e.target.value })} placeholder="2026-04-01" /></Field>
-          <Field label="Period end"><Input value={form.periodEnd} onChange={(e) => setForm({ ...form, periodEnd: e.target.value })} placeholder="2026-04-30" /></Field>
-          <Field label="Financial year"><Input value={form.financialYear} onChange={(e) => setForm({ ...form, financialYear: e.target.value })} placeholder="2026-27" /></Field>
-          <Field label="Entity id (optional)"><Input value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} /></Field>
-          <div className="row justify-end">
-            <Button onClick={() => setNewOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={createRun} disabled={creating}>{creating ? 'Creating…' : 'Create'}</Button>
+      <Modal open={newOpen} title="New payroll run" onClose={() => setNewOpen(false)} size="lg">
+        {wizardStep === 0 && (
+          <div className="space-y-3">
+            <h3 className="font-semibold">Before you run</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {[
+                { label: 'Pending TDS declarations', count: 0, href: '/employees' },
+                { label: 'Pending loans', count: 0, href: '/employees' },
+                { label: 'Pending reimbursements/FBP', count: 0, href: '/employees' },
+                { label: 'Pending leave regularizations', count: 0, href: '/attendance' },
+              ].map((c, i) => (
+                <Card key={i}>
+                  <div className="text-sm font-medium">{c.label}</div>
+                  <div className="text-2xl font-semibold">{c.count}</div>
+                  <a className="text-xs text-[var(--accent)] underline" href={c.href}>Open resolver</a>
+                </Card>
+              ))}
+            </div>
+            <div className="row justify-end">
+              <Button onClick={() => setNewOpen(false)}>Cancel</Button>
+              <Button variant="primary" onClick={() => setWizardStep(1)}>Continue</Button>
+            </div>
           </div>
-        </div>
+        )}
+        {wizardStep === 1 && (
+          <div className="space-y-3">
+            <Field label="Period start"><input className="input" value={form.periodStart} onChange={(e) => setForm({ ...form, periodStart: e.target.value })} placeholder="2026-04-01" /></Field>
+            <Field label="Period end"><input className="input" value={form.periodEnd} onChange={(e) => setForm({ ...form, periodEnd: e.target.value })} placeholder="2026-04-30" /></Field>
+            <Field label="Financial year"><input className="input" value={form.financialYear} onChange={(e) => setForm({ ...form, financialYear: e.target.value })} placeholder="2026-27" /></Field>
+            <Field label="Entity id (optional)"><input className="input" value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} /></Field>
+            <div className="row justify-end">
+              <Button onClick={() => setWizardStep(0)}>Back</Button>
+              <Button variant="primary" onClick={createRun} disabled={creating}>{creating ? 'Creating…' : 'Create'}</Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

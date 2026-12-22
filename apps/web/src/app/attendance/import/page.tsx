@@ -145,6 +145,23 @@ export default function AttendanceImportPage() {
   const updated = Number(result?.updated ?? 0);
   const duplicates = Number(result?.duplicates ?? 0);
   const rejected = Number(result?.rejected ?? errors.length);
+  const coverage = (result as any)?.coverage ?? (result as any)?.coverageSummary ?? null;
+
+  const downloadErrors = useCallback(() => {
+    if (errors.length === 0) return;
+    const header = ['row', 'employee_code', 'message'];
+    const lines = errors.map((e) => [e.row ?? e.line ?? '', e.employeeCode ?? e.employee_code ?? '', e.message ?? e.error ?? JSON.stringify(e)]);
+    const csv = [header, ...lines].map((r) => r.map((v) => "").join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'attendance-import-errors.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [errors]);
 
   return (
     <div>
@@ -153,6 +170,9 @@ export default function AttendanceImportPage() {
         <p className="text-sm text-[var(--muted)]">
           Upload a CSV or an Excel workbook of day rows. Re-importing the same file is safe: existing
           rows come back as duplicates, and a corrected cell is written over the old one.
+        </p>
+        <p className="mt-2 text-sm text-[var(--warning-text)]">
+          A typo in an employee code never creates an employee. Rows with an unknown employee code are rejected and reported.
         </p>
       </div>
 
@@ -176,6 +196,29 @@ export default function AttendanceImportPage() {
             <p className="mt-3 text-xs text-[var(--muted)]">
               Ignored column{header.unknown.length > 1 ? 's' : ''}: {header.unknown.join(', ')}.
             </p>
+          ) : null}
+          {file && header ? (
+            <div className="mt-4 rounded-lg border border-[var(--border)] p-3">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">Column mapping (preview)</div>
+              {header.headers.length === 0 ? (
+                <p className="mt-2 text-xs text-[var(--muted)]">Workbook headers are checked by the server when you import. Use the template to ensure columns match.</p>
+              ) : (
+                <ul className="mt-2 space-y-1 text-xs">
+                  {COLUMNS.map((col) => {
+                    const found = header.headers.includes(col.name);
+                    return (
+                      <li key={col.name} className="flex items-center justify-between gap-2">
+                        <span className="mono">{col.name}</span>
+                        <span className={found ? 'text-[var(--success-text)]' : col.required ? 'text-[var(--danger)]' : 'text-[var(--muted)]'}>
+                          {found ? 'Found in file' : col.required ? 'Missing (required)' : 'Not found (optional)'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <p className="mt-2 text-xs text-[var(--muted)]">Mapping is by column name. Unknown employee codes are rejected; they never create employees.</p>
+            </div>
           ) : null}
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -253,8 +296,22 @@ export default function AttendanceImportPage() {
             </p>
           ) : null}
 
+          {coverage ? (
+            <p className="mb-3 text-xs text-[var(--muted)]">
+              Coverage: {typeof coverage === 'string' ? coverage : JSON.stringify(coverage)}
+            </p>
+          ) : (
+            <p className="mb-3 text-xs text-[var(--muted)]">
+              Coverage: review the rejected rows and source file to confirm every expected day was present. The import does not create missing employees.
+            </p>
+          )}
+
           {errors.length > 0 ? (
-            <Card title="Rejected rows" subtitle="Each row is rejected on its own; the rest of the file still imported">
+            <Card
+              title="Rejected rows"
+              subtitle="Each row is rejected on its own; the rest of the file still imported"
+              actions={<Button variant="secondary" size="sm" onClick={downloadErrors}>Download row errors</Button>}
+            >
               <Table>
                 <THead>
                   <TR>

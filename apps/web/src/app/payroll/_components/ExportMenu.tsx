@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { api } from '@/lib/api';
-import { Button } from './ui';
+import { Button } from '@/components/ui/Button';
 import { TDS_EXPORT_NOTE, tdsExportLabel, type TdsFormSummary } from './tds-label';
 
 const EXPORTS = [

@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -27,6 +27,32 @@ import { Pagination } from '@/components/ui/Pagination';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 
 const PAGE_SIZE = 20;
+const DENSITY_KEY = 'hrms:employees:density';
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return (parts[0]![0] + parts[parts.length - 1]![0]).toUpperCase();
+}
+
+function Avatar({ name }: { name: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--info-bg)] text-[11px] font-semibold text-[var(--info-text)]"
+    >
+      {initials(name)}
+    </span>
+  );
+}
+
+type Density = 'comfortable' | 'compact';
+
+function readDensity(): Density {
+  if (typeof window === 'undefined') return 'comfortable';
+  return window.localStorage.getItem(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable';
+}
 
 export default function EmployeesPage() {
   const router = useRouter();
@@ -36,6 +62,7 @@ export default function EmployeesPage() {
   const [locationId, setLocationId] = useState('');
   const [page, setPage] = useState(1);
   const [reloadTick, setReloadTick] = useState(0);
+  const [density, setDensity] = useState<Density>('comfortable');
 
   const [data, setData] = useState<ListResponse<Employee> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -48,6 +75,10 @@ export default function EmployeesPage() {
   const [ctcById, setCtcById] = useState<Record<string, string | null>>({});
   const requestedCtc = useRef<Set<string>>(new Set());
   const inflightCtc = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setDensity(readDensity());
+  }, []);
 
   useEffect(() => {
     api
@@ -138,6 +169,18 @@ export default function EmployeesPage() {
     setLocationId('');
   };
 
+  const toggleDensity = () => {
+    setDensity((current) => {
+      const next = current === 'comfortable' ? 'compact' : 'comfortable';
+      try {
+        window.localStorage.setItem(DENSITY_KEY, next);
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  };
+
   const items = data?.items ?? [];
 
   return (
@@ -147,6 +190,14 @@ export default function EmployeesPage() {
         subtitle={data ? `${data.total} employee${data.total === 1 ? '' : 's'}` : 'Employee master'}
         actions={
           <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={toggleDensity}
+              aria-pressed={density === 'compact'}
+              title={density === 'compact' ? 'Switch to comfortable density' : 'Switch to compact density'}
+            >
+              {density === 'compact' ? 'Comfortable view' : 'Compact view'}
+            </Button>
             <Button variant="secondary" onClick={() => router.push('/employees/import')}>
               Import
             </Button>
@@ -195,13 +246,88 @@ export default function EmployeesPage() {
         <ErrorBanner message={error} onRetry={() => setReloadTick((tick) => tick + 1)} />
       )}
 
-      <Card>
-        <Table>
+      <Card className="md:hidden">
+        {loading ? (
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, index) => (
+              <div key={`mobile-skeleton-${index}`} className="rounded-lg border border-[var(--border)] p-3">
+                <Skeleton className="h-4 w-40" />
+                <Skeleton className="mt-2 h-3 w-24" />
+              </div>
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <EmptyState
+            title={hasFilters ? 'No employees match' : 'No employees yet'}
+            description={
+              hasFilters
+                ? 'Try a different search or clear the filters.'
+                : 'Add the first employee to start payroll.'
+            }
+            action={
+              hasFilters ? (
+                <Button variant="secondary" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => router.push('/employees/new')}>
+                  Add employee
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <ul className="space-y-3">
+            {items.map((employee) => {
+              const ctc = ctcById[employee.id];
+              return (
+                <li key={employee.id}>
+                  <button
+                    type="button"
+                    className="w-full rounded-lg border border-[var(--border)] p-3 text-left hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    onClick={() => router.push(`/employees/${employee.id}`)}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar name={employee.fullName} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{employee.fullName}</div>
+                          <div className="mono text-xs text-[var(--muted)]">{employee.employeeCode}</div>
+                        </div>
+                      </div>
+                      <StatusBadge status={employee.status} />
+                    </div>
+                    <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                      <div>
+                        <dt className="text-[var(--muted)]">Joined</dt>
+                        <dd>{formatDate(employee.dateOfJoining)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--muted)]">Annual CTC</dt>
+                        <dd className="mono">
+                          {ctc === undefined ? 'Loading…' : ctc === null ? '—' : rupeesWhole(ctc)}
+                        </dd>
+                      </div>
+                      <div className="col-span-2">
+                        <dt className="text-[var(--muted)]">Location</dt>
+                        <dd>{locationName(employee.locationId) ?? '—'}</dd>
+                      </div>
+                    </dl>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
+
+      <Card className="hidden md:block">
+        <Table density={density}>
           <THead>
             <tr>
+              <th>Employee</th>
               <th>Code</th>
-              <th>Name</th>
-              <th className="hidden md:table-cell">Joining</th>
+              <th className="hidden lg:table-cell">Joining</th>
               <th className="hidden lg:table-cell">Location</th>
               <th>Status</th>
               <th className="text-right">Annual CTC</th>
@@ -211,9 +337,9 @@ export default function EmployeesPage() {
             {loading &&
               Array.from({ length: 5 }).map((_, index) => (
                 <tr key={`skeleton-${index}`}>
+                  <td><Skeleton className="h-4 w-40" /></td>
                   <td><Skeleton className="h-3 w-16" /></td>
-                  <td><Skeleton className="h-3 w-32" /></td>
-                  <td className="hidden md:table-cell"><Skeleton className="h-3 w-20" /></td>
+                  <td className="hidden lg:table-cell"><Skeleton className="h-3 w-20" /></td>
                   <td className="hidden lg:table-cell"><Skeleton className="h-3 w-24" /></td>
                   <td><Skeleton className="h-5 w-16" /></td>
                   <td><Skeleton className="ml-auto h-3 w-20" /></td>
@@ -255,17 +381,20 @@ export default function EmployeesPage() {
                     className="cursor-pointer hover:bg-[var(--background)]"
                     onClick={() => router.push(`/employees/${employee.id}`)}
                   >
-                    <td className="mono text-xs">
-                      <Link
-                        href={`/employees/${employee.id}`}
-                        onClick={(event) => event.stopPropagation()}
-                        className="font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                      >
-                        {employee.employeeCode}
-                      </Link>
+                    <td>
+                      <div className="flex items-center gap-3">
+                        <Avatar name={employee.fullName} />
+                        <Link
+                          href={`/employees/${employee.id}`}
+                          onClick={(event) => event.stopPropagation()}
+                          className="font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                        >
+                          {employee.fullName}
+                        </Link>
+                      </div>
                     </td>
-                    <td className="font-medium">{employee.fullName}</td>
-                    <td className="hidden md:table-cell">{formatDate(employee.dateOfJoining)}</td>
+                    <td className="mono text-xs">{employee.employeeCode}</td>
+                    <td className="hidden lg:table-cell">{formatDate(employee.dateOfJoining)}</td>
                     <td className="hidden lg:table-cell">{locationName(employee.locationId) ?? '—'}</td>
                     <td><StatusBadge status={employee.status} /></td>
                     <td className="text-right mono">

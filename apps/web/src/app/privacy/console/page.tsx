@@ -398,6 +398,11 @@ export default function PrivacyPage() {
           onChange={(event) => setRequestForm({ ...requestForm, requestType: event.target.value })}
           options={[{ value: 'ACCESS', label: 'ACCESS - what is held about me' }, { value: 'ERASURE', label: 'ERASURE - delete what can be deleted' }]}
         />
+        {requestForm.requestType === 'ERASURE' ? (
+          <div className="mt-2 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3 py-2 text-sm text-[var(--warning-text)]">
+            Erasure removes personal data that can be deleted. Payroll and statutory records needed for the law (for example salary, tax, and payment records) must be kept for eight years, so those records will be retained with the legal reason recorded.
+          </div>
+        ) : null}
         {requestError ? <ErrorBanner message={requestError} /> : null}
       </Modal>
 

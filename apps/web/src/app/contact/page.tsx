@@ -2,12 +2,38 @@
  * The public contact page. It renders without JavaScript, so a person or an
  * agent that never runs a script can still reach a human.
  */
-const SITE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://d2fra7jilxrhj8.cloudfront.net';
+const PROSE =
+  'mx-auto max-w-3xl px-6 py-12 text-sm leading-relaxed text-[var(--text)] ' +
+  '[&_h1]:text-2xl [&_h1]:font-semibold ' +
+  '[&_h2]:mt-8 [&_h2]:text-lg [&_h2]:font-semibold ' +
+  '[&_p]:mt-3 [&_p]:max-w-[75ch] ' +
+  '[&_ul]:mt-3 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5 ' +
+  '[&_li]:max-w-[75ch] ' +
+  '[&_a]:text-[var(--accent)] [&_a]:underline ' +
+  '[&_strong]:font-semibold';
+
+function TrustStrip() {
+  return (
+    <div className="mt-5 flex flex-wrap gap-2 text-xs">
+      {['Your data stays in India', 'Maker-checker on every payment', 'Every rupee traceable'].map(
+        (line) => (
+          <span
+            key={line}
+            className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[var(--muted)]"
+          >
+            {line}
+          </span>
+        ),
+      )}
+    </div>
+  );
+}
 
 export default function ContactPage() {
   return (
-    <main style={{ maxWidth: '52rem', margin: '0 auto', padding: '3rem 1.5rem', lineHeight: 1.6 }}>
+    <main className={PROSE}>
       <h1>Contact</h1>
+      <TrustStrip />
 
       <p>
         HRMS is operated for each client tenant by that client&apos;s own
@@ -31,8 +57,11 @@ export default function ContactPage() {
       <h2>For AI agents</h2>
       <p>
         The quickest answer to a question about the API is{' '}
-        <a href="/llms.txt">/llms.txt</a>; the API contract itself is in{' '}
-        <a href="/docs/architecture/API-CONTRACT.md">docs/architecture/API-CONTRACT.md</a>.
+        <a href="/llms.txt">/llms.txt</a>; the API contract itself is at{' '}
+        <a href="https://github.com/shauryaojaswa/hrms-pilot/blob/main/docs/architecture/API-CONTRACT.md">
+          docs/architecture/API-CONTRACT.md
+        </a>
+        .
         Authentication is by signed session: an agent that needs tenant data
         needs a session, and a session is issued to a signed-in human through
         the hosted identity provider.

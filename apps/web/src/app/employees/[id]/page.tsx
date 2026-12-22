@@ -1,7 +1,7 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
@@ -10,10 +10,18 @@ import { useApi } from '@/hooks/useApi';
 import { formatDate } from '@/lib/format';
 import { BankAccounts } from '../_components/BankAccounts';
 import { EmployeeForm } from '../_components/EmployeeForm';
+import { EmployeeTabs } from '../_components/EmployeeTabs';
 import { useReferenceData } from '../_components/reference';
 import type { Employee, StatutoryFlags } from '../_components/types';
 import { KeyValue, PageHeader, StatusBadge } from '../_components/ui';
 import { titleCase } from '../_components/options';
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return (parts[0]![0] + parts[parts.length - 1]![0]).toUpperCase();
+}
 
 function flagRows(flags: StatutoryFlags): { label: string; value: string }[] {
   const rows: { label: string; value: string }[] = [];
@@ -41,7 +49,6 @@ function flagRows(flags: StatutoryFlags): { label: string; value: string }[] {
 
 export default function EmployeeDetailPage() {
   const params = useParams<{ id: string }>();
-  const router = useRouter();
   const id = params?.id ?? '';
   const employee = useApi<Employee>(id ? `/v1/employees/${id}` : null);
   const references = useReferenceData();
@@ -59,6 +66,11 @@ export default function EmployeeDetailPage() {
   const locationName = references.locations.find((l) => l.id === current?.locationId)?.name;
   const departmentName = references.departments.find((d) => d.id === current?.departmentId)?.name;
   const designationName = references.designations.find((d) => d.id === current?.designationId)?.name;
+  // Manager/entity are shown only when the API provides them on the record.
+  const managerName = (current as (Employee & { managerName?: string; manager?: { fullName?: string } }) | null)?.managerName
+    ?? (current as (Employee & { manager?: { fullName?: string } }) | null)?.manager?.fullName;
+  const entityLabel = (current as (Employee & { entityName?: string; legalEntityName?: string }) | null)?.entityName
+    ?? (current as (Employee & { legalEntityName?: string }) | null)?.legalEntityName;
 
   return (
     <div className="space-y-4">
@@ -69,27 +81,57 @@ export default function EmployeeDetailPage() {
             ? `${current.employeeCode} · joined ${formatDate(current.dateOfJoining)}`
             : 'Employee details'
         }
-        backHref="/employees"
-        backLabel="Employees"
+        breadcrumbs={[
+          { label: 'Employees', href: '/employees' },
+          { label: current?.fullName ?? 'Employee' },
+        ]}
         actions={
           current ? (
-            <>
-              <Button size="sm" variant="secondary" onClick={() => setEditing((value) => !value)}>
-                {editing ? 'Close editor' : 'Edit'}
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => router.push(`/employees/${id}/salary`)}>
-                Salary
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => router.push(`/employees/${id}/tds`)}>
-                TDS
-              </Button>
-              <Button size="sm" variant="secondary" onClick={() => router.push(`/employees/${id}/documents`)}>
-                Documents
-              </Button>
-            </>
+            <Button size="sm" variant="secondary" onClick={() => setEditing((value) => !value)}>
+              {editing ? 'Close editor' : 'Edit'}
+            </Button>
           ) : null
         }
       />
+
+      {current && (
+        <Card>
+          <div className="flex flex-wrap items-start gap-4">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--info-bg)] text-sm font-semibold text-[var(--info-text)]"
+            >
+              {initials(current.fullName)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold">{current.fullName}</h2>
+                <StatusBadge status={current.status} />
+              </div>
+              <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <dt className="text-[var(--muted)]">Code</dt>
+                  <dd className="mono">{current.employeeCode}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--muted)]">Manager</dt>
+                  <dd>{managerName ?? 'Not recorded'}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--muted)]">Entity</dt>
+                  <dd>{entityLabel ?? 'Not recorded'}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--muted)]">Location</dt>
+                  <dd>{locationName ?? current.locationId ?? '—'}</dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {employee.loading && !current && (
         <Card>
@@ -176,3 +218,4 @@ export default function EmployeeDetailPage() {
     </div>
   );
 }
+

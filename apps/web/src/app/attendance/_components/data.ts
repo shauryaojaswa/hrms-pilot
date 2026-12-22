@@ -60,18 +60,37 @@ export interface StatusStyle {
   border: string;
 }
 
-/** One palette for both the chip and the calendar cell. */
+/** One palette for both the chip and the calendar cell - every colour is a
+ *  token in globals.css, so the day grid, the legend and the summary bar can
+ *  never drift apart, and ABSENT carries the red axe accepted (6.05:1) rather
+ *  than the one it used to carry at 4.44:1. */
 export const STATUS_STYLE: Record<DayStatus, StatusStyle> = {
-  PRESENT: { color: '#067647', background: '#ecfdf3', border: '#abefc6' },
-  HALF_DAY: { color: '#b54708', background: '#fffaeb', border: '#fedf89' },
-  ABSENT: { color: '#d92d20', background: '#fef3f2', border: '#fecdca' },
-  WEEKLY_OFF: { color: '#475467', background: '#f2f4f7', border: '#d0d5dd' },
-  HOLIDAY: { color: '#6941c6', background: '#f4f3ff', border: '#d9d6fe' },
-  PAID_LEAVE: { color: '#175cd3', background: '#eff8ff', border: '#b2ddff' },
-  LOP_LEAVE: { color: '#c4320a', background: '#fff6ed', border: '#f9dbaf' },
-  ON_DUTY: { color: '#0e7090', background: '#ecfdff', border: '#a5f0fc' },
-  WFH: { color: '#3538cd', background: '#eef4ff', border: '#c7d7fe' },
-  MATERNITY: { color: '#c11574', background: '#fdf2fa', border: '#fcceee' },
+  PRESENT: { color: 'var(--success-text)', background: 'var(--success-bg)', border: 'var(--success-border)' },
+  HALF_DAY: { color: 'var(--warning-text)', background: 'var(--warning-bg)', border: 'var(--warning-border)' },
+  ABSENT: { color: 'var(--danger-text)', background: 'var(--danger-bg)', border: 'var(--danger-border)' },
+  WEEKLY_OFF: {
+    color: 'var(--chip-weekly-off-text)',
+    background: 'var(--chip-weekly-off-bg)',
+    border: 'var(--chip-weekly-off-border)',
+  },
+  HOLIDAY: {
+    color: 'var(--chip-holiday-text)',
+    background: 'var(--chip-holiday-bg)',
+    border: 'var(--chip-holiday-border)',
+  },
+  PAID_LEAVE: { color: 'var(--info-text)', background: 'var(--info-bg)', border: 'var(--info-border)' },
+  LOP_LEAVE: { color: 'var(--chip-lop-text)', background: 'var(--chip-lop-bg)', border: 'var(--chip-lop-border)' },
+  ON_DUTY: {
+    color: 'var(--chip-on-duty-text)',
+    background: 'var(--chip-on-duty-bg)',
+    border: 'var(--chip-on-duty-border)',
+  },
+  WFH: { color: 'var(--chip-wfh-text)', background: 'var(--chip-wfh-bg)', border: 'var(--chip-wfh-border)' },
+  MATERNITY: {
+    color: 'var(--chip-maternity-text)',
+    background: 'var(--chip-maternity-bg)',
+    border: 'var(--chip-maternity-border)',
+  },
 };
 
 // ───────────────────────── API shapes ─────────────────────────

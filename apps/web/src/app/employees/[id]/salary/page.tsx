@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TBody, THead } from '@/components/ui/Table';
 import { useApi } from '@/hooks/useApi';
 import { formatDate, rupees } from '@/lib/format';
+import { EmployeeTabs } from '../../_components/EmployeeTabs';
 import { SalaryVersionForm } from '../../_components/SalaryVersionForm';
 import type { Employee, SalaryVersion } from '../../_components/types';
 import { PageHeader } from '../../_components/ui';
@@ -26,10 +27,11 @@ export default function SalaryPage() {
     if (versions.data) setItems(versions.data.items ?? []);
   }, [versions.data]);
 
-  // The dynamic route can reuse this component for another employee.
   useEffect(() => {
     setItems([]);
   }, [id]);
+
+  const name = employee.data?.fullName ?? 'Employee';
 
   return (
     <div className="space-y-4">
@@ -40,9 +42,13 @@ export default function SalaryPage() {
             ? `${employee.data.fullName} · ${employee.data.employeeCode}`
             : 'CTC, components and validity'
         }
-        backHref={`/employees/${id}`}
-        backLabel="Employee"
+        breadcrumbs={[
+          { label: 'Employees', href: '/employees' },
+          { label: name, href: `/employees/${id}` },
+          { label: 'Salary' },
+        ]}
       />
+      {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {employee.error && <ErrorBanner message={employee.error} onRetry={employee.refetch} />}
 
