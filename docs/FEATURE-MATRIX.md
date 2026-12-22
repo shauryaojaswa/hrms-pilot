@@ -100,6 +100,23 @@ Status vocabulary: `DONE` (working journey with tests), `PARTIAL`, `MISSING`,
 | The heavy run on the worker (resumable, chunked, per-tenant fair) | yes | n/a | the run is enqueued and computed on the worker in chunks of 25 employees; the progress is visible, a chunk can be re-claimed without duplicating a statement, and a half-finished run can never be approved; **measured**: killing the worker mid-month still finishes the month once, and three tenants queued together take turns | a worker under sustained load with many tenants |
 | The import brings everything the pilot needs | yes | n/a | employees, salary versions, attendance, bank accounts (as PENDING_APPROVAL, so a second person still approves them) and TDS declarations; an amount in the file is converted from rupees to paise exactly, and an unreadable amount is refused rather than guessed | the pilot measurement used a file without bank or TDS columns, so those columns are covered by their own tests only |
 | Off-cycle runs, mid-month exit, full-and-final | yes | n/a | a joiner is paid for the days in service and the rules see the shortened month; someone who leaves is paid up to that day and is not charged for the days after; a full-and-final settlement is a distinct run kind with terminal dues (gratuity, leave encashment, notice pay) computed from the last drawn wages; an off-cycle run uses the law and the rule packs of ITS period | the leave balance and the notice period are not in the data model, so those dues raise a warning instead of being assumed |
+## 3b. The interface (UI programme, 22 Dec 2026)
+
+The design system is `docs/design/UI-SYSTEM.md`; the patterns it implements are
+specified in `docs/design/UX-PATTERNS.md`.
+
+| Capability | DB | API | Worker | Web | Tests | External validation | Status | Next action |
+|---|---|---|---|---|---|---|---|---|
+| Payroll-run reconciliation of an orphan | yes (0068) | yes | yes | yes | 4 + a live heal in production | healed in prod 22 Dec, 07:07:16Z | **DONE** | a run whose job died can no longer sit in COMPUTING for ever |
+| Release console: publish selected/all, hold one back | yes (0069) | yes | - | yes | 8 new + 10 existing | EMAIL channel unconfigured (503) | **DONE** | the S3 path is the accepted delivery path; a mail channel still needs the owner's decision |
+| Self service: attendance, leave balance, tax declaration, leave apply | - | yes | - | yes | 11 + the route-table tripwire | - | **DONE** | the pilot's own user is not employee-bound, so /self answers 403 there - that is a roles decision, not a code one |
+| Design system: tokens, type, icons, motion, one kit | - | - | - | yes | 7 rendering tests | axe/Lighthouse pending U4 | **DONE** (system), **UNVERIFIED** (gates) | U4 runs axe per route, overflow at six widths, keyboard journeys and Lighthouse |
+| Two shells (operator control room, employee pocket app) | - | yes (`/v1/auth/me` carries the roles) | - | yes | the shell picks the route | - | **DONE** | - |
+| The employee never sees an administrator route | - | - | - | yes | the nav filters on the SERVER's roles | - | **DONE** | - |
+| Payroll console: month strip, checklist, variance gate, trace drawer | - | - | - | yes | browser journeys pending | - | **PARTIAL** | the screens are built; the journeys and the visual baselines are U4's |
+| The second UI kit (a divergent copy in the payroll module) | - | - | - | - | grep + typecheck prove its removal | - | **DONE** (deleted) | - |
+| Axe, overflow, keyboard and visual baselines | - | - | - | - | U4 | - | **NOT MET** (running) | Gate U of the master prompt |
+
 ## 4. Wider HRMS suite (deliberately not started)
 
 Onboarding workflows, confirmation/transfer/separation, document vault, letters,
