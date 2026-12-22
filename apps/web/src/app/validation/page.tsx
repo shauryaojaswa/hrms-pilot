@@ -64,12 +64,20 @@ export default function ValidationPage() {
         <div className="flex gap-2 mb-2 items-end flex-wrap">
           <MonthPicker label="Period" value={period} onChange={setPeriod} />
           <Button onClick={run} disabled={loading}>Check {monthLabel(year, month)}</Button>
-          <Button variant="secondary" onClick={loadHistory}>History</Button>
         </div>
       </Card>
       <div className="flex gap-2 border-b border-[var(--border)]">
         <button type="button" className={`px-3 py-1.5 text-sm ${tab === 'findings' ? 'border-b-2 border-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]'}`} onClick={() => setTab('findings')}>Findings</button>
-        <button type="button" className={`px-3 py-1.5 text-sm ${tab === 'history' ? 'border-b-2 border-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]'}`} onClick={() => setTab('history')}>History</button>
+        {/* One control called History, not two: a button that loads the history
+            AND a tab that shows it were the same action twice, and a person
+            (or a journey) could not tell which one to press. The tab loads it. */}
+        <button
+          type="button"
+          className={`px-3 py-1.5 text-sm ${tab === 'history' ? 'border-b-2 border-[var(--accent)] text-[var(--accent)]' : 'text-[var(--muted)]'}`}
+          onClick={() => void loadHistory()}
+        >
+          History
+        </button>
       </div>
       {loading && <Skeleton className="h-12" />}
       {tab === 'findings' && report && (

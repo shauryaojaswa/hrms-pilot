@@ -36,6 +36,9 @@ test('the calendar lists what is due and records what was filed', async ({ page 
 
   await page.goto('/payroll');
   await page.getByRole('button', { name: 'New run' }).first().click();
+  // The wizard opens on "Before you run" - what the month still needs - and
+  // the dates are the second step.
+  await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByLabel('Period start').fill(period.start);
   await page.getByLabel('Period end').fill(period.end);
   await page.getByLabel('Financial year').fill(period.financialYear);

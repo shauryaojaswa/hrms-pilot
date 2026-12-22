@@ -115,13 +115,15 @@ body {
 }
 
 /*
-  One focus treatment for everything that is not a text field. Inputs keep
-  their own outline (see .input:focus) because a ring on a bordered box reads
-  as a border change.
+  One focus treatment for everything that is not a text field. `!important`
+  on purpose: Tailwind's own `shadow-*` utilities are in a cascade layer and
+  some of them (a button with a shadow utility) won the fight - the ring was
+  there in the markup and gone in the browser. A focus ring that a utility can
+  switch off is not a focus ring.
 */
 :focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  outline: none !important;
+  box-shadow: var(--focus-ring) !important;
   border-radius: var(--radius-sm);
 }
 

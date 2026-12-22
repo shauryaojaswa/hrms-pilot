@@ -54,7 +54,7 @@ export function UserMenu() {
       <button
         type="button"
         aria-expanded={open}
-        aria-label="Your account"
+        aria-label={`Your account: ${name}`}
         onClick={() => setOpen((value) => !value)}
         className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
       >
