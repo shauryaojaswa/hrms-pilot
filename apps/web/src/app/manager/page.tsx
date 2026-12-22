@@ -234,11 +234,34 @@ export default function ManagerPage() {
     window.setTimeout(() => resultRef.current?.focus(), 0);
   };
 
+  /**
+   * The Idempotency-Key of the decision the person is being asked to confirm.
+   *
+   * It is minted when the confirmation OPENS, not when it is sent, so a retry
+   * of the same attempt replays the API's original answer instead of deciding
+   * twice - and a NEW attempt gets a new key, so deciding the same rows again
+   * later (after a refusal, say) is not mistaken for a replay of the first.
+   *
+   * A key derived from the payload would be wrong: reject then approve the same
+   * request produces the same payload and would replay the rejection.
+   */
+  const attemptKey = useRef('');
+  const mintAttemptKey = () => {
+    attemptKey.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `mgr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  };
+
   const runDecisions = async (decisions: { kind: string; id: string; decision: string; reason?: string }[]) => {
     setBulkBusy(true);
     setError(null);
     try {
-      const outcome = await api.post<DecisionResult>('/v1/manager/decisions', { decisions });
+      const outcome = await api.post<DecisionResult>(
+        '/v1/manager/decisions',
+        { decisions },
+        { 'Idempotency-Key': attemptKey.current },
+      );
       // The list is refreshed FIRST, so the result line is on the screen
       // when the focus is given to it.
       await load({ silent: true });
@@ -273,6 +296,7 @@ export default function ManagerPage() {
 
   /** Ask for the confirmation of one item or of the whole selection. */
   const askApprove = (targets: InboxItem[]) => {
+    mintAttemptKey();
     setApproving(targets);
     setConfirmOpen(true);
   };
@@ -284,9 +308,13 @@ export default function ManagerPage() {
     setRejectBusy(true);
     setError(null);
     try {
-      const outcome = await api.post<DecisionResult>('/v1/manager/decisions', {
-        decisions: rejecting.map((item) => ({ kind: item.kind, id: item.id, decision: 'REJECT', reason })),
-      });
+      const outcome = await api.post<DecisionResult>(
+        '/v1/manager/decisions',
+        {
+          decisions: rejecting.map((item) => ({ kind: item.kind, id: item.id, decision: 'REJECT', reason })),
+        },
+        { 'Idempotency-Key': attemptKey.current },
+      );
       setRejecting(null);
       setRejectReason('');
       await load({ silent: true });
@@ -418,7 +446,7 @@ export default function ManagerPage() {
               variant="secondary"
               disabled={selectedItems.length === 0}
               disabledReason={selectedItems.length === 0 ? 'Select at least one request to reject it.' : undefined}
-              onClick={() => { setRejectReason(''); setRejecting(selectedItems); }}
+              onClick={() => { mintAttemptKey(); setRejectReason(''); setRejecting(selectedItems); }}
             >
               Reject selected ({selectedItems.length})
             </Button>
@@ -531,7 +559,7 @@ export default function ManagerPage() {
                                 variant="secondary"
                                 disabled={!item.canDecide}
                                 disabledReason={item.cannotDecideReason ?? undefined}
-                                onClick={() => { setRejectReason(''); setRejecting([item]); }}
+                                onClick={() => { mintAttemptKey(); setRejectReason(''); setRejecting([item]); }}
                               >
                                 Reject
                               </Button>

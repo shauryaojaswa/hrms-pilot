@@ -52,7 +52,21 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: allowed,
     credentials: true,
-    allowedHeaders: ['content-type', 'authorization', 'x-tenant-id', 'x-user-id', 'x-roles', 'x-request-id'],
+    // `idempotency-key` is here because the API ACCEPTS it and a browser
+    // cannot send it otherwise. A custom request header makes the call
+    // preflighted, and a header missing from this list fails the preflight -
+    // so the browser reports "Failed to fetch" and the request never leaves
+    // the machine. Every retryable mutation has advertised an Idempotency-Key
+    // that no browser client could actually use.
+    allowedHeaders: [
+      'content-type',
+      'authorization',
+      'x-tenant-id',
+      'x-user-id',
+      'x-roles',
+      'x-request-id',
+      'idempotency-key',
+    ],
   });
   app.enableShutdownHooks();
   await app.listen(config.port, '0.0.0.0');

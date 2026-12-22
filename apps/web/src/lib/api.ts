@@ -136,11 +136,30 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
-  patch: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: 'PATCH', body: body === undefined ? undefined : JSON.stringify(body) }),
-  del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  /**
+   * POST, with optional extra headers.
+   *
+   * The headers exist for ONE reason: an `Idempotency-Key`. A retryable
+   * mutation that the API can replay is only replayable if the caller sends a
+   * key, and until now the browser had no way to send one - so a double-click
+   * on a bulk approve was stopped only by the button's loading state and by the
+   * API's own "not pending any more" check. Both are real, and neither is the
+   * guarantee the endpoint offers an API client.
+   */
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>(path, {
+      method: 'POST',
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers,
+    }),
+  patch: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>(path, {
+      method: 'PATCH',
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers,
+    }),
+  del: <T>(path: string, headers?: Record<string, string>) =>
+    request<T>(path, { method: 'DELETE', headers }),
   upload: async <T>(path: string, form: FormData): Promise<T> => {
     const headers = new Headers();
     authHeaders(headers);
