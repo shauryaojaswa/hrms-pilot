@@ -55,6 +55,7 @@ let tenantA: string;
 let tenantB: string;
 
 let ADMIN_A: string;
+let CHECKER_A: string;
 let EMPLOYEE_USER: string;
 let OTHER_EMPLOYEE_USER: string;
 let NOBODY: string;
@@ -175,6 +176,9 @@ beforeAll(async () => {
   NOBODY = testUserId(tenantA, 4);
   NEWCOMER = testUserId(tenantA, 5);
   NEWCOMER_B = testUserId(tenantB, 2);
+  // A SECOND administrator: an override is a maker-checker decision, and the
+  // person who asks for it may not approve it (master prompt B5).
+  CHECKER_A = testUserId(tenantA, 8);
 
   const entityA = (
     await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'Entity A') RETURNING id`, [tenantA])
@@ -219,6 +223,16 @@ beforeAll(async () => {
   await owner.query(
     `INSERT INTO memberships (tenant_id, user_id, roles, scopes) VALUES ($1,$2,$3,'{}'::jsonb)`,
     [tenantA, ADMIN_A, ['hr.view', 'hr.write', 'payroll.run']],
+  );
+
+  // The second administrator, the CHECKER of an override.
+  await owner.query(
+    `INSERT INTO users (id, tenant_id, email, full_name, status) VALUES ($1,$2,$3,'checker','ACTIVE') ON CONFLICT (id) DO NOTHING`,
+    [CHECKER_A, tenantA, `${CHECKER_A}@it.test`],
+  );
+  await owner.query(
+    `INSERT INTO memberships (tenant_id, user_id, roles, scopes) VALUES ($1,$2,$3,'{}'::jsonb)`,
+    [tenantA, CHECKER_A, ['hr.view', 'hr.write', 'payroll.run']],
   );
 
   // An employee who is already bound, and another employee who is.
@@ -628,7 +642,8 @@ describe('the employee invite', () => {
     // The code is NEVER in the administrator's view of the invite.
     expect(JSON.stringify(account.json)).not.toContain(code);
 
-    // The override: an administrator allows processing without the document.
+    // The override: an administrator asks for it, and a SECOND administrator
+    // approves it (master prompt B5: an override is a maker-checker decision).
     const override = await call(`/v1/employees/${employeeA}/onboarding/overrides`, {
       method: 'POST',
       tenantId: tenantA,
@@ -637,6 +652,33 @@ describe('the employee invite', () => {
       body: { reason: 'the marksheet is with the notary, on the way' },
     });
     expect(override.status).toBe(201);
+    expect(override.json.status).toBe('PENDING');
+
+    // The requester cannot approve their own request.
+    const selfApproved = await call(
+      `/v1/employees/${employeeA}/onboarding/overrides/${override.json.id}/approve`,
+      {
+        method: 'POST',
+        tenantId: tenantA,
+        userId: ADMIN_A,
+        roles: ['hr.view', 'hr.write', 'payroll.run'],
+        body: {},
+      },
+    );
+    expect(selfApproved.status).toBe(403);
+
+    // A second person can.
+    const approved = await call(
+      `/v1/employees/${employeeA}/onboarding/overrides/${override.json.id}/approve`,
+      {
+        method: 'POST',
+        tenantId: tenantA,
+        userId: CHECKER_A,
+        roles: ['hr.view', 'hr.write', 'payroll.run'],
+        body: {},
+      },
+    );
+    expect(approved.status).toBe(201);
 
     const checklist = await call(`/v1/employees/${employeeA}/onboarding`, {
       tenantId: tenantA,
@@ -659,12 +701,20 @@ describe('the employee invite', () => {
   });
 
   it('the employee sees the same three gates, and the override', async () => {
-    await call(`/v1/employees/${employeeA}/onboarding/overrides`, {
+    const asked = await call(`/v1/employees/${employeeA}/onboarding/overrides`, {
       method: 'POST',
       tenantId: tenantA,
       userId: ADMIN_A,
       roles: ['hr.view', 'hr.write', 'payroll.run'],
       body: { reason: 'the marksheet is with the notary, on the way' },
+    });
+    expect(asked.status).toBe(201);
+    await call(`/v1/employees/${employeeA}/onboarding/overrides/${asked.json.id}/approve`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: CHECKER_A,
+      roles: ['hr.view', 'hr.write', 'payroll.run'],
+      body: {},
     });
 
     const self = await call('/v1/self/documents', { tenantId: tenantA, userId: EMPLOYEE_USER });

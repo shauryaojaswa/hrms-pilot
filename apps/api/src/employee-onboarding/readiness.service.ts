@@ -37,6 +37,9 @@ export class ReadinessService {
    * `scope` decides whose view it is: `EMPLOYEE` is the employee's own
    * (the transaction names the employee, and the policy narrows the rows to
    * it); `TENANT` is the administrator's.
+   *
+   * The override carries the name of the person who granted it, because a
+   * human surface never prints an id.
    */
   async checklist(
     context: TenantContext,
@@ -45,12 +48,16 @@ export class ReadinessService {
   ): Promise<any> {
     const override = await this.overrides.active(context, employeeId, scope);
     const checklist = await this.documents.checklist(context, employeeId, scope, override);
+    const actorName = override
+      ? await this.overrides.nameFor(context, override.actorId)
+      : null;
     return {
       ...checklist,
       override: override
         ? {
             id: override.id,
             actorId: override.actorId,
+            actorName,
             reason: override.reason,
             grantedAt: override.grantedAt,
             expiresAt: override.expiresAt,

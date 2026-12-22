@@ -8,6 +8,7 @@ const TABS = [
   { label: 'Salary', suffix: '/salary' },
   { label: 'TDS', suffix: '/tds' },
   { label: 'Documents', suffix: '/documents' },
+  { label: 'Onboarding', suffix: '/onboarding' },
   { label: 'Loans', suffix: '/loans' },
 ] as const;
 

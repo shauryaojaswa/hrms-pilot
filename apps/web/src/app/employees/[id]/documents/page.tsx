@@ -2,15 +2,19 @@
 
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
+import Link from 'next/link';
+import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { Modal } from '@/components/ui/Modal';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useApi } from '@/hooks/useApi';
 import { api } from '@/lib/api';
+import { formatDate } from '@/lib/format';
 import { EmployeeTabs } from '../../_components/EmployeeTabs';
-import { PageHeader } from '../../_components/ui';
+import { PageHeader, TextArea } from '../../_components/ui';
 import { VerificationBadge } from '../../../documents/_components/VerificationBadge';
 import {
   checklistHeadline,
@@ -24,6 +28,7 @@ import {
   inviteStateLine,
   type EmployeeAccountView,
 } from '../../_components/invite-state';
+import { documentTypeLabel } from '../onboarding/_components/checklist';
 
 /**
  * The employee's documents, and the THREE gates (design §2.3).
@@ -37,6 +42,13 @@ import {
  *
  * The screen never merges them, and it never shows a single "Complete" badge
  * that could be read as "verified" (design §4.6).
+ *
+ * THE OVERRIDE IS AUDITED AND LOUD (master prompt B5)
+ *
+ * The button is no longer a placeholder. Recording an override writes a
+ * REQUEST with the reason and a snapshot of what was missing; a second person
+ * approves it, and only then does it open the processing gate. The person
+ * who asked cannot approve their own request.
  */
 
 type DocumentRow = {
@@ -52,6 +64,15 @@ type DocumentRow = {
   fileName: string | null;
 };
 
+type OverrideRequest = {
+  id: string;
+  status: string;
+  reason: string | null;
+  requestedByName: string | null;
+  createdAt: string | null;
+  missing: string[];
+};
+
 type Checklist = {
   employeeId: string;
   requirements: { documentType: string; label: string; required: boolean }[];
@@ -65,7 +86,27 @@ type Checklist = {
     identifierMasked: string | null;
   }[];
   gates: GateSummary;
+  override: {
+    id: string;
+    actorId: string;
+    actorName: string | null;
+    reason: string;
+    grantedAt: string;
+    expiresAt: string | null;
+  } | null;
+  overrideRequests: OverrideRequest[];
 };
+
+/** The document types the vault accepts. The API is the authority. */
+const UPLOAD_TYPES = [
+  'AADHAAR',
+  'PAN',
+  'MARKSHEET_10',
+  'MARKSHEET_12',
+  'BANK_PROOF',
+  'ADDRESS_PROOF',
+  'PASSPORT_PHOTO',
+];
 
 export default function EmployeeDocumentsPage() {
   const params = useParams<{ id: string }>();
@@ -78,10 +119,17 @@ export default function EmployeeDocumentsPage() {
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [issuedCode, setIssuedCode] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
+  const [overrideOpen, setOverrideOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const gates = checklist.data?.gates;
   const items = documents.data?.items ?? [];
   const override = overrideLine(gates);
+  const requests = checklist.data?.overrideRequests ?? [];
+  const pendingRequests = requests.filter((request) => request.status === 'PENDING');
+  const missing = gates?.presence?.missing ?? [];
 
   async function upload(file: File, documentType: string) {
     setUploading(true);
@@ -122,6 +170,60 @@ export default function EmployeeDocumentsPage() {
     }
   }
 
+  /** ASK for an override - the maker's half. */
+  async function requestOverride() {
+    setBusy(true);
+    setActionError(null);
+    setMessage(null);
+    try {
+      await api.post(`/v1/employees/${id}/onboarding/overrides`, { reason: reason.trim() });
+      setReason('');
+      setOverrideOpen(false);
+      setMessage(
+        'The request is recorded and audited. A second person has to approve it before payroll may proceed.',
+      );
+      checklist.refetch();
+    } catch (e: any) {
+      setActionError(e?.message ?? 'The request could not be recorded');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** APPROVE a request - the checker's half. */
+  async function approveOverride(requestId: string) {
+    setBusy(true);
+    setActionError(null);
+    setMessage(null);
+    try {
+      await api.post(`/v1/employees/${id}/onboarding/overrides/${requestId}/approve`, {});
+      setMessage('The override is recorded and audited, with both names and the reason.');
+      checklist.refetch();
+    } catch (e: any) {
+      setActionError(e?.message ?? 'The request could not be approved');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** REVOKE a granted override. */
+  async function revokeOverride(overrideId: string) {
+    setBusy(true);
+    setActionError(null);
+    setMessage(null);
+    try {
+      await api.post(`/v1/employees/${id}/onboarding/overrides/${overrideId}/revoke`, {
+        reason: 'The missing document has arrived; the override is no longer needed.',
+      });
+      setMessage('The override was revoked, and the revocation is in the audit trail.');
+      checklist.refetch();
+    } catch (e: any) {
+      setActionError(e?.message ?? 'The override could not be revoked');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -132,10 +234,19 @@ export default function EmployeeDocumentsPage() {
           { label: 'Employee', href: `/employees/${id}` },
           { label: 'Documents' },
         ]}
+        actions={
+          <Link
+            href={`/employees/${id}/onboarding`}
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          >
+            Open the onboarding checklist
+          </Link>
+        }
       />
       {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {checklist.error && <ErrorBanner message={checklist.error} onRetry={checklist.refetch} />}
+      {actionError && <ErrorBanner message={actionError} onRetry={() => setActionError(null)} />}
 
       {checklist.loading && !checklist.data && (
         <Card>
@@ -147,11 +258,11 @@ export default function EmployeeDocumentsPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Gate 1 - presence. */}
           <Card title="On file" subtitle="Presence checklist (what was uploaded)">
-            <p className="text-sm">{gates.presence?.requiredCount ? gates.presence.presentCount : 0} of{' '}
+            <p className="text-sm">{gates.presence?.presentCount ?? 0} of{' '}
               {gates.presence?.requiredCount ?? 0} required documents on file.</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
               {gates.presence?.missing?.length
-                ? `Missing: ${gates.presence.missing.join(', ')}`
+                ? `Missing: ${gates.presence.missing.map((type) => documentTypeLabel(type)).join(', ')}`
                 : 'Nothing required is missing.'}
             </p>
             <p className="mt-3 text-xs text-[var(--muted)]">Presence is not verification.</p>
@@ -182,23 +293,75 @@ export default function EmployeeDocumentsPage() {
                 {override}
               </p>
             )}
-            <div className="mt-3">
-              <Button
-                variant="secondary"
-                disabled
-                disabledReason="An override is an audited decision. Use the existing audited override action for this tenant when it is available; this screen does not invent one."
-              >
-                Record audited override
-              </Button>
+            {checklist.data?.override ? (
               <p className="mt-1 text-xs text-[var(--muted)]">
-                The override button is loud and audited: no silent bypass here.
+                Granted by {checklist.data.override.actorName ?? 'an administrator'} on{' '}
+                {formatDate(checklist.data.override.grantedAt)}.
+              </p>
+            ) : null}
+            <div className="mt-3 space-y-2">
+              {pendingRequests.map((request) => (
+                <div key={request.id} className="rounded-md border border-[var(--border)] p-2">
+                  <p className="text-xs">
+                    Waiting for a second person - asked by {request.requestedByName ?? 'an administrator'}{' '}
+                    on {formatDate(request.createdAt)}.
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">{request.reason}</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button size="sm" loading={busy} onClick={() => void approveOverride(request.id)}>
+                      Approve
+                    </Button>
+                    <Link
+                      href={`/employees/${id}/onboarding`}
+                      className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    >
+                      See the full checklist
+                    </Link>
+                  </div>
+                </div>
+              ))}
+              {checklist.data?.override ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={busy}
+                  onClick={() => void revokeOverride(checklist.data!.override!.id)}
+                >
+                  Revoke the override
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  onClick={() => setOverrideOpen(true)}
+                  disabled={missing.length === 0}
+                  disabledReason={
+                    missing.length === 0
+                      ? 'Every required document is on file, so there is nothing to override.'
+                      : undefined
+                  }
+                >
+                  Record audited override
+                </Button>
+              )}
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                The override is loud and audited: no silent bypass here. It needs a reason and a
+                second person.
               </p>
             </div>
           </Card>
         </div>
       )}
 
-      {message && <p className="text-sm text-[var(--muted)]">{message}</p>}
+      {pendingRequests.length > 0 && (
+        <Alert tone="info" title="An override is waiting for a second person">
+          <p>
+            It opens nothing until somebody else approves it, and the person who asked cannot
+            approve their own request.
+          </p>
+        </Alert>
+      )}
+
+      {message && <p role="status" className="text-sm text-[var(--muted)]">{message}</p>}
 
       {/* THE EMPLOYEE'S ACCOUNT - can this person sign in at all? */}
       <Card
@@ -274,7 +437,7 @@ export default function EmployeeDocumentsPage() {
             <tbody>
               {items.map((doc) => (
                 <tr key={doc.id}>
-                  <td>{doc.documentType}</td>
+                  <td>{documentTypeLabel(doc.documentType)}</td>
                   <td>
                     <StatusBadge status={doc.status} />
                   </td>
@@ -298,23 +461,21 @@ export default function EmployeeDocumentsPage() {
 
       <Card title="Put a document on file" subtitle="The bytes go to the bucket; the row stays here">
         <div className="flex flex-wrap items-center gap-2">
-          {['AADHAAR', 'PAN', 'MARKSHEET_10', 'MARKSHEET_12', 'BANK_PROOF', 'ADDRESS_PROOF', 'PASSPORT_PHOTO'].map(
-            (type) => (
-              <label key={type} className="btn-secondary cursor-pointer text-xs">
-                {type}
-                <input
-                  type="file"
-                  className="hidden"
-                  disabled={uploading}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) void upload(file, type);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-            ),
-          )}
+          {UPLOAD_TYPES.map((type) => (
+            <label key={type} className="btn-secondary inline-flex min-h-[44px] cursor-pointer items-center text-xs">
+              {documentTypeLabel(type)}
+              <input
+                type="file"
+                className="hidden"
+                disabled={uploading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void upload(file, type);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          ))}
           {uploading && <span className="text-xs text-[var(--muted)]">Uploading…</span>}
         </div>
         <p className="mt-2 text-xs text-[var(--muted)]">
@@ -322,6 +483,51 @@ export default function EmployeeDocumentsPage() {
           and keyed, and the clear value is never stored.
         </p>
       </Card>
+
+      {/* THE OVERRIDE DIALOG */}
+      <Modal
+        open={overrideOpen}
+        onClose={() => (busy ? undefined : setOverrideOpen(false))}
+        title="Record an audited override"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setOverrideOpen(false)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void requestOverride()}
+              loading={busy}
+              disabled={reason.trim().length < 10}
+              disabledReason={
+                reason.trim().length < 10
+                  ? 'Write at least 10 characters: the reason is the whole point of the record.'
+                  : undefined
+              }
+            >
+              Ask for the override
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-[var(--muted)]">
+          An override lets payroll proceed without the missing document(s). It is recorded with your
+          name, the time, this reason and a snapshot of exactly what was missing, and a second
+          person has to approve it before it opens anything.
+        </p>
+        <p className="mt-2 text-sm text-[var(--muted)]">
+          Missing right now:{' '}
+          {missing.length > 0 ? missing.map((type) => documentTypeLabel(type)).join(', ') : 'nothing'}.
+        </p>
+        <div className="mt-3">
+          <TextArea
+            label="Why"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="The marksheet is with the notary and the joining date cannot move"
+            hint="At least 10 characters."
+          />
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -40,6 +40,8 @@ let userAdmin: string;
 let userViewer: string;
 let userSelf: string;
 let userSelfBoundAdmin: string;
+/** A SECOND administrator: an override is a maker-checker decision (B5). */
+let userChecker: string;
 
 /** A PDF-shaped file. The bytes are checked, not the name. */
 const PDF_BYTES = Buffer.from('%PDF-1.7\nfake document bytes\n%%EOF\n', 'latin1');
@@ -120,12 +122,14 @@ beforeAll(async () => {
   userViewer = testUserId(tenantA, 2);
   userSelf = testUserId(tenantA, 3);
   userSelfBoundAdmin = testUserId(tenantA, 4);
+  userChecker = testUserId(tenantA, 5);
 
   for (const [uid, name] of [
     [userAdmin, 'override-admin@test.com'],
     [userViewer, 'override-viewer@test.com'],
     [userSelf, 'override-self@test.com'],
     [userSelfBoundAdmin, 'override-self-admin@test.com'],
+    [userChecker, 'override-checker@test.com'],
   ] as Array<[string, string]>) {
     await owner.query(
       `INSERT INTO users (tenant_id, id, full_name, email, status) VALUES ($1,$2,$3,$4,'ACTIVE')
@@ -140,6 +144,10 @@ beforeAll(async () => {
   await owner.query(
     `INSERT INTO memberships (tenant_id, user_id, roles) VALUES ($1,$2,$3)`,
     [tenantA, userViewer, ['hr.view']],
+  );
+  await owner.query(
+    `INSERT INTO memberships (tenant_id, user_id, roles) VALUES ($1,$2,$3)`,
+    [tenantA, userChecker, ['hr.view', 'hr.write', 'payroll.run']],
   );
 
   const seed = async (tenant: string, tag: string) => {
@@ -239,6 +247,36 @@ async function uploadMarksheet() {
   return r.json;
 }
 
+/**
+ * The override, end to end: the MAKER asks, and a DIFFERENT person approves.
+ *
+ * The request on its own opens nothing - an override that lets a payroll
+ * proceed is a decision about money, and it takes two people (B5).
+ */
+async function grantOverride(reason = 'Aadhaar scan is with the notary, payroll must not wait for it') {
+  const asked = await call(`/v1/employees/${employeeA}/onboarding/overrides`, {
+    method: 'POST',
+    tenantId: tenantA,
+    userId: userAdmin,
+    roles: ['hr.write', 'payroll.run'],
+    body: { reason },
+  });
+  expect(asked.status).toBe(201);
+  expect(asked.json.status).toBe('PENDING');
+  const approved = await call(
+    `/v1/employees/${employeeA}/onboarding/overrides/${asked.json.id}/approve`,
+    {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: userChecker,
+      roles: ['hr.write', 'payroll.run'],
+      body: {},
+    },
+  );
+  expect(approved.status).toBe(201);
+  return approved.json;
+}
+
 describe('the audited admin override', () => {
   it('an incomplete checklist with NO override does not allow processing', async () => {
     const checklistBody = await checklist();
@@ -255,33 +293,29 @@ describe('the audited admin override', () => {
   it('an override with a reason allows processing, and the basis NAMES it', async () => {
     await uploadMarksheet();
 
-    const granted = await call(`/v1/employees/${employeeA}/onboarding/overrides`, {
-      method: 'POST',
-      tenantId: tenantA,
-      userId: userAdmin,
-      roles: ['hr.write', 'payroll.run'],
-      body: { reason: 'Aadhaar scan is with the notary, payroll must not wait for it' },
-    });
-    expect(granted.status).toBe(201);
-    expect(granted.json.gate).toBe('DOCUMENTS_INCOMPLETE');
-    expect(granted.json.decision).toBe('ALLOW_PAYROLL');
-    expect(granted.json.actorId).toBe(userAdmin);
-    expect(granted.json.reason).toMatch(/notary/);
+    const granted = await grantOverride();
+    expect(granted.gate).toBe('DOCUMENTS_INCOMPLETE');
+    expect(granted.decision).toBe('ALLOW_PAYROLL');
+    // The person who APPROVED it is the one the record names; the person who
+    // asked for it is in the snapshot.
+    expect(granted.actorId).toBe(userChecker);
+    expect(granted.requestedBy).toBe(userAdmin);
+    expect(granted.reason).toMatch(/notary/);
     // The snapshot records what was missing at that moment.
-    expect(granted.json.missingSnapshot.missing).toContain('PAN');
-    expect(granted.json.auditId).toBeTruthy();
+    expect(granted.missingSnapshot.missing).toContain('PAN');
+    expect(granted.auditId).toBeTruthy();
 
     const after = await checklist();
     expect(after.gates.processing.allowed).toBe(true);
     expect(after.gates.processing.basis).toBe('OVERRIDE');
-    expect(after.gates.processing.override.id).toBe(granted.json.id);
-    expect(after.gates.processing.override.actorId).toBe(userAdmin);
+    expect(after.gates.processing.override.id).toBe(granted.id);
+    expect(after.gates.processing.override.actorId).toBe(userChecker);
     // The words say what it is: processing allowed by an override, and the
     // identity is NOT verified.
     expect(after.gates.processing.label).toMatch(/allowed by override - identity NOT verified/i);
     expect(after.gates.processing.reason).toMatch(/allowed by override - identity NOT verified/i);
-    expect(after.gates.processing.reason).toContain(granted.json.id);
-    expect(after.override.id).toBe(granted.json.id);
+    expect(after.gates.processing.reason).toContain(granted.id);
+    expect(after.override.id).toBe(granted.id);
   });
 
   it('an override NEVER looks like a verification', async () => {
@@ -327,7 +361,9 @@ describe('the audited admin override', () => {
     expect(auditRows[0].action).toBe('onboarding.override.granted');
     expect(auditRows[0].entity).toBe('employee');
     expect(auditRows[0].entity_id).toBe(employeeA);
-    expect(auditRows[0].actor_id).toBe(userAdmin);
+    // The person who GRANTED it is the one the audit row names: the maker
+    // asked, the checker allowed.
+    expect(auditRows[0].actor_id).toBe(userChecker);
 
     // The chain itself: every entry links to the one before it.
     const chain = await rows(
@@ -372,7 +408,7 @@ describe('the audited admin override', () => {
     // And the refusal is in the audit chain.
     const refusals = await rows(
       `SELECT actor_id, after FROM audit_log
-        WHERE tenant_id = $1 AND action = 'ACCESS_DENIED:onboarding.override.granted'`,
+        WHERE tenant_id = $1 AND action = 'ACCESS_DENIED:onboarding.override.requested'`,
       [tenantA],
     );
     expect(refusals.length).toBeGreaterThan(0);
