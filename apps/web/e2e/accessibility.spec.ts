@@ -116,14 +116,40 @@ test.describe('the highest-use screens', () => {
     await login(page, ctx);
     await page.goto('/');
 
+    // The session's roles arrive after the first paint, and while they are
+    // unknown the nav's links are HIDDEN - so the tab order skips them and the
+    // walk reaches a different element. That is what made this test
+    // intermittent: it passed when the nav had appeared and failed when it had
+    // not, on identical code. Wait for the real condition instead.
+    await page
+      .waitForFunction(
+        () =>
+          !document.body.innerText.includes('Loading your roles') &&
+          document.querySelectorAll('nav[aria-label="Primary"] a:not([hidden])').length > 0,
+        undefined,
+        { timeout: 15_000 },
+      )
+      .catch(() => {
+        /* a caller with no administrator links still walks what it has */
+      });
+
     // Walk the tab order and check that whatever has focus SHOWS it: an
     // outline, a box-shadow, or a background change - anything but nothing.
     const invisible: string[] = [];
     for (let i = 0; i < 12; i++) {
       await page.keyboard.press('Tab');
       const state = await page.evaluate(() => {
-        const el = document.activeElement;
+        // A native control can hold focus INSIDE its shadow root: a
+        // `type="month"` input has a month spinbutton, a year spinbutton and a
+        // picker button, three tab stops of its own. `document.activeElement`
+        // keeps reporting the HOST, and the host stops matching :focus-visible
+        // while an inner part has the focus - so the ring must be read from the
+        // part that actually has it, not from the wrapper.
+        let el: Element | null = document.activeElement;
         if (!el || el === document.body) return null;
+        while (el.shadowRoot && el.shadowRoot.activeElement) {
+          el = el.shadowRoot.activeElement;
+        }
         const style = window.getComputedStyle(el);
         const outline = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth || '0') > 0;
         const shadow = style.boxShadow !== 'none';
