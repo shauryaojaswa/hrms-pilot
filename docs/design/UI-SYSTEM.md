@@ -189,3 +189,28 @@ Cmd/Ctrl+Enter saves where the form is the page's purpose.
   restore, `aria-current`, alertdialog, live region, skip link).
 - Edit outside its lane's files; if a shared kit change is needed, report it
   instead of forking it.
+
+## 13. Where design research comes from
+
+Two sources, and the rule for both is the same - **patterns, never copies**.
+
+- `docs/design/UX-PATTERNS.md` - our own specification of the fourteen
+  patterns, with the states, the data source, the honest fallback and the
+  acceptance assertions for each.
+- `docs/design/COMPETITOR-UX-NOTES.md` - clean-room notes on what the market
+  does, every claim tied to a URL, with what could NOT be verified marked as
+  unverified.
+- **MotionUIKit** (the `motionuikit` MCP server, configured in the GLOBAL
+  OpenCode config, not in this repository) - its sections, components and
+  templates are a **motion and layout reference**: what a transition can
+  carry, how a section can be composed, which patterns read as "payroll
+  operator" rather than "generic admin". Anything taken from it lands in our
+  own tokens and our own components, with our own copy - the way the
+  competitors' patterns were adopted. It is a source of ideas and of motion
+  specs, never of code or of wording.
+
+Our own kit already carries the motion rules: 120-180ms ease-out, a
+reduced-motion switch-off, and the truthfulness rules above (a locked run does
+not celebrate, a release confirmation says how many payslips cannot be
+unsent). A motion that contradicts those rules does not ship.
+
