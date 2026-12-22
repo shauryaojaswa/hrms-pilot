@@ -18,7 +18,7 @@ at the edge and by PostgreSQL row-level security at the data.
 
 ## Signed-in routes
 
-- `/dashboard` - the tenant dashboard
+- `/` - the tenant dashboard
 - `/employees` - the employee master and salary versions
 - `/payroll` - payroll runs, approvals and payslips
 - `/attendance` - daily presence, the input the payroll prorates against

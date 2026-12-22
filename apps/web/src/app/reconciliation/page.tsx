@@ -1,13 +1,16 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { rupees, paiseToBigInt } from '@/lib/format';
+import { rupees, paiseToBigInt, monthLabel } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Field } from '@/components/ui/Field';
+import { Select } from '@/components/ui/Select';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Table } from '@/components/ui/Table';
+
+type RunOption = { runId: string; status: string; periodYear?: number; periodMonth?: number };
 
 type Diff = {
   id: string;
@@ -22,10 +25,16 @@ type Diff = {
 
 export default function ReconciliationPage() {
   const [runId, setRunId] = useState('');
+  const [runs, setRuns] = useState<RunOption[]>([]);
   const [fileName, setFileName] = useState('incumbent.csv');
   const [csv, setCsv] = useState('');
   const [importId, setImportId] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<Diff[]>([]);
+  // Whether a compare has actually been run for the current import. Before
+  // it has, an empty table is "nothing asked yet", NOT "no differences" -
+  // claiming agreement before comparing is the one thing a reconciliation
+  // screen must never do.
+  const [compared, setCompared] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The open classify form: which difference, and what the manager is typing.
@@ -33,12 +42,30 @@ export default function ReconciliationPage() {
   const [classification, setClassification] = useState('');
   const [note, setNote] = useState('');
 
+  // Pick a run by month and status - not by pasting a raw UUID.
+  useEffect(() => {
+    let alive = true;
+    api
+      .get('/v1/payroll/runs')
+      .then((res: any) => {
+        if (!alive) return;
+        const items: RunOption[] = res?.items ?? res ?? [];
+        setRuns(items);
+        if (items.length > 0) setRunId((cur) => cur || items[0]!.runId);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const doImport = async () => {
     setBusy(true); setError(null);
     try {
       const res: any = await api.post('/v1/reconciliation/imports', { runId, fileName, csv });
       setImportId(res.id);
       setDiffs([]);
+      setCompared(false);
     } catch (e: any) { setError(e?.message ?? 'Import failed'); }
     finally { setBusy(false); }
   };
@@ -50,6 +77,7 @@ export default function ReconciliationPage() {
       await api.post(`/v1/reconciliation/imports/${importId}/compare`, {});
       const report: any = await api.get(`/v1/reconciliation/imports/${importId}/report`);
       setDiffs(report.differences ?? []);
+      setCompared(true);
     } catch (e: any) { setError(e?.message ?? 'Compare failed'); }
     finally { setBusy(false); }
   };
@@ -81,7 +109,21 @@ export default function ReconciliationPage() {
       <h1 className="text-xl font-semibold">Reconciliation</h1>
       {error && <ErrorBanner message={error} />}
       <Card>
-        <Field label="Run ID"><input className="w-full border rounded p-2" value={runId} onChange={(e) => setRunId(e.target.value)} /></Field>
+        {/* Choose the payroll run by month - a raw UUID is a support tool,
+            not a payroll manager's idea of "which run". */}
+        <Select
+          label="Payroll run"
+          value={runId}
+          onChange={(e) => setRunId(e.target.value)}
+          options={
+            runs.length === 0
+              ? [{ value: '', label: 'No payroll runs yet' }]
+              : runs.map((r) => ({
+                  value: r.runId,
+                  label: `${r.periodYear && r.periodMonth ? monthLabel(r.periodYear, r.periodMonth) : `Run ${r.runId.slice(0, 8)}`} - ${r.status}`,
+                }))
+          }
+        />
         <Field label="File name"><input className="w-full border rounded p-2" value={fileName} onChange={(e) => setFileName(e.target.value)} /></Field>
         <Field label="Incumbent CSV"><textarea className="w-full border rounded p-2 font-mono text-sm" rows={8} value={csv} onChange={(e) => setCsv(e.target.value)} /></Field>
         <div className="flex gap-2 mt-2">
@@ -167,7 +209,17 @@ export default function ReconciliationPage() {
             ))}
           </tbody>
         </Table>
-        {diffs.length === 0 && <p className="text-sm text-[var(--muted)] mt-2">No differences.</p>}
+        {!compared && importId && (
+          <p className="text-sm text-[var(--muted)] mt-2">
+            Imported. Press Compare to check this file against the run.
+          </p>
+        )}
+        {!importId && <p className="text-sm text-[var(--muted)] mt-2">Choose a run and import a file to start.</p>}
+        {compared && diffs.length === 0 && (
+          <p className="text-sm text-[var(--muted)] mt-2">
+            No differences - the imported file matches this run.
+          </p>
+        )}
       </Card>
     </div>
   );

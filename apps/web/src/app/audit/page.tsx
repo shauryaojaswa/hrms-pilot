@@ -12,11 +12,14 @@ import { Field } from '@/components/ui/Field';
 import { FilterBar } from '@/components/ui/FilterBar';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
+import { actionLabel } from '@/lib/audit-format';
 
 type Entry = {
   id: string;
   action: string;
   actor: string | null;
+  actorName?: string | null;
+  actorEmail?: string | null;
   entity: string;
   entityId: string | null;
   before: unknown;
@@ -284,10 +287,16 @@ function FragmentRow({ entry, open, changes: list, actorName, onToggle }: {
       <TR>
         <TD className="whitespace-nowrap text-xs">{formatDateTime(entry.recordedAt)}</TD>
         <TD className="text-xs" title={entry.actor ?? ''}>
-          {actorName ?? shortId(entry.actor)}
-          {actorName ? <span className="block text-[var(--muted)]">{shortId(entry.actor)}</span> : null}
+          {entry.actorName ?? actorName ?? entry.actorEmail ?? shortId(entry.actor)}
+          {(entry.actorName ?? actorName) ? (
+            <span className="block text-[var(--muted)]">{entry.actorEmail ?? shortId(entry.actor)}</span>
+          ) : null}
         </TD>
-        <TD><Badge>{entry.action}</Badge></TD>
+        <TD>
+          <span title={entry.action}>
+            <Badge>{actionLabel(entry.action)}</Badge>
+          </span>
+        </TD>
         <TD className="text-xs">{entry.entity}{entry.entityId ? `:${shortId(entry.entityId)}` : ''}</TD>
         <TD className="max-w-md truncate text-xs" title={summary(entry)}>{summary(entry)}</TD>
         <TD>

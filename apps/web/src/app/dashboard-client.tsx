@@ -12,16 +12,30 @@ import { Skeleton, SkeletonCard } from '@/components/ui/Skeleton';
 import { Button } from '@/components/ui/Button';
 import { formatDateTime, rupeesCompact, monthLabel } from '@/lib/format';
 import Link from 'next/link';
+// The shared run summary - never a local copy. This file once carried its own
+// subset interface, and the moment the API gained periodYear/periodMonth and
+// failureReason the subset was behind the truth: the fields this screen needs
+// to say WHICH month a run pays, and WHY it failed, were missing from its own
+// copy of the type.
+import type { RunSummary } from './payroll/_components/types';
+import { actionLabel, shortActorId } from '@/lib/audit-format';
 
 interface ListResponse<T> { items: T[]; total: number; page: number; pageSize: number; }
 interface Employee { id: string; fullName: string; status: string; }
-interface RunSummary {
-  runId: string; status: string; totalGrossPaise: string; totalNetPaise: string;
-  employeeCount: number; blockers: { employeeCode: string; code: string; message: string }[];
-  warnings: { employeeCode: string; code: string; message: string; scope?: string }[];
-}
 interface RunsResponse { items: RunSummary[]; }
-interface AuditEntry { id: string; action: string; entityType: string; entityId: string; createdAt: string; actorId?: string; }
+// The audit API's actual field names. A local copy once claimed entityType and
+// createdAt - names the API never sends - so recent activity rendered
+// "<event> - undefined" with no time and no actor.
+interface AuditEntry {
+  id: string;
+  action: string;
+  actor: string | null;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  entity: string;
+  entityId: string | null;
+  recordedAt: string;
+}
 
 /**
  * The tenant dashboard.
@@ -38,12 +52,32 @@ export function DashboardClient() {
 
   const employees = useApi<ListResponse<Employee>>('/v1/employees?pageSize=1');
   const runs = useApi<RunsResponse>(`/v1/payroll/runs?year=${year}&month=${month}`);
+  // ALL runs, not the filtered month: a run that needs a person does not stop
+  // needing one because the top bar is pointing at another month. The
+  // dashboard once said "December - nothing to do" while November's computed
+  // run waited for review, which is the worst possible thing a landing screen
+  // can say.
+  const allRuns = useApi<RunsResponse>('/v1/payroll/runs');
   const audit = useApi<{ items: AuditEntry[] }>('/v1/audit?limit=8');
 
   const latestRun = runs.data?.items?.[0];
   const blockers = latestRun?.blockers ?? [];
   const warnings = latestRun?.warnings ?? [];
-  const pendingApprovals = (runs.data?.items ?? []).filter((run) => run.status === 'PENDING_APPROVAL').length;
+  const pendingApprovals = (allRuns.data?.items ?? []).filter((run) => run.status === 'PENDING_APPROVAL').length;
+  // What needs a person, anywhere: a run waiting for its second signature, a
+  // computed run nobody has reviewed, a failed run with a reason to act on.
+  // A COMPUTING run joins this list only once it has been there too long -
+  // the worker marks a run that lost its job as failed within about fifteen
+  // minutes, so past that the dashboard must stop presenting it as normal
+  // work in progress.
+  const STUCK_AFTER_MS = 15 * 60 * 1000;
+  const isStuck = (run: RunSummary) =>
+    run.status === 'COMPUTING' &&
+    !!run.createdAt &&
+    Date.now() - new Date(run.createdAt).getTime() > STUCK_AFTER_MS;
+  const attention = (allRuns.data?.items ?? []).filter(
+    (run) => ['PENDING_APPROVAL', 'COMPUTED', 'FAILED'].includes(run.status) || isStuck(run),
+  );
 
   const headcount = employees.data?.total ?? 0;
 
@@ -53,6 +87,40 @@ export function DashboardClient() {
         <h1 className="text-xl font-semibold">Dashboard</h1>
         <p className="text-xs text-[var(--muted)]">{monthLabel(year, month)}</p>
       </div>
+
+      {/* What needs a person - ANY month, not the one in the top bar. */}
+      {!allRuns.loading && !allRuns.error && attention.length > 0 && (
+        <Card
+          title="Needs your attention"
+          subtitle={`${attention.length} run${attention.length === 1 ? '' : 's'} waiting on a person`}
+        >
+          <ul className="space-y-2">
+            {attention.map((run) => {
+              const label =
+                run.periodYear && run.periodMonth
+                  ? monthLabel(run.periodYear, run.periodMonth)
+                  : `Run ${run.runId.slice(0, 8)}`;
+              return (
+                <li key={run.runId} className="flex flex-wrap items-center gap-2 text-sm">
+                  <Link className="font-medium underline-offset-2 hover:underline" href={`/payroll/runs/${run.runId}`}>
+                    {label}
+                  </Link>
+                  <StatusBadge status={run.status} />
+                  <span className="text-xs text-[var(--muted)]">
+                    {run.status === 'FAILED'
+                      ? run.failureReason ?? 'failed - no reason recorded'
+                      : run.status === 'PENDING_APPROVAL'
+                        ? 'waiting for a second person to sign off'
+                        : run.status === 'COMPUTING'
+                          ? `computing since ${formatDateTime(run.createdAt)} - no worker is finishing this; it will be marked failed automatically, then run the month again`
+                          : 'computed - review and submit for approval'}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -139,7 +207,7 @@ export function DashboardClient() {
       </Card>
 
       {/* Recent activity */}
-      <Card title="Recent activity" subtitle="From /v1/audit">
+      <Card title="Recent activity" subtitle="Latest recorded changes">
         {audit.loading && <Skeleton className="h-24 w-full" />}
         {audit.error && <ErrorBanner message={audit.error} onRetry={audit.refetch} />}
         {!audit.loading && !audit.error && (!audit.data?.items || audit.data.items.length === 0) && (
@@ -149,8 +217,11 @@ export function DashboardClient() {
           <ul className="divide-y divide-[var(--border)]">
             {audit.data.items.map((a) => (
               <li key={a.id} className="py-2 flex items-center justify-between gap-2 text-sm">
-                <span>{a.action} · {a.entityType}</span>
-                <span className="whitespace-nowrap text-xs text-[var(--muted)]">{formatDateTime(a.createdAt)}</span>
+                <span className="min-w-0 truncate">
+                  <span title={a.action}>{actionLabel(a.action)}</span>
+                  <span className="text-xs text-[var(--muted)]"> &mdash; {a.actorName ?? a.actorEmail ?? (a.actor ? shortActorId(a.actor) : 'System')}</span>
+                </span>
+                <span className="whitespace-nowrap text-xs text-[var(--muted)]">{formatDateTime(a.recordedAt)}</span>
               </li>
             ))}
           </ul>

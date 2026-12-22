@@ -70,6 +70,28 @@ async function call(
   };
 }
 
+/**
+ * The counter is a FIXED 60-second window aligned to the wall clock
+ * (`floor(now / 60000) * 60000`), stored in Postgres. A test that makes N
+ * requests and expects the N+1th to be refused is therefore assuming all N+1
+ * land inside one wall-clock minute - and under a full-suite run that
+ * assumption is false: the requests can straddle a boundary, the counter
+ * starts again at 1 in the next window, and the limiter (correctly) allows
+ * the request. It failed exactly that way in a full run and passed in
+ * isolation.
+ *
+ * Waiting for a window with `marginMs` left turns the assumption into a fact.
+ * The assertions below are unchanged: the limiter is not being tested more
+ * loosely, the test is being run at a moment when it can mean what it says.
+ */
+const WINDOW_MS = 60_000;
+async function freshWindow(marginMs = 15_000): Promise<void> {
+  const remaining = WINDOW_MS - (Date.now() % WINDOW_MS);
+  if (remaining < marginMs) {
+    await new Promise((resolve) => setTimeout(resolve, remaining + 25));
+  }
+}
+
 beforeAll(async () => {
   await owner.connect();
   tenantA = (await owner.query(`SELECT provision_tenant('rl_tenant_a') AS id`)).rows[0].id;
@@ -124,6 +146,7 @@ afterAll(async () => {
 
 describe('rate limiting', () => {
   it('returns 429 with Retry-After when a route exceeds its limit', async () => {
+    await freshWindow();
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":3}}'::jsonb WHERE id = $1`, [tenantA]);
     for (let i = 0; i < 3; i++) {
       const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
@@ -134,7 +157,7 @@ describe('rate limiting', () => {
     expect(r.headers.get('retry-after')).toBeTruthy();
     expect(r.json?.error).toBe('rate_limit_exceeded');
     expect(r.json?.bucket).toBe('read');
-  });
+  }, 90_000);
 
   it('a request just under the limit succeeds', async () => {
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":3}}'::jsonb WHERE id = $1`, [tenantA]);
@@ -163,6 +186,7 @@ describe('rate limiting', () => {
   });
 
   it("a tenant's override applies on the very next request (no stale limit)", async () => {
+    await freshWindow();
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
     await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     const r = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
@@ -174,9 +198,11 @@ describe('rate limiting', () => {
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":50}}'::jsonb WHERE id = $1`, [tenantA]);
     const after = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     expect(after.status).not.toBe(429);
-  });
+  }, 90_000);
 
   it('anonymous/auth flood is limited by IP', async () => {
+    // 61 requests have to fit inside one window; give the flood room.
+    await freshWindow(30_000);
     // The auth limit is 60 a minute: an office of 200 people behind one NAT
     // must be able to sign in, so the limit has to survive that, while still
     // stopping a credential-stuffing flood.
@@ -187,7 +213,7 @@ describe('rate limiting', () => {
     const r = await call('/v1/auth/config', { asClientIp: true });
     expect(r.status).toBe(429);
     expect(r.headers.get('retry-after')).toBeTruthy();
-  });
+  }, 120_000);
 
   it('one client\'s flood does not throttle another client', async () => {
     // The bucket is per client address, not per load balancer: one client's
@@ -231,6 +257,7 @@ describe('rate limiting', () => {
   });
 
   it('the limit resets after the window', async () => {
+    await freshWindow();
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
     await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     const blocked = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
@@ -245,9 +272,10 @@ describe('rate limiting', () => {
   );
     const ok = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     expect(ok.status).not.toBe(429);
-  });
+  }, 90_000);
 
   it('a write is limited separately from a read', async () => {
+    await freshWindow();
     await owner.query(`UPDATE tenants SET feature_flags = '{"rate_limits":{"read":1}}'::jsonb WHERE id = $1`, [tenantA]);
     await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
     const blockedRead = await call('/v1/employees', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
@@ -260,5 +288,5 @@ describe('rate limiting', () => {
       roles: ['hr.write'],
     });
     expect(write.status).not.toBe(429);
-  });
+  }, 90_000);
 });

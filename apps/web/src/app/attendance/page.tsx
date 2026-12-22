@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { MonthPicker } from '@/components/ui/MonthPicker';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Stat } from '@/components/ui/Stat';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -27,7 +26,7 @@ export default function AttendanceOverviewPage() {
   const router = useRouter();
   // The shell owns the month. This screen used to keep its own, so attendance
   // could show a different month from the one in the top bar.
-  const { period: month, setPeriod, year, month: monthNumber } = usePeriod();
+  const { period: month, year, month: monthNumber } = usePeriod();
   const [query, setQuery] = useState('');
   const period = useMemo(() => periodForMonth(month), [month]);
   const { rows, loading, error, reload } = usePeriodSheets(period);
@@ -76,7 +75,10 @@ export default function AttendanceOverviewPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <MonthPicker value={month} onChange={setPeriod} ariaLabel="Attendance month" />
+          {/* One month control: the top bar's. A second picker here, even
+              bound to the same context, reads as a separate setting and
+              invites "which month am I looking at?" - the subtitle already
+              names the month this screen is showing. */}
           <input
             className="input w-auto"
             placeholder="Search name or code"

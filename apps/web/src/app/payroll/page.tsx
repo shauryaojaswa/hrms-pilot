@@ -7,6 +7,7 @@ import { rupees } from '@/lib/format';
 import { Button, Card, Skeleton, EmptyState, ErrorBanner, Modal, Field, Select, Input } from './_components/ui';
 import { MonthPicker } from '@/components/ui/MonthPicker';
 import { StatusBadge, statusLabel } from '@/components/ui/StatusBadge';
+import { Table, THead, TBody } from '@/components/ui/Table';
 import { usePeriod } from '@/components/layout/PeriodContext';
 import type { RunSummary } from './_components/types';
 import { periodLabel } from './_components/period';
@@ -123,13 +124,20 @@ export default function PayrollRunsPage() {
         />
       ) : (
         <Card>
-          <table className="table">
-            <thead>
+          {/*
+            The shared Table wrapper scrolls INSIDE the card. A raw <table>
+            here pushed the document itself to 1024px at a 768px viewport -
+            the whole page slid sideways for a table that only needed its own
+            scroll area. The run hash is hidden below lg: it identifies a run
+            for support, it is not what a payroll manager reads first.
+          */}
+          <Table>
+            <THead>
               <tr>
-                <th>Period</th><th>Status</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Employees</th><th>Blockers</th><th>Warnings</th><th>Hash</th>
+                <th>Period</th><th>Status</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Employees</th><th>Blockers</th><th>Warnings</th><th className="hidden lg:table-cell">Hash</th>
               </tr>
-            </thead>
-            <tbody>
+            </THead>
+            <TBody>
               {items.map((r) => (
                 <tr key={r.runId} className="cursor-pointer hover:bg-gray-50" onClick={() => router.push(`/payroll/runs/${r.runId}`)}>
                   <td>
@@ -146,11 +154,11 @@ export default function PayrollRunsPage() {
                   <td>{r.employeeCount}</td>
                   <td><span className={r.blockers?.length ? 'text-red-600 font-semibold' : 'text-[var(--muted)]'}>{r.blockers?.length ?? 0}</span></td>
                   <td><span className={r.warnings?.length ? 'text-amber-600 font-semibold' : 'text-[var(--muted)]'}>{r.warnings?.length ?? 0}</span></td>
-                  <td className="mono text-xs">{r.runHash?.slice(0, 12)}</td>
+                  <td className="mono text-xs hidden lg:table-cell">{r.runHash?.slice(0, 12)}</td>
                 </tr>
               ))}
-            </tbody>
-          </table>
+            </TBody>
+          </Table>
         </Card>
       )}
 

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { rupees, paiseToBigInt } from '@/lib/format';
+import { rupees, paiseToBigInt, formatDateTime } from '@/lib/format';
 import { Button, Card, Skeleton, EmptyState, ErrorBanner, ConfirmDialog } from '../../_components/ui';
 import { Alert } from '@/components/ui/Alert';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -108,26 +108,20 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       }
       setResults(resList);
 
-      // previous run totals
+      // previous run totals - only the API's own answer.
+      //
+      // There used to be a fallback here: when the API named no previous run,
+      // it picked "any other run" and called that previous. On a tenant with
+      // one good run and one stuck one, the screen then said "+₹7,416.66 vs
+      // previous" ABOVE a panel saying "No previous run" - a manager could
+      // read that as a real month-on-month rise. A guessed comparison is
+      // worse than none: no previous run means no deltas.
       const rr: any = r;
       let prev: any = rr.previousRun ?? null;
       if (!prev && rr.previousRunId) {
         try {
           const pres: any = await api.get(`/v1/payroll/runs/${rr.previousRunId}`);
           prev = pres?.run ?? pres;
-        } catch {}
-      }
-      if (!prev) {
-        // try runs list to find a run with earlier createdAt
-        try {
-          const listRes: any = await api.get('/v1/payroll/runs');
-          const items: RunSummary[] = listRes?.items ?? listRes ?? [];
-          const others = items.filter((x) => x.runId !== r.runId);
-          if (others.length > 0) {
-            // pick most recent before by runId? fallback: first
-            others.sort((a, b) => (a.runId < b.runId ? 1 : -1));
-            prev = others[0];
-          }
         } catch {}
       }
       if (prev) {
@@ -220,6 +214,20 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
   const blockers: ExceptionItem[] = (run.blockers ?? []).map((b) => ({ employeeCode: b.employeeCode, code: b.code, message: b.message, severity: 'BLOCKER' }));
   const warnings: ExceptionItem[] = (run.warnings ?? []).map((w) => ({ employeeCode: w.employeeCode, code: w.code, message: w.message, severity: 'WARNING', scope: w.scope }));
 
+  // One warning, one line. The API emits a warning per employee - "PT not
+  // deducted" repeated for everyone on a low salary - and the alert listed
+  // the first five as if they were five findings. Group by code + message so
+  // the manager reads the RULE once and the employees it touched beside it.
+  const warningGroups = Array.from(
+    warnings.reduce((map, w) => {
+      const key = `${w.code}\u0000${w.message}`;
+      const g = map.get(key);
+      if (g) g.employees.push(w.employeeCode);
+      else map.set(key, { code: w.code, message: w.message, employees: w.employeeCode ? [w.employeeCode] : [] });
+      return map;
+    }, new Map<string, { code: string; message: string; employees: string[] }>()).values(),
+  );
+
   const sorted = [...results].sort((a, b) => {
     let va: any, vb: any;
     if (sortKey === 'code') { va = a.employeeCode; vb = b.employeeCode; }
@@ -300,16 +308,25 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       {/* Why the run is stuck, ABOVE the table. The blockers panel sat in a
           right-hand column, so on a phone the reason a run could not be
           approved was the last thing on the page. */}
-      {run.status === 'FAILED' ? (
+      {run.status === 'COMPUTING' ? (
+        <Alert tone="info" title="This run is still computing">
+          {run.createdAt ? `Started ${formatDateTime(run.createdAt)}. ` : ''}
+          Nothing has been computed yet, so the amounts below are zero - that is not a result, and no
+          money moves from this page. If the run loses its worker job it is marked failed automatically
+          (within about fifteen minutes) and this page will say why; then run the month again.
+        </Alert>
+      ) : run.status === 'FAILED' ? (
         <Alert tone="danger" title="This run failed">
           {month ? `The payroll for ${month} ` : 'This payroll '}
-          could not be computed, so nothing was paid from it.
-          {blockers.length > 0
-            ? ` ${blockers.length} blocker${blockers.length === 1 ? '' : 's'} stopped it: ${blockers
-                .slice(0, 3)
-                .map((b) => [b.employeeCode, b.code].filter(Boolean).join(' '))
-                .join(', ')}.`
-            : ' The API returned no reason - run the month again and check the server logs.'}
+          could not be computed, so nothing was paid from it.{' '}
+          {run.failureReason
+            ? `Reason: ${run.failureReason}`
+            : blockers.length > 0
+              ? `${blockers.length} blocker${blockers.length === 1 ? '' : 's'} stopped it: ${blockers
+                  .slice(0, 3)
+                  .map((b) => [b.employeeCode, b.code].filter(Boolean).join(' '))
+                  .join(', ')}.`
+              : 'The API returned no reason - run the month again and check the server logs.'}
         </Alert>
       ) : blockers.length > 0 ? (
         <Alert tone="danger" title={`${blockers.length} blocker${blockers.length === 1 ? '' : 's'} - this run cannot be approved`}>
@@ -325,13 +342,20 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       ) : warnings.length > 0 ? (
         <Alert tone="warning" title={`${warnings.length} warning${warnings.length === 1 ? '' : 's'} to acknowledge before approving`}>
           <ul className="list-disc space-y-0.5 pl-4">
-            {warnings.slice(0, 5).map((w, i) => (
+            {warningGroups.slice(0, 5).map((g, i) => (
               <li key={i}>
-                <span className="mono text-xs">{w.employeeCode}</span> {w.code}: {w.message}
+                <span className="mono text-xs">{g.code}</span> {g.message}
+                {g.employees.length > 0 ? (
+                  <span className="text-xs text-[var(--muted)]">
+                    {' '}
+                    ({g.employees.slice(0, 4).join(', ')}
+                    {g.employees.length > 4 ? ` +${g.employees.length - 4} more` : ''})
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
-          {warnings.length > 5 ? <p className="mt-1">and {warnings.length - 5} more.</p> : null}
+          {warningGroups.length > 5 ? <p className="mt-1">and {warningGroups.length - 5} more.</p> : null}
         </Alert>
       ) : null}
 

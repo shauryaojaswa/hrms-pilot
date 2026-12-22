@@ -27,30 +27,39 @@ export default async function Home() {
   if (hasSession) {
     return (
       <>
-        {/* For a reader with no JavaScript: what this is, and where to go. */}
-        <section
-          style={{
-            maxWidth: '52rem',
-            margin: '0 auto',
-            padding: '2.5rem 1.5rem 1rem',
-            lineHeight: 1.6,
-          }}
-        >
-          <h1>HRMS - payroll and HR for Indian SMEs</h1>
-          <p>
-            This is the tenant dashboard of HRMS, a multi-tenant payroll and HR
-            platform for Indian small and medium businesses. It computes
-            statutory Indian payroll - provident fund, employees’ state
-            insurance, professional tax, tax deducted at source, labour welfare
-            fund, bonus and gratuity - from each employee’s salary structure and
-            their attendance, and produces the payslips and the statutory exports
-            a filing needs.
-          </p>
-          <p>
-            The dashboard below is loaded from the API with your session, so it
-            needs JavaScript. Without it, the routes here are the product.
-          </p>
-        </section>
+        {/*
+          For a reader with NO JavaScript: what this is, and where to go. It
+          lives in <noscript> on purpose - a signed-in browser must see one
+          heading (the dashboard's own) and none of the product description
+          that exists for crawlers and agents. Rendered as normal content it
+          gave the dashboard two <h1>s and leaked "needs JavaScript" copy into
+          a product that is working fine.
+        */}
+        <noscript>
+          <section
+            style={{
+              maxWidth: '52rem',
+              margin: '0 auto',
+              padding: '2.5rem 1.5rem 1rem',
+              lineHeight: 1.6,
+            }}
+          >
+            <h1>HRMS - payroll and HR for Indian SMEs</h1>
+            <p>
+              This is the tenant dashboard of HRMS, a multi-tenant payroll and HR
+              platform for Indian small and medium businesses. It computes
+              statutory Indian payroll - provident fund, employees' state
+              insurance, professional tax, tax deducted at source, labour welfare
+              fund, bonus and gratuity - from each employee's salary structure and
+              their attendance, and produces the payslips and the statutory exports
+              a filing needs.
+            </p>
+            <p>
+              The dashboard below is loaded from the API with your session, so it
+              needs JavaScript. Without it, the routes here are the product.
+            </p>
+          </section>
+        </noscript>
         <DashboardClient />
       </>
     );

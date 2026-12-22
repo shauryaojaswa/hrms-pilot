@@ -35,6 +35,17 @@ export interface AuditEntry {
   id: string;
   action: string;
   actor: string | null;
+  /**
+   * The actor's name and email, resolved from the users table by the API.
+   *
+   * The screen used to resolve ids itself by calling /v1/admin/users, which
+   * answers only for an unrestricted tenant admin - a payroll manager with
+   * scoped access saw "5173cdfa." where the auditor needed a name. Reading
+   * the audit trail is already gated by payroll.view; showing WHO did the
+   * thing is part of what that permission means.
+   */
+  actorName: string | null;
+  actorEmail: string | null;
   entity: string;
   entityId: string | null;
   before: unknown;
@@ -204,6 +215,8 @@ export class AuditService {
         id: String(row.id),
         action: row.action,
         actor: row.actor_id,
+        actorName: null as string | null,
+        actorEmail: null as string | null,
         entity: row.entity,
         entityId: row.entity_id,
         before: row.before ?? null,
@@ -212,6 +225,26 @@ export class AuditService {
         prevHash: row.prev_hash,
         entryHash: row.entry_hash,
       }));
+      // Resolve the actors who appear on this page. One extra query per page
+      // (never per row); a missing user (deleted since) leaves the id, which
+      // is the honest fallback.
+      const actorIds = Array.from(
+        new Set(items.map((item) => item.actor).filter((id): id is string => typeof id === 'string' && UUID_RE.test(id))),
+      );
+      if (actorIds.length > 0) {
+        const users = await client.query<{ id: string; full_name: string | null; email: string | null }>(
+          `SELECT id, full_name, email FROM users WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [tenantId, actorIds],
+        );
+        const byId = new Map(users.rows.map((u) => [u.id, u]));
+        for (const item of items) {
+          const whose = item.actor ? byId.get(item.actor) : undefined;
+          if (whose) {
+            item.actorName = whose.full_name ?? null;
+            item.actorEmail = whose.email ?? null;
+          }
+        }
+      }
       const last = items.length > 0 ? items[items.length - 1] : undefined;
       const nextCursor = items.length === limit && last !== undefined ? last.id : null;
       return { items, nextCursor };

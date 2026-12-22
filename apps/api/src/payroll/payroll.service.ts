@@ -71,6 +71,23 @@ const DEFAULT_POLICY: PayrollPolicy = {
 export interface RunSummary {
   runId: string;
   status: string;
+  /**
+   * Why the run failed, when it failed.
+   *
+   * A FAILED run that carries no reason is a screen saying "broken" with
+   * nothing to act on. The reason is recorded the moment the failure is -
+   * by the worker, or by the reconciliation that brings back a run whose
+   * marking write was lost - and it is owed to whoever reads the screen.
+   */
+  failureReason?: string | null;
+  /**
+   * When the run was created - i.e. when computing started.
+   *
+   * A run that says "Computing" owes the reader a clock: how long has it been
+   * here? Without the start time the screen cannot tell a run that started two
+   * seconds ago from one that has been stuck since last week.
+   */
+  createdAt?: string;
   engineVersion: string;
   runHash: string;
   /**
@@ -1260,6 +1277,8 @@ export class PayrollService {
   ): Promise<RunSummary> {
     const totals = await client.query<{
       status: string;
+      failure_reason: string | null;
+      created_at: Date | string | null;
       engine_version: string;
       snapshot_hash: string | null;
       total_employee_count: number | null;
@@ -1272,7 +1291,7 @@ export class PayrollService {
       pf_admin_top_up_paisa: string;
       lwf_employer_min_top_up_paisa: string;
     }>(
-      `SELECT r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
+      `SELECT r.status, r.failure_reason, r.created_at, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
               coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
               coalesce(r.lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa,
               coalesce(sum(s.gross_paisa),0) AS gross,
@@ -1283,7 +1302,7 @@ export class PayrollService {
          FROM payroll_runs r
          LEFT JOIN payroll_statements s ON s.tenant_id=r.tenant_id AND s.run_id=r.id
         WHERE r.tenant_id=$1 AND r.id=$2
-        GROUP BY r.status, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
+        GROUP BY r.status, r.failure_reason, r.created_at, r.engine_version, r.snapshot_hash, r.total_employee_count, r.computed_employee_count,
                  r.pf_admin_top_up_paisa, r.lwf_employer_min_top_up_paisa`,
       [tenantId, runId],
     );
@@ -1295,6 +1314,13 @@ export class PayrollService {
     return {
       runId,
       status: t.status,
+      failureReason: t.failure_reason ?? null,
+      createdAt:
+        t.created_at === null || t.created_at === undefined
+          ? undefined
+          : t.created_at instanceof Date
+            ? t.created_at.toISOString()
+            : String(t.created_at),
       engineVersion: t.engine_version,
       runHash: t.snapshot_hash ?? '',
       totalGrossPaise: String(t.gross),

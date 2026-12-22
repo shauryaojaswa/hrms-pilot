@@ -53,6 +53,13 @@ export interface PayrollResult {
 export interface RunSummary {
   runId: string;
   status: string;
+  /**
+   * Why the run failed, when it failed. A FAILED run with no reason is a
+   * screen saying "broken" and nothing to act on.
+   */
+  failureReason?: string | null;
+  /** When computing started, so a "Computing" run can show a clock. */
+  createdAt?: string;
   engineVersion: string;
   runHash: string;
   /** The Indian financial year the run pays ('YYYY-YY'), e.g. '2026-27'. */

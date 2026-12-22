@@ -39,7 +39,7 @@ export default function NotFound() {
 /.well-known/ard.json  the machine-readable catalogue of what this site exposes
 
 ## Signed in
-/dashboard             the tenant dashboard
+/                      the tenant dashboard
 /employees             the employee master and salary versions
 /payroll               payroll runs, approvals and payslips
 /attendance            daily presence, the input the payroll prorates against

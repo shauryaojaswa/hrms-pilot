@@ -8,7 +8,9 @@ import { Badge } from '@/components/ui/Badge';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
-import { Field } from '@/components/ui/Field';
+import { MonthPicker } from '@/components/ui/MonthPicker';
+import { usePeriod } from '@/components/layout/PeriodContext';
+import { monthLabel } from '@/lib/format';
 
 type Finding = {
   employeeId: string | null;
@@ -28,7 +30,10 @@ type Report = {
 };
 
 export default function ValidationPage() {
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  // The shell owns the month - the top bar's selector is the one source of
+  // truth. This page used to keep its own free-text YYYY-MM input, which
+  // could disagree with the bar and accepted "13" or "abc".
+  const { period, setPeriod, year, month } = usePeriod();
   const [report, setReport] = useState<Report | null>(null);
   const [history, setHistory] = useState<Report[]>([]);
   const [loading, setLoading] = useState(false);
@@ -58,16 +63,11 @@ export default function ValidationPage() {
       {error && <ErrorBanner message={error} />}
       <Card>
         <div className="flex gap-2 mb-2 items-end">
-          {/* A labelled input: an unlabelled field is unusable with a screen
-              reader, and it is also what makes the journey below brittle. */}
-          <Field
-            label="Period"
-            value={period}
-            onChange={(e) => setPeriod(e.target.value)}
-            placeholder="YYYY-MM"
-            className="w-full"
-          />
-          <Button onClick={run} disabled={loading}>Check this month</Button>
+          {/* The same month picker as the top bar, bound to the same state,
+              and the action names the month so a check cannot be mistaken
+              for another month's. */}
+          <MonthPicker value={period} onChange={setPeriod} ariaLabel="Validation month" />
+          <Button onClick={run} disabled={loading}>Check {monthLabel(year, month)}</Button>
           <Button onClick={loadHistory}>History</Button>
         </div>
       </Card>
