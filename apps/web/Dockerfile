@@ -89,6 +89,20 @@ ENV HOSTNAME=0.0.0.0
 # container that cannot be root.
 RUN addgroup -S -g 1001 hrms && adduser -S -u 1001 -G hrms hrms
 
+# npm is not used by this image at ALL - the runtime stage only ever runs
+# `node apps/web/server.js`, and nothing is installed here. But the base image
+# carries the npm CLI, and npm carries its own dependency tree (cross-spawn,
+# pacote, sigstore, tar, ip-address, http-cache-semantics, brace-expansion) at
+# /usr/local/lib/node_modules/npm. Those were the image's only CRITICAL/HIGH
+# findings, and none of them are ours: the lockfile does not contain most of
+# them. A known-vulnerable tree that nothing executes has no business shipping.
+#
+# busybox is upgraded for the same reason, and WITHOUT `|| true`: a patch that
+# silently did not apply is how the scanner came to be ignored for weeks.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    && apk upgrade --no-cache busybox \
+    && busybox | head -1
+
 COPY --from=build --chown=hrms:hrms /app/apps/web/.next/standalone ./
 COPY --from=build --chown=hrms:hrms /app/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build --chown=hrms:hrms /app/apps/web/public ./apps/web/public
