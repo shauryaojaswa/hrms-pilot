@@ -77,14 +77,17 @@ test.describe('manager', () => {
     await page.goto('/manager');
     await expect(page.getByText('Manager One').or(page.getByText('Report One'))).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('Report One')).toBeVisible();
-    // Scoped to the row that has the action: an unscoped getByText('leave')
-    // matches the "Leave" link in the navigation, and "the first table" is the
-    // TEAM, not the inbox. A locator that matches the wrong thing fails for a
-    // reason that has nothing to do with the product.
+    // Scoped to the row that has the action AND the person: an unscoped
+    // getByText('leave') matches the "Leave" link in the navigation, and
+    // "the first table" is the TEAM, not the inbox. The inbox is grouped by
+    // request type now, so the kind is the group heading and the row carries
+    // the person - the row the journey needs is the one about its own report.
     const inboxRow = page
       .locator('tr', { has: page.getByRole('button', { name: 'Approve' }) })
+      .filter({ hasText: 'Report One' })
       .first();
-    await expect(inboxRow.getByText('leave').first()).toBeVisible();
+    await expect(inboxRow.getByText('Report One')).toBeVisible();
+    await expect(page.getByText('leave', { exact: true }).first()).toBeVisible();
     await page.getByRole('button', { name: 'Approve' }).first().click();
     await expect(page.getByText('Nothing pending')).toBeVisible({ timeout: 20_000 });
   });

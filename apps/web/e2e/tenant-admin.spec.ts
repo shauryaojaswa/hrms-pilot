@@ -26,7 +26,11 @@ test('tenant admin binds, changes and deactivates users', async ({ page }) => {
   const roleDialog = page.getByRole('dialog');
   await roleDialog.getByRole('checkbox', { name: /HR write/ }).check();
   await roleDialog.getByRole('button', { name: 'Save roles' }).click();
-  await expect(page.getByText('hr.view, hr.write').first()).toBeVisible({ timeout: 15_000 });
+  // The roles are CHIPS now - one key per chip - so the journey asks for the
+  // two keys it saved, on the row it changed, rather than for the comma-joined
+  // string the old table printed.
+  await expect(row.getByText('hr.view')).toBeVisible({ timeout: 15_000 });
+  await expect(row.getByText('hr.write')).toBeVisible({ timeout: 15_000 });
 
   // deactivate - a destructive change asks first
   await row.getByRole('button', { name: /Deactivate/i }).click();

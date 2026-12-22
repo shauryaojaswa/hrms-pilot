@@ -36,6 +36,43 @@ function countItems(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
+/**
+ * How an item in a template reads to a person.
+ *
+ * The preview used to fall back to JSON.stringify for anything without a
+ * name - so a statutory registration read as
+ * {"type":"PF","number":"PF123","entityName":"Missing Entity"}. That is the
+ * payload, not the thing: an administrator reviewing a template before it
+ * touches the tenant needs to see WHICH entity and WHICH registration, and
+ * the raw JSON is what the master prompt calls a human-facing raw payload.
+ */
+function itemLabel(section: string, item: any): string {
+  if (item === null || typeof item !== 'object') return String(item);
+  if (section === 'statutoryRegistrations') {
+    const who = item.entityName ?? 'an unknown legal entity';
+    const kind = item.type ? ` ${item.type}` : '';
+    const number = item.number ? ` (${item.number})` : '';
+    return `${who}${kind}${number}`;
+  }
+  if (section === 'workLocations') {
+    const entity = item.entityName ? `, ${item.entityName}` : '';
+    const state = item.stateCode ? `, ${item.stateCode}` : '';
+    return `${item.name ?? 'Unnamed location'}${entity}${state}`;
+  }
+  if (section === 'leaveTypes') {
+    const code = item.code ? ` (${item.code})` : '';
+    const quota = item.annualQuota !== undefined ? `, ${item.annualQuota} days a year` : '';
+    return `${item.name ?? 'Unnamed leave type'}${code}${quota}`;
+  }
+  if (section === 'users') {
+    return `${item.fullName ?? item.email ?? item.userId ?? 'Unnamed user'}`;
+  }
+  if (section === 'legalEntities') {
+    return `${item.name ?? 'Unnamed legal entity'}`;
+  }
+  return item.name ?? item.code ?? item.userId ?? 'Item';
+}
+
 export default function OnboardingPage() {
   const toast = useToast();
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -170,11 +207,14 @@ export default function OnboardingPage() {
                   const arr = t[key];
                   if (!Array.isArray(arr) || arr.length === 0) return null;
                   return (
-                    <details key={key} className="rounded-lg border border-[var(--border)] p-3">
+                    // OPEN by default: the preview is the point of this screen,
+                    // and a list a person has to click open one section at a
+                    // time is not a review.
+                    <details key={key} open className="rounded-lg border border-[var(--border)] p-3">
                       <summary className="cursor-pointer text-sm font-medium">{label} ({arr.length})</summary>
                       <ul className="mt-2 list-disc pl-5 text-xs text-[var(--muted)]">
                         {arr.map((it: any, i: number) => (
-                          <li key={i}>{typeof it === 'object' ? (it.name ?? it.code ?? it.userId ?? JSON.stringify(it)) : String(it)}</li>
+                          <li key={i}>{itemLabel(key, it)}</li>
                         ))}
                       </ul>
                     </details>

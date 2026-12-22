@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -180,6 +180,7 @@ export default function ManagerPage() {
             action={<Link className="btn btn-secondary" href="/admin">Go to admin</Link>}
           />
         ) : (
+          <div className="overflow-x-auto">
           <table className="table">
             <thead><tr><th>Code</th><th>Name</th><th>Attendance</th><th>Pending</th></tr></thead>
             <tbody>
@@ -193,6 +194,7 @@ export default function ManagerPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 
@@ -231,6 +233,7 @@ export default function ManagerPage() {
                     </div>
                     <span className="text-xs text-[var(--muted)]">{items.length} pending</span>
                   </div>
+                  <div className="overflow-x-auto">
                   <table className="table">
                     <thead><tr><th><span className="sr-only">Select</span></th><th>Employee</th><th>Dates</th><th>Reason</th><th>Actions</th></tr></thead>
                     <tbody>
@@ -257,6 +260,7 @@ export default function ManagerPage() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               );
             })}

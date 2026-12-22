@@ -43,25 +43,27 @@ export function BrandMark({ className, showName = true }: BrandMarkProps) {
 
   if (branding.logoSrc) {
     return (
-      <span className={`flex items-center gap-2 ${className ?? ''}`} data-testid="brand-mark">
+      <span className={`flex min-w-0 items-center gap-2 ${className ?? ''}`} data-testid="brand-mark">
         <img
           src={branding.logoSrc}
           alt={`${name} logo`}
           data-testid="brand-logo"
           width={160}
           height={28}
-          className="h-7 max-h-7 w-auto max-w-[160px] object-contain"
+          className="h-7 max-h-7 w-auto max-w-[160px] shrink-0 object-contain"
         />
-        {showName ? <span className="truncate text-sm font-semibold tracking-tight">{name}</span> : null}
+        {showName ? <span className="min-w-0 truncate text-sm font-semibold tracking-tight">{name}</span> : null}
       </span>
     );
   }
 
   return (
-    <span className={`flex items-center gap-2 ${className ?? ''}`} data-testid="brand-mark">
-      <Logomark />
+    <span className={`flex min-w-0 items-center gap-2 ${className ?? ''}`} data-testid="brand-mark">
+      <span className="shrink-0">
+        <Logomark />
+      </span>
       {showName ? (
-        <span className="truncate text-base font-semibold tracking-tight" data-testid="brand-name">
+        <span className="min-w-0 truncate text-base font-semibold tracking-tight" data-testid="brand-name">
           {name}
         </span>
       ) : (

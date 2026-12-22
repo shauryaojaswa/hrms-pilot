@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
-import { rupees } from '@/lib/format';
+import { rupees, monthLabel as monthName } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -48,6 +48,33 @@ export default function PayrollRunsPage() {
   };
 
   useEffect(() => { loadAll(); }, []);
+
+  /**
+   * What the month still needs, before a run is started.
+   *
+   * The counts come from the pre-flight report for the SELECTED period - the
+   * same report the approval gate reads - so the number on this card is the
+   * number the run will be refused for. The wizard once showed a hardcoded
+   * zero for every section, which is the one thing a payroll manager cannot
+   * be shown: a count that says nothing about their month.
+   */
+  const [preflight, setPreflight] = useState<{ notReady: number; findings: number } | null>(null);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+
+  const loadPreflight = async () => {
+    setPreflight(null);
+    setPreflightError(null);
+    try {
+      const report: any = await api.get(`/v1/validation/report?period=${period.period}`);
+      const findings = Array.isArray(report?.findings) ? report.findings : [];
+      setPreflight({
+        notReady: Number(report?.summary?.notReadyCount ?? 0),
+        findings: findings.length,
+      });
+    } catch (e: any) {
+      setPreflightError(e?.message ?? 'The pre-flight report could not be read');
+    }
+  };
 
   // month strip for the FY of the selected period
   const fyStartYear = period.month >= 4 ? period.year : period.year - 1;
@@ -102,6 +129,7 @@ export default function PayrollRunsPage() {
   };
 
   const openWizard = () => {
+    void loadPreflight();
     setForm({
       periodStart: period.periodStart,
       periodEnd: period.periodEnd,
@@ -260,23 +288,54 @@ export default function PayrollRunsPage() {
         {wizardStep === 0 && (
           <div className="space-y-3">
             <h3 className="font-semibold">Before you run</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {[
-                { label: 'Pending TDS declarations', count: 0, href: '/employees' },
-                { label: 'Pending loans', count: 0, href: '/employees' },
-                { label: 'Pending reimbursements/FBP', count: 0, href: '/employees' },
-                { label: 'Pending leave regularizations', count: 0, href: '/attendance' },
-              ].map((c, i) => (
-                <Card key={i}>
-                  <div className="text-sm font-medium">{c.label}</div>
-                  <div className="text-2xl font-semibold">{c.count}</div>
-                  <a className="text-xs text-[var(--accent)] underline" href={c.href}>Open resolver</a>
+            <p className="text-xs text-[var(--muted)]">
+              What {monthName(period.year, period.month)} still needs. The counts are the pre-flight report's - the same
+              ones a run is refused on.
+            </p>
+            {preflightError ? (
+              <p className="text-sm text-[var(--danger-text)]">
+                {preflightError}. Open the pre-flight check to see what is missing.
+              </p>
+            ) : preflight ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Card>
+                  <div className="text-sm font-medium">Employees not ready to pay</div>
+                  <div className="text-2xl font-semibold tabular-nums">{preflight.notReady}</div>
+                  <a className="text-xs text-[var(--accent)] underline" href="/validation">
+                    Open the pre-flight check
+                  </a>
                 </Card>
-              ))}
+                <Card>
+                  <div className="text-sm font-medium">Findings to acknowledge</div>
+                  <div className="text-2xl font-semibold tabular-nums">{preflight.findings}</div>
+                  <a className="text-xs text-[var(--accent)] underline" href="/validation">
+                    Open the pre-flight check
+                  </a>
+                </Card>
+              </div>
+            ) : (
+              <Skeleton className="h-24 w-full" />
+            )}
+            <div className="flex flex-wrap gap-3 text-xs">
+              <span className="text-[var(--muted)]">Resolvers:</span>
+              <a className="text-[var(--accent)] underline" href="/employees">
+                TDS declarations
+              </a>
+              <a className="text-[var(--accent)] underline" href="/employees">
+                Loans
+              </a>
+              <a className="text-[var(--accent)] underline" href="/employees">
+                Reimbursements and FBP
+              </a>
+              <a className="text-[var(--accent)] underline" href="/attendance">
+                Leave regularizations
+              </a>
             </div>
             <div className="row justify-end">
               <Button onClick={() => setNewOpen(false)}>Cancel</Button>
-              <Button variant="primary" onClick={() => setWizardStep(1)}>Continue</Button>
+              <Button variant="primary" onClick={() => setWizardStep(1)}>
+                Continue
+              </Button>
             </div>
           </div>
         )}

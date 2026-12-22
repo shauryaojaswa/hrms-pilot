@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
@@ -259,6 +259,7 @@ export default function EmployeeDocumentsPage() {
         {items.length === 0 ? (
           <p className="text-sm text-[var(--muted)]">No documents on file.</p>
         ) : (
+          <div className="overflow-x-auto">
           <table className="table">
             <thead>
               <tr>
@@ -288,6 +289,7 @@ export default function EmployeeDocumentsPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
 

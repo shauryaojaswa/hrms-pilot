@@ -32,7 +32,11 @@ test('import employees from a CSV', async ({ page }) => {
   await expect(page.getByText('Employees', { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('Salary versions', { exact: true })).toBeVisible();
 
-  // And the employee is really there: the list knows it.
+  // And the employee is really there: the list knows it. The list renders the
+  // code twice - once in the stacked cards a phone sees, once in the table -
+  // so the journey asks for the one a person can actually see.
   await page.goto('/employees');
-  await expect(page.getByText(code, { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(code, { exact: true }).filter({ visible: true }).first()).toBeVisible({
+    timeout: 20_000,
+  });
 });

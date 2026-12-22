@@ -43,7 +43,9 @@ test('the audit trail finds a change and the chain verifies', async ({ page }) =
   await fillAndCheck(page, page.getByLabel('Entity id', { exact: true }), id, 'Entity id');
   await page.getByRole('button', { name: 'Apply filters' }).click();
 
-  await expect(page.getByText('salary.updated').first()).toBeVisible({ timeout: 20_000 });
+  // The action is shown in WORDS now - "salary.updated" reads "Salary
+  // updated" - because an auditor reads the trail, not the code.
+  await expect(page.getByText('Salary updated').first()).toBeVisible({ timeout: 20_000 });
   // The entry is about the employee the journey made, and it names the actor.
   await expect(page.getByText(`employee:${id.slice(0, 8)}`, { exact: false }).first()).toBeVisible();
 

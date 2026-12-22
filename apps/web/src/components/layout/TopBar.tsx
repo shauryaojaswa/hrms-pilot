@@ -43,7 +43,7 @@ export function TopBar({ period, onPeriodChange }: TopBarProps) {
         >
           {open ? <X aria-hidden className="h-5 w-5" strokeWidth={1.75} /> : <Menu aria-hidden className="h-5 w-5" strokeWidth={1.75} />}
         </button>
-        <div className="lg:hidden">
+        <div className="min-w-0 flex-1 lg:hidden">
           <BrandMark className="text-sm" />
         </div>
         <div className="spacer" />

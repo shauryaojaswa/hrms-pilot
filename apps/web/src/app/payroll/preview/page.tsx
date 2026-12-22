@@ -124,6 +124,7 @@ export default function PreviewPage() {
             </Card>
           )}
           <Card>
+            <div className="overflow-x-auto">
             <table className="table">
               <thead>
                 <tr><th>Code</th><th>Gross</th><th>Deductions</th><th>Net</th><th>Payable days</th><th>LOP days</th><th></th></tr>
@@ -155,6 +156,7 @@ export default function PreviewPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           </Card>
         </div>
       )}

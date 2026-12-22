@@ -608,6 +608,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                 <div className="space-y-2 text-sm">
                   <div className="text-[var(--muted)]">Unexplained: {varianceRows.filter((r) => !r.classification).length} of {varianceRows.length}</div>
                   <div className="max-h-72 overflow-auto">
+                    <div className="overflow-x-auto">
                     <table className="table">
                       <thead><tr><th>Employee</th><th>Component</th><th className="text-right">Delta</th><th>Classify</th></tr></thead>
                       <tbody>
@@ -649,6 +650,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 </div>
               )}
@@ -869,6 +871,7 @@ function ReleaseTabContent(props: any) {
         </div>
       ) : (
         <div className="max-h-72 overflow-auto">
+          <div className="overflow-x-auto">
           <table className="table">
             <thead>
               <tr>
@@ -961,6 +964,7 @@ function ReleaseTabContent(props: any) {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
       <ConfirmDialog

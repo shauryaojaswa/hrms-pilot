@@ -62,7 +62,7 @@ export default function ValidationPage() {
       {error && <ErrorBanner message={error} />}
       <Card>
         <div className="flex gap-2 mb-2 items-end flex-wrap">
-          <MonthPicker value={period} onChange={setPeriod} ariaLabel="Validation month" />
+          <MonthPicker label="Period" value={period} onChange={setPeriod} />
           <Button onClick={run} disabled={loading}>Check {monthLabel(year, month)}</Button>
           <Button variant="secondary" onClick={loadHistory}>History</Button>
         </div>
@@ -89,6 +89,7 @@ export default function ValidationPage() {
             return (
               <Card key={sev}>
                 <h2 className="font-medium mb-2">{sev === 'BLOCKER' ? 'Blockers' : 'Warnings'} ({fs.length})</h2>
+                <div className="overflow-x-auto">
                 <table className="table">
                   <thead><tr><th>Employee</th><th>Code</th><th>What is wrong</th><th>What to do</th><th></th></tr></thead>
                   <tbody>
@@ -107,6 +108,7 @@ export default function ValidationPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               </Card>
             );
           })}
@@ -117,6 +119,7 @@ export default function ValidationPage() {
         <Card>
           <h2 className="font-medium mb-2">Stored reports</h2>
           {history.length === 0 ? <EmptyState title="No stored reports" /> : (
+            <div className="overflow-x-auto">
             <table className="table">
               <thead><tr><th>Period</th><th>Run at</th><th>Ready</th><th>Findings</th></tr></thead>
               <tbody>
@@ -130,6 +133,7 @@ export default function ValidationPage() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </Card>
       )}

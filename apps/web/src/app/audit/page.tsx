@@ -317,6 +317,7 @@ function FragmentRow({ entry, open, changes: list, actorName, onToggle }: {
             {list.length === 0 ? (
               <p className="text-xs text-[var(--muted)]">No field-level difference was recorded for this entry.</p>
             ) : (
+              <div className="overflow-x-auto">
               <table className="table">
                 <thead>
                   <tr><th>Field</th><th>Before</th><th>After</th></tr>
@@ -331,6 +332,7 @@ function FragmentRow({ entry, open, changes: list, actorName, onToggle }: {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             <p className="mt-2 text-xs text-[var(--muted)]">
               Entry hash {shortId(entry.entryHash)} · previous {shortId(entry.prevHash)}

@@ -25,7 +25,9 @@ test('the pre-flight report says what is wrong, by name, before the month runs',
   // selector", and a locator that matches both is a locator that fails for
   // reasons that have nothing to do with the product.
   await page.getByLabel('Period', { exact: true }).fill('2026-04');
-  await page.getByRole('button', { name: 'Check this month' }).click();
+  // The action names the month it will check - "Check April 2026" - so a
+  // check can never be mistaken for another month's.
+  await page.getByRole('button', { name: /^Check / }).click();
 
   // The report names the employee.
   await expect(page.getByText(code, { exact: true }).first()).toBeVisible({ timeout: 30_000 });

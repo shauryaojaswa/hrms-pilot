@@ -34,7 +34,10 @@ test('self-service shows the employee own details', async ({ page }) => {
   await expect(page).toHaveURL('/');
 
   await page.goto('/self');
-  await expect(page.getByText(code)).toBeVisible({ timeout: 15_000 });
+  // The code appears in the card header AND in the record itself, so the
+  // journey asks for the exact code - the record's own line - rather than for
+  // any element that merely contains it.
+  await expect(page.getByText(code, { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Self Service Employee')).toBeVisible({ timeout: 15_000 });
   // Not a JSON dump.
   await expect(page.locator('pre')).toHaveCount(0);

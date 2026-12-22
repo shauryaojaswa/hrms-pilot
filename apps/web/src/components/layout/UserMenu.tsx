@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { LogOut, User as UserIcon } from 'lucide-react';
 import { AUTH_MODE, clearDevContext } from '@/lib/api';
 import { logout } from '@/lib/session.client';
+import { useDevContext } from '@/hooks/useDevContext';
 import { roleLabel } from './nav';
 import { useSession } from './SessionContext';
 
@@ -18,6 +19,7 @@ import { useSession } from './SessionContext';
 export function UserMenu() {
   const router = useRouter();
   const { session } = useSession();
+  const dev = useDevContext();
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -29,7 +31,7 @@ export function UserMenu() {
     return () => document.removeEventListener('keydown', onKey);
   }, [open]);
 
-  const name = session?.fullName ?? session?.email ?? (session ? 'Signed in' : 'Account');
+  const name = session?.fullName ?? session?.email ?? (dev ? `User ${dev.userId.slice(0, 8)}` : 'Account');
   const roles = session?.roles ?? [];
 
   const signOut = async () => {
@@ -52,6 +54,7 @@ export function UserMenu() {
       <button
         type="button"
         aria-expanded={open}
+        aria-label="Your account"
         onClick={() => setOpen((value) => !value)}
         className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
       >

@@ -15,6 +15,7 @@ export function LineTable({ lines }: { lines: PayrollLine[] }) {
     return (
       <div className="mb-3">
         <div className="text-xs font-semibold text-[var(--muted)] uppercase mb-1">{title}</div>
+        <div className="overflow-x-auto">
         <table className="table">
           <thead>
             <tr><th>Code</th><th>Label</th><th className="text-right">Amount</th><th></th></tr>
@@ -43,6 +44,7 @@ export function LineTable({ lines }: { lines: PayrollLine[] }) {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
     );
   };

@@ -12,6 +12,9 @@ test('run payroll, inspect, approve as second user', async ({ page }) => {
 
   await page.goto('/payroll');
   await page.getByRole('button', { name: 'New run' }).first().click();
+  // The wizard opens on "Before you run" - what the month still needs - and
+  // the dates are the second step.
+  await page.getByRole('button', { name: 'Continue' }).click();
   await page.getByLabel('Period start').fill('2026-04-01');
   await page.getByLabel('Period end').fill('2026-04-30');
   await page.getByLabel('Financial year').fill('2026-27');
@@ -34,7 +37,11 @@ test('run payroll, inspect, approve as second user', async ({ page }) => {
   await results.getByRole('cell', { name: code, exact: true }).first().click();
   await expect(page.getByRole('button', { name: 'Trace' }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Trace' }).first().click();
-  await expect(page.getByText(/Rule:/).first()).toBeVisible();
+  // The trace is a LABELLED definition list now - Rule, Formula, Rule-pack
+  // version, Rounding, Inputs - so the journey asks for the rule label and for
+  // the copy-trace control, not for the old "Rule: ..." string.
+  await expect(page.getByText('Rule', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /Copy trace/i }).first()).toBeVisible();
 
   // Approve as a DIFFERENT user - maker-checker must allow a second person and
   // record who approved.
