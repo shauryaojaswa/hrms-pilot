@@ -313,19 +313,22 @@ jobs:
 
       # The smoke test is the point of the job, but the image is also the thing
       # that ships. A known-vulnerable base image is a finding, not a footnote.
-      - name: Scan the API image
-        uses: aquasecurity/trivy-action@v0.28.0
+      #
+      # ONE step for the whole matrix, scanning the image THIS leg built.
+      # There used to be two steps here - "scan the API image" and "scan the
+      # web image" - written when a single job built both. The job became a
+      # matrix and the steps did not follow it, so every leg scanned an image
+      # that had never been built in it: the api leg failed on hrms-web:ci, the
+      # web leg failed on hrms-api:ci, and the worker leg failed on both while
+      # never scanning the worker image at all - the one that computes payroll.
+      # Nobody saw it because the job died earlier still, resolving the action.
+      #
+      # Every leg now scans exactly the image it built, so all three are scanned
+      # once and the worker image is scanned for the first time.
+      - name: Scan the ${{ matrix.app }} image
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: hrms-api:ci
-          format: 'table'
-          severity: 'CRITICAL,HIGH'
-          ignore-unfixed: true
-          exit-code: '1'
-
-      - name: Scan the web image
-        uses: aquasecurity/trivy-action@v0.28.0
-        with:
-          image-ref: hrms-web:ci
+          image-ref: hrms-${{ matrix.app }}:ci
           format: 'table'
           severity: 'CRITICAL,HIGH'
           ignore-unfixed: true
@@ -354,7 +357,7 @@ jobs:
         run: npm audit --audit-level=high
 
       - name: Scan the lockfile
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: 'lockfile'
           scan-ref: 'package-lock.json'
