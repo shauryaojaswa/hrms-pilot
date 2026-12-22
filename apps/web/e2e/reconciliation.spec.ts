@@ -73,7 +73,10 @@ test('import the incumbent file, see the difference, classify it', async ({ page
   await page.goto('/reconciliation');
   await expect(page.getByRole('heading', { name: 'Reconciliation' })).toBeVisible();
 
-  await page.getByLabel('Run ID', { exact: true }).fill(runId);
+  // The run is CHOSEN, not pasted: the screen offers the month's runs by name
+  // and status, because a raw UUID is a support tool, not a payroll
+  // manager's idea of "which run".
+  await page.getByLabel('Payroll run', { exact: true }).selectOption(runId);
   await page.getByLabel('File name', { exact: true }).fill('incumbent-e2e.csv');
   await page.getByLabel('Incumbent CSV').fill(csv);
   await page.getByRole('button', { name: 'Import' }).click();

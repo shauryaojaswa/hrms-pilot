@@ -88,7 +88,7 @@ test.describe('manager', () => {
       .first();
     await expect(inboxRow.getByText('Report One')).toBeVisible();
     await expect(page.getByText('leave', { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Approve' }).first().click();
+    await page.getByRole('button', { name: 'Approve', exact: true }).first().click();
     await expect(page.getByText('Nothing pending')).toBeVisible({ timeout: 20_000 });
   });
 });
