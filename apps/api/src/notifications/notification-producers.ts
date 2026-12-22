@@ -224,6 +224,11 @@ export interface ReminderSweepResult {
   tenants: number;
   closingMessages: number;
   documentMessages: number;
+  /**
+   * Tenants that were removed while the sweep was running. Their reminder is
+   * moot (there is nobody left to tell); every other failure is an error.
+   */
+  vanishedTenants: number;
   /** Tenants whose sweep failed; the rest still ran. */
   errors: number;
 }
@@ -281,6 +286,7 @@ export async function sweepNotificationReminders(
 
   let closingMessages = 0;
   let documentMessages = 0;
+  let vanishedTenants = 0;
   let errors = 0;
 
   for (const row of tenants.rows) {
@@ -402,6 +408,16 @@ export async function sweepNotificationReminders(
         if (outcome.queued && !outcome.deduplicated) documentMessages += 1;
       }
     } catch (error) {
+      // A tenant can be removed between the moment the sweep listed it and
+      // the moment a dispatch inserts its outbox row (the insert then fails
+      // the tenant foreign key). That is not a failed reminder: there is no
+      // tenant left to remind. Ask, inside that tenant's own RLS-narrowed
+      // context, whether it still exists; only a confirmed absence is
+      // skipped, and every other error is counted and reported.
+      if (await tenantVanished(db, tenantId)) {
+        vanishedTenants += 1;
+        continue;
+      }
       // One tenant's failure must not stop the sweep for the others.
       errors += 1;
       options.onError?.(tenantId, error);
@@ -412,6 +428,20 @@ export async function sweepNotificationReminders(
     tenants: tenants.rows.length,
     closingMessages,
     documentMessages,
+    vanishedTenants,
     errors,
   };
+}
+
+/** True when the tenant row is gone (RLS makes a deleted tenant return no row). */
+async function tenantVanished(db: NotificationDb, tenantId: string): Promise<boolean> {
+  try {
+    return await db.withTenant(tenantId, async (client) => {
+      const { rows } = await client.query('SELECT 1 FROM tenants WHERE id = $1', [tenantId]);
+      return rows.length === 0;
+    });
+  } catch {
+    // If existence cannot be established, report the original failure.
+    return false;
+  }
 }
