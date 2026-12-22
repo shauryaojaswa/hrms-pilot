@@ -104,8 +104,12 @@ export interface DeclarationWindowPayload {
   /** The assessment year, in words: "Financial year 2026-27". */
   taxYear: string;
   state: DeclarationWindowState;
-  /** The day the window closes, in words. */
-  closesOn: string;
+  /**
+   * The day the window closes, in words. Null when the employer opened the
+   * window without setting a closing date: the message then does not invent
+   * one.
+   */
+  closesOn?: string | null;
 }
 
 export type NotificationPayload =
@@ -290,10 +294,16 @@ export const NOTIFICATION_TEMPLATES: Record<NotificationCategory, NotificationTe
       if (p.state === 'OPEN') {
         subject = `Tax declaration for ${p.taxYear} is open`;
         lines.push(`The tax declaration window for ${p.taxYear} is open.`);
-        lines.push(`Declare your investments by ${p.closesOn}.`);
+        if (p.closesOn) lines.push(`Declare your investments by ${p.closesOn}.`);
+        else lines.push('Your payroll team will tell you when it closes.');
       } else if (p.state === 'CLOSING') {
-        subject = `Tax declaration for ${p.taxYear} closes on ${p.closesOn}`;
-        lines.push(`The tax declaration window for ${p.taxYear} closes on ${p.closesOn}.`);
+        if (p.closesOn) {
+          subject = `Tax declaration for ${p.taxYear} closes on ${p.closesOn}`;
+          lines.push(`The tax declaration window for ${p.taxYear} closes on ${p.closesOn}.`);
+        } else {
+          subject = `Tax declaration for ${p.taxYear} closes soon`;
+          lines.push(`The tax declaration window for ${p.taxYear} is closing soon.`);
+        }
       } else {
         subject = `Tax declaration for ${p.taxYear} is closed`;
         lines.push(`The tax declaration window for ${p.taxYear} is closed.`);

@@ -15,6 +15,11 @@ import {
 } from '@hrms/payroll-runner';
 import { NotificationOutbox } from '../../api/src/notifications/notification-outbox.js';
 import { buildNotificationTransport } from '../../api/src/notifications/notification-transport.js';
+import {
+  createNotificationDispatcher,
+  notifyPayrollReadyForApproval,
+  sweepNotificationReminders,
+} from '../../api/src/notifications/notification-producers.js';
 
 configurePgDateParsers();
 
@@ -259,7 +264,14 @@ async function runPayrollJob(
   tenantId: string,
   payload: JobPayload,
 ): Promise<{ employees: number; more: boolean; total: number }> {
-  return db.withTenant(tenantId, async (client) => {
+  // Set when this pass marks the run COMPUTED; the approvers are told after
+  // the transaction commits, so a message can never fail the run. The holder
+  // is an object because TypeScript does not track assignments made inside
+  // the transaction callback.
+  const readyState: { value: { runId: string; blockers: number; warnings: number } | null } = {
+    value: null,
+  };
+  const outcome = await db.withTenant(tenantId, async (client) => {
     let runId = payload.runId;
     let periodStart = payload.period?.periodStart;
     let periodEnd = payload.period?.periodEnd;
@@ -479,6 +491,11 @@ async function runPayrollJob(
         );
       }
 
+      readyState.value = {
+        runId: runId!,
+        blockers: result.blockers.length,
+        warnings: result.warnings.length,
+      };
       return { employees: result.results.length, more: false, total: employeeIds.length };
     }
 
@@ -653,6 +670,11 @@ async function runPayrollJob(
           ],
         ).catch(() => undefined);
       }
+      readyState.value = {
+        runId: runId!,
+        blockers: finalResult.blockers.length,
+        warnings: finalResult.warnings.length,
+      };
     } else {
       await recordStep({
         client,
@@ -666,6 +688,29 @@ async function runPayrollJob(
 
     return { employees: chunkIds.length, more: !isLastChunk, total: employeeIds.length };
   });
+
+  // The run is COMPUTED and durable. Tell the approvers - everyone with
+  // `payroll.approve` except the preparer - through the dispatcher, so
+  // preferences, channel and once-only delivery are the dispatcher's rules.
+  // A notification failure is logged and never changes the outcome.
+  const ready = readyState.value;
+  if (ready) {
+    try {
+      await notifyPayrollReadyForApproval(createNotificationDispatcher(db), db, {
+        tenantId,
+        runId: ready.runId,
+        blockers: ready.blockers,
+        warnings: ready.warnings,
+      });
+    } catch (error) {
+      log('error', 'payroll ready notification failed', {
+        tenantId,
+        runId: ready.runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return outcome;
 }
 
 async function main(): Promise<void> {
@@ -716,6 +761,32 @@ async function main(): Promise<void> {
   void reconcile();
   const reconciler = setInterval(() => void reconcile(), 60_000);
 
+  // Periodic reminders: a declaration window about to close, and required
+  // documents still not on file. The dispatcher dedupes on the event, so the
+  // sweep can run as often as it likes; five minutes keeps it cheap.
+  const notificationDispatcher = createNotificationDispatcher(db);
+  const sweep = async (): Promise<void> => {
+    try {
+      const result = await sweepNotificationReminders(notificationDispatcher, db, {
+        onError: (tenantId, error) =>
+          log('error', 'reminder sweep failed for tenant', {
+            tenantId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      });
+      if (result.closingMessages > 0 || result.documentMessages > 0) {
+        log('info', 'reminder sweep queued messages', { workerId: config.workerId, ...result });
+      }
+    } catch (error) {
+      log('error', 'reminder sweep failed', {
+        workerId: config.workerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  void sweep();
+  const sweeper = setInterval(() => void sweep(), 5 * 60_000);
+
   while (running) {
     // The notification outbox drains on EVERY pass of the loop, not only
     // when the payroll queue is empty. It used to be reachable only through
@@ -754,6 +825,7 @@ async function main(): Promise<void> {
   clearInterval(heartbeat);
   clearInterval(alive);
   clearInterval(reconciler);
+  clearInterval(sweeper);
   await db.close();
   log('info', 'worker stopped');
 }

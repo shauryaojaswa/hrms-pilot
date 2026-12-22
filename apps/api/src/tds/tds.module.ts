@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { NotificationsModule } from '../notifications/notifications.module.js';
 import { SelfModule } from '../self/self.module.js';
 import { Form16Service } from './form16.service.js';
 import { SelfTdsController } from './self-tds.controller.js';
@@ -21,7 +22,7 @@ import { TdsWindowService } from './tds-window.service.js';
 @Module({
   // The self principal guard lives in the self module and is exported by it:
   // the self surface has ONE guard, and this module's self routes use it.
-  imports: [SelfModule],
+  imports: [SelfModule, NotificationsModule],
   controllers: [
     TdsDeclarationsController,
     TdsWindowController,

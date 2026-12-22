@@ -98,6 +98,11 @@ export function financialYearBounds(financialYear: string): { start: string; end
   };
 }
 
+/** The calendar day in India (UTC+05:30) right now, as YYYY-MM-DD. */
+export function todayInIndia(now: Date = new Date()): string {
+  return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
 /** 'YYYY-MM-DD', and a REAL date (2026-02-30 is refused). */
 export function requireIsoDay(value: unknown, field: string): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {

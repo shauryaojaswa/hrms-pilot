@@ -82,7 +82,10 @@ export class TdsWindowController {
     requireRoles(context, 'hr.write');
     const year = this.year(this.bodyField(body, 'financialYear'));
     const note = this.bodyField(body, 'note');
-    return toJsonSafe(await this.window.open(context, year, note ?? undefined));
+    const closesOn = this.bodyField(body, 'closesOn');
+    return toJsonSafe(
+      await this.window.open(context, year, note ?? undefined, closesOn ?? undefined),
+    );
   }
 
   /** Close the window. After this, a declaration for that year is refused. */

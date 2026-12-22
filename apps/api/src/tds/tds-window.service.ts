@@ -39,6 +39,7 @@
  * window could never be processed at all.
  */
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
@@ -48,12 +49,17 @@ import {
 import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
+import { ValidationError } from '../common/validation.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
+import { notifyDeclarationWindowOpened } from '../notifications/notification-producers.js';
 import {
   currentFinancialYear,
   financialYearBounds,
+  requireIsoDay,
   requireRemarks,
   requireReviewDecision,
+  todayInIndia,
   type ReviewDecision,
 } from './tds-declaration.validation.js';
 
@@ -73,6 +79,11 @@ export interface DeclarationWindow {
   closedAt: string | null;
   closedBy: string | null;
   closedByName: string | null;
+  /**
+   * The date the employer plans to close the window (YYYY-MM-DD), when one
+   * was given at opening. Null means no deadline was recorded.
+   */
+  closesOn: string | null;
   /** A note the employer left on the window ("closing early - audit"). */
   note: string | null;
 }
@@ -134,13 +145,17 @@ interface StoredWindow {
   closedAt?: string | null;
   closedBy?: string | null;
   closedByName?: string | null;
+  closesOn?: string | null;
   note?: string | null;
 }
 
 @Injectable()
 export class TdsWindowService {
   // Explicit @Inject: esbuild emits no design:paramtypes metadata.
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(NotificationDispatcher) private readonly dispatcher: NotificationDispatcher,
+  ) {}
 
   /** The window of a financial year. A year with no window was never opened. */
   async window(context: TenantContext, financialYear: string): Promise<DeclarationWindow> {
@@ -161,11 +176,24 @@ export class TdsWindowService {
     context: TenantContext,
     financialYear: string,
     note?: string,
+    closesOn?: string | null,
   ): Promise<DeclarationWindow> {
     const trimmed = note && note.trim() ? note.trim().slice(0, 500) : null;
+    let plannedClose: string | null = null;
+    if (closesOn !== undefined && closesOn !== null && closesOn !== '') {
+      try {
+        plannedClose = requireIsoDay(closesOn, 'closesOn');
+      } catch (error) {
+        if (error instanceof ValidationError) throw new BadRequestException(error.message);
+        throw error;
+      }
+      if (plannedClose < todayInIndia()) {
+        throw new BadRequestException('closesOn cannot be in the past');
+      }
+    }
     const name = await this.userName(context, context.userId);
 
-    return this.db.withTenant(context.tenantId, async (client) => {
+    const opened = await this.db.withTenant(context.tenantId, async (client) => {
       const current = await this.readWindowRow(client, context.tenantId, financialYear);
       if (current?.value?.status === 'OPEN') {
         throw new ConflictException(
@@ -184,6 +212,7 @@ export class TdsWindowService {
         closedAt: null,
         closedBy: null,
         closedByName: null,
+        closesOn: plannedClose,
         note: trimmed,
       };
       await client.query(
@@ -197,10 +226,32 @@ export class TdsWindowService {
         action: 'tds.declaration_window.opened',
         entity: 'tds_declaration_window',
         entityId: financialYear,
-        after: { financialYear, openedAt, openedBy: context.userId, openedByName: name, note: trimmed },
+        after: {
+          financialYear,
+          openedAt,
+          openedBy: context.userId,
+          openedByName: name,
+          closesOn: plannedClose,
+          note: trimmed,
+        },
       });
       return this.toWindow(financialYear, value);
     });
+
+    // Tell the employees the window is open. The window IS open at this point:
+    // a notification that could not be queued is the smaller failure and must
+    // not make the employer think the open was rolled back.
+    try {
+      await notifyDeclarationWindowOpened(this.dispatcher, this.db, {
+        tenantId: context.tenantId,
+        financialYear,
+        openedAt: String(opened.openedAt),
+        closesOn: plannedClose,
+      });
+    } catch {
+      /* the window is open; the message is the smaller failure */
+    }
+    return opened;
   }
 
   /** Close the window. A window that is not open cannot be closed. */
@@ -524,6 +575,7 @@ export class TdsWindowService {
       closedAt: value?.closedAt ?? null,
       closedBy: value?.closedBy ?? null,
       closedByName: value?.closedByName ?? null,
+      closesOn: value?.closesOn ?? null,
       note: value?.note ?? null,
     };
   }

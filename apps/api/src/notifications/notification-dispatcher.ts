@@ -208,12 +208,16 @@ export class NotificationDispatcher {
   /**
    * The dedup key.
    *
-   * It is derived from the EVENT, never from the clock: the same event, the
-   * same key, the same row - however many times it is produced.
+   * It is derived from the EVENT and the RECIPIENT, never from the clock: the
+   * same event, the same key, the same row - however many times it is
+   * produced. The recipient is part of the key because one event can be
+   * addressed to several people (every approver of a payroll run, every
+   * employee when a declaration window opens): those are separate messages,
+   * and the same person must still hear about the event at most once.
    */
   private dedupKey(request: DispatchRequest): string {
     const event = request.event ? `:${request.event}` : '';
-    return `notif:${request.category}:${request.subjectId}${event}`;
+    return `notif:${request.category}:${request.subjectId}${event}:${request.recipientUserId}`;
   }
 
   /** The channel actually used: the choice, or the honest fallback. */

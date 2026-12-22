@@ -25,6 +25,8 @@ import {
 import type pg from 'pg';
 import { assembleSnapshots, createRunRow, persistRunOutput, recordStep } from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
+import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
+import { notifyPayrollReadyForApproval } from '../notifications/notification-producers.js';
 import { RulePacksService } from '../rule-packs/rule-packs.service.js';
 import { financialYearOf, tdsFormForPeriod } from '../exports/tds-form.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -140,6 +142,7 @@ export class PayrollService {
   constructor(
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(RulePacksService) private readonly rulePacks: RulePacksService,
+    @Inject(NotificationDispatcher) private readonly dispatcher: NotificationDispatcher,
   ) {}
 
   /** Compute without writing anything. */
@@ -179,7 +182,7 @@ export class PayrollService {
     const inputs = await this.buildInputs(context, request, packs);
     const requestHash = this.runRequestHash(context, request, employeeIds, entityId, packs);
 
-    return this.db.withTenant(context.tenantId, async (client) => {
+    const summary = await this.db.withTenant(context.tenantId, async (client) => {
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
 
       // Idempotency: the same request returns the existing run.
@@ -287,6 +290,25 @@ export class PayrollService {
         warnings: result.warnings,
       };
     });
+
+    // The run is computed and waiting for a second person: tell every approver
+    // EXCEPT the preparer (maker-checker). The run is already durable at this
+    // point, so a message that could not be queued is the smaller failure and
+    // never fails the run. The dispatcher dedupes on the run, so a retried
+    // request does not tell anybody twice.
+    if (summary.status === 'COMPUTED') {
+      try {
+        await notifyPayrollReadyForApproval(this.dispatcher, this.db, {
+          tenantId: context.tenantId,
+          runId: summary.runId,
+          blockers: summary.blockers.length,
+          warnings: summary.warnings.length,
+        });
+      } catch {
+        /* the run is computed; the message is the smaller failure */
+      }
+    }
+    return summary;
   }
 
   private async createRunAsync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
