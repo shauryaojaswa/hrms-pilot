@@ -126,6 +126,33 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
 
+# Take npm OUT of the shipped image.
+#
+# The base image carries the npm CLI, and npm carries its own dependency tree
+# (cross-spawn, pacote, sigstore, tar, ip-address, http-cache-semantics,
+# brace-expansion) at /usr/local/lib/node_modules/npm. The image scan found 36
+# findings there, one CRITICAL - and NONE of them are our dependencies: our
+# lockfile does not contain most of those packages at all. They are npm's.
+#
+# Nothing in this image runs npm. The API is `node dist/api.js`, the worker is
+# `node dist/worker.js`, and the migration task is `node db/scripts/migrate.mjs`.
+# So npm is dead weight that ships a known-vulnerable tree into production.
+#
+# It has to survive the install above - `npm ci` is what builds the runtime
+# tree - so it is removed after it.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+    && node -e "console.log('npm removed; node ' + process.version)"
+
+# The OS packages the base image ships also age: busybox carried three HIGH
+# advisories with a fixed version available. Patching them here keeps the
+# remediation with the image rather than with a base-image digest nobody
+# remembers to move.
+#
+# NO `|| true`. A patch that silently did not apply is how the scanner came to
+# be ignored in the first place - if this cannot upgrade, the build must fail
+# and say so, not ship the vulnerable package quietly.
+RUN apk upgrade --no-cache busybox && busybox | head -1
+
 # The payslip PDF embeds a Unicode font (the rupee sign is not in the
 # standard PDF fonts). The renderer resolves it next to the bundle, so the
 # assets travel with it.
