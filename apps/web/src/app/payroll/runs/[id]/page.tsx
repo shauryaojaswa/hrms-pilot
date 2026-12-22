@@ -444,7 +444,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                       <td className="text-right mono">{rupees(r.deltaPaise)}</td>
                       <td>
                         <span className={
-                          r.classification === 'DATA' ? 'text-blue-600' :
+                          r.classification === 'DATA' ? 'text-[var(--accent)]' :
                           r.classification === 'RULE' ? 'text-amber-600' :
                           r.classification === 'BUG' ? 'text-red-600' : 'text-gray-400'
                         }>{r.classification ?? 'UNEXPLAINED'}</span>
@@ -542,7 +542,7 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                       <td className="text-right">{r.lopDays}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <button
-                          className="text-xs text-blue-600 underline"
+                          className="text-xs text-[var(--accent)] underline"
                           onClick={() => openPayslip(r.employeeId, id as string)}
                         >
                           Payslip
