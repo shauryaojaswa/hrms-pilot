@@ -1,6 +1,7 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../db/database.service.js';
+import { OnboardingPreflightService } from '../employee-onboarding/preflight.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 interface Finding {
@@ -10,6 +11,10 @@ interface Finding {
   code: string;
   message: string;
   action: string;
+  /** The override that excused a DOCUMENTS_INCOMPLETE finding, when one did. */
+  overrideId?: string | null;
+  /** The document types missing, when the finding is about documents. */
+  missing?: string[];
 }
 
 const PERIOD_RE = /^\d{4}-\d{2}$/;
@@ -37,13 +42,23 @@ function periodBounds(period: string): { start: string; end: string } {
 
 @Injectable()
 export class ValidationService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(OnboardingPreflightService) private readonly onboarding: OnboardingPreflightService,
+  ) {}
 
   async runReport(context: TenantContext, period: string): Promise<unknown> {
     if (!PERIOD_RE.test(period ?? '')) {
       throw new BadRequestException('period must be YYYY-MM');
     }
     const { start, end } = periodBounds(period);
+
+    // The documents gate is the onboarding module's to compute: it reads the
+    // requirements, the documents on file and any audited override, and calls
+    // the ONE gate function the checklist also uses. It opens its OWN tenant
+    // transaction, and withTenant is not re-entrant - so it is called here,
+    // before the report's transaction, and merged into the findings below.
+    const documentFindings = (await this.onboarding.findings(context, period)).findings;
 
     return this.db.withTenant(context.tenantId, async (client) => {
       const findings: Finding[] = [];
@@ -362,6 +377,23 @@ export class ValidationService {
             action: 'Add a HOLIDAY row to the attendance sheet for the holiday (or confirm it is handled).',
           });
         }
+      }
+
+      // The documents gate, merged into the stored report. An override never
+      // resolves a finding: it stays, as a WARNING, and carries the override
+      // id so the reader can see that payroll is allowed only because
+      // somebody said so in writing.
+      for (const f of documentFindings) {
+        findings.push({
+          employeeId: f.employeeId,
+          employeeCode: f.employeeCode,
+          severity: f.severity,
+          code: f.code,
+          message: f.message,
+          action: f.action,
+          ...(f.overrideId ? { overrideId: f.overrideId } : {}),
+          ...(f.missing ? { missing: f.missing } : {}),
+        });
       }
 
       // ready count recompute based on blockers
