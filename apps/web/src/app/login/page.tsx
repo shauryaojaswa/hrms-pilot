@@ -106,9 +106,13 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="grid min-h-screen lg:grid-cols-2">
+    // The page's landmark: one <main>, and the brand panel beside it is a
+    // complementary landmark. Without them axe says the document has no main
+    // landmark and that content sits outside any landmark - which is true
+    // for a screen reader navigating by region.
+    <main className="grid min-h-screen lg:grid-cols-2">
       {/* The promise, on a wide screen. */}
-      <section className="hidden flex-col justify-between border-r border-[var(--border)] bg-[var(--surface)] p-10 lg:flex">
+      <aside className="hidden flex-col justify-between border-r border-[var(--border)] bg-[var(--surface)] p-10 lg:flex">
         <BrandMark />
         <div className="max-w-md">
           <p className="text-xs font-medium uppercase tracking-wide text-[var(--muted)]">
@@ -139,7 +143,7 @@ export default function LoginPage() {
         <p className="text-xs text-[var(--muted)]">
           Built for Indian payroll · Data stored in India (Mumbai region)
         </p>
-      </section>
+      </aside>
 
       {/* The form. */}
       <section className="flex flex-col justify-center px-4 py-10 sm:px-8">
@@ -259,6 +263,6 @@ export default function LoginPage() {
           </p>
         </div>
       </section>
-    </div>
+    </main>
   );
 }

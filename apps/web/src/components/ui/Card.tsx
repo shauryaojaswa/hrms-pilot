@@ -29,7 +29,13 @@ export function Card({
       {(title || actions) && (
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
-            {title && <h3 className="text-sm font-semibold text-[var(--text)]">{title}</h3>}
+            {/*
+            The title is a LEVEL 2 heading. A card is a section of the page,
+            and a page's <h1> is followed by its sections: an <h3> here
+            skipped a level and axe's heading-order rule flagged it on every
+            page whose first card sat directly under the page heading.
+          */}
+          {title && <h2 className="text-sm font-semibold text-[var(--text)]">{title}</h2>}
             {subtitle && <p className="mt-0.5 text-xs text-[var(--muted)]">{subtitle}</p>}
           </div>
           {actions}

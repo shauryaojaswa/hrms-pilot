@@ -110,7 +110,7 @@ text or table alternative.
 | `StatusBadge` | one product-wide tone vocabulary + humanised label + icon where it adds meaning; unknown status is neutral |
 | `Alert` | `tone` with an icon, optional `title`, `action`, opt-in `role` |
 | `ErrorBanner` | message + retry |
-| `Card` | `title`, `subtitle`, `actions`, `flush`, `density`, `footer` |
+| `Card` | `title`, `subtitle`, `actions`, `flush`, `density`, `footer`; the title is an **h2** (a card is a section of the page, and an h3 under the page's h1 skipped a level - axe flagged it) |
 | `ConfirmDialog` | alertdialog; `confirmWord` for irreversible money actions |
 | `Modal` | focus-trap stack + restore, `size` md/lg/xl, 180ms enter |
 | `EmptyState` | neutral, `icon` slot, one action |
