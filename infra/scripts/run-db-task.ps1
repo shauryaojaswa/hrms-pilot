@@ -50,7 +50,19 @@ Push-Location (Join-Path $repo 'infra\terraform')
 try {
   $terraform = (Get-Command terraform -ErrorAction SilentlyContinue).Source
   if (-not $terraform) { $terraform = 'C:\Users\ojaswa\.local\bin\terraform.exe' }
-  $out = (& $terraform output -json | Out-String) | ConvertFrom-Json
+  # Terraform writes its warnings and progress to STDERR, and Windows
+  # PowerShell 5.1 turns stderr from a native command into an ErrorRecord -
+  # with 'Stop' the first such line aborts the script mid-flight (it did:
+  # this script died on a terraform notice while the database waited). The
+  # guard covers this one call; every other failure in this script stays
+  # loud, because this script talks to the production database.
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $out = (& $terraform output -json | Out-String) | ConvertFrom-Json
+  } finally {
+    $ErrorActionPreference = $prev
+  }
 } finally {
   Pop-Location
 }

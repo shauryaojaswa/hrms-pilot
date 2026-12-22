@@ -194,6 +194,31 @@ class WorkerDatabase {
   }
 
   /**
+   * Bring back the orphans: runs stuck in COMPUTING whose compute job is
+   * terminal.
+   *
+   * The mark-on-exhaustion path above fails WRITES like any other, and once
+   * it did - the status constraint of the day refused 'FAILED', so the job
+   * recorded its reason and died while the run went on showing "Computing"
+   * with zero amounts for ever. The reconciliation is the promise that no
+   * single failed write can strand a run again: a run whose job is FAILED (or
+   * gone) becomes FAILED and carries the reason the job carried. It runs as
+   * one cross-tenant function (the shape of `claim_next_job`) because the
+   * orphan's tenant is known only from the job row.
+   */
+  async reconcileAbandonedRuns(): Promise<number> {
+    const client = await this.pool.connect();
+    try {
+      const { rows } = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM reconcile_abandoned_payroll_runs()`,
+      );
+      return rows[0]?.n ?? 0;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * The notification outbox claim.
    *
    * This is the ONE cross-tenant door for notifications, exactly like
@@ -672,6 +697,25 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 
+  // Orphan reconciliation. A run in COMPUTING whose compute job is terminal
+  // must come back as FAILED with the reason - once at start (so a deploy
+  // heals what was left behind), then on a timer as the backstop for any
+  // future failed write. See reconcileAbandonedRuns.
+  const reconcile = async (): Promise<void> => {
+    try {
+      const runs = await db.reconcileAbandonedRuns();
+      if (runs > 0) {
+        log('warn', 'abandoned payroll runs reconciled', { runs });
+      }
+    } catch (error) {
+      log('error', 'run reconciliation failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  void reconcile();
+  const reconciler = setInterval(() => void reconcile(), 60_000);
+
   while (running) {
     // The notification outbox drains on EVERY pass of the loop, not only
     // when the payroll queue is empty. It used to be reachable only through
@@ -709,6 +753,7 @@ async function main(): Promise<void> {
 
   clearInterval(heartbeat);
   clearInterval(alive);
+  clearInterval(reconciler);
   await db.close();
   log('info', 'worker stopped');
 }
