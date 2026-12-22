@@ -199,9 +199,22 @@ export default function PayrollRunsPage() {
                   <span className={it.done ? 'text-[var(--success-text)]' : 'text-[var(--muted)]'}>
                     {it.done ? '✓ ' : '○ '}{it.label}
                   </span>
-                  {!it.done && (
-                    <a className="text-xs text-[var(--accent)] underline" href={it.href}>Resolve</a>
-                  )}
+                  {!it.done && (it.href === '#' ? (
+                    // No run exists for the month yet: the way to resolve the
+                    // checklist is to create one, not to follow a dead "#".
+                    <button
+                      type="button"
+                      onClick={() => setNewOpen(true)}
+                      className="inline-flex min-h-6 items-center text-xs text-[var(--accent)] underline"
+                    >
+                      Resolve
+                    </button>
+                  ) : (
+                    // min-h-6 keeps the target at least 24px tall (WCAG 2.5.8).
+                    <a className="inline-flex min-h-6 items-center text-xs text-[var(--accent)] underline" href={it.href}>
+                      Resolve
+                    </a>
+                  ))}
                 </li>
               ))}
             </ul>
@@ -321,14 +334,14 @@ export default function PayrollRunsPage() {
                 <Card>
                   <div className="text-sm font-medium">Employees not ready to pay</div>
                   <div className="text-2xl font-semibold tabular-nums">{preflight.notReady}</div>
-                  <a className="text-xs text-[var(--accent)] underline" href="/validation">
+                  <a className="inline-flex min-h-6 items-center text-xs text-[var(--accent)] underline" href="/validation">
                     Open the pre-flight check
                   </a>
                 </Card>
                 <Card>
                   <div className="text-sm font-medium">Findings to acknowledge</div>
                   <div className="text-2xl font-semibold tabular-nums">{preflight.findings}</div>
-                  <a className="text-xs text-[var(--accent)] underline" href="/validation">
+                  <a className="inline-flex min-h-6 items-center text-xs text-[var(--accent)] underline" href="/validation">
                     Open the pre-flight check
                   </a>
                 </Card>

@@ -111,17 +111,25 @@ specified in `docs/design/UX-PATTERNS.md`.
 | Payroll-run reconciliation of an orphan | yes (0068) | yes | yes | yes | 4 + a live heal in production | healed in prod 22 Dec, 07:07:16Z | **DONE** | a run whose job died can no longer sit in COMPUTING for ever |
 | Release console: publish selected/all, hold one back | yes (0069) | yes | - | yes | 8 new + 10 existing | EMAIL channel unconfigured (503) | **DONE** | the S3 path is the accepted delivery path; a mail channel still needs the owner's decision |
 | Self service: attendance, leave balance, tax declaration, leave apply | - | yes | - | yes | 11 + the route-table tripwire | - | **DONE** | the pilot's own user is not employee-bound, so /self answers 403 there - that is a roles decision, not a code one |
-| Design system: tokens, type, icons, motion, one kit | - | - | - | yes | 7 rendering tests | axe/Lighthouse pending U4 | **DONE** (system), **UNVERIFIED** (gates) | U4 runs axe per route, overflow at six widths, keyboard journeys and Lighthouse |
+| Design system: tokens, type, icons, motion, one kit | - | - | - | yes | 7 rendering tests | axe/overflow/keyboard/visual closed at `6cea1e5`; Lighthouse signed in 23 Dec 2026 | **DONE** | - |
 | Two shells (operator control room, employee pocket app) | - | yes (`/v1/auth/me` carries the roles) | - | yes | the shell picks the route | - | **DONE** | - |
 | The employee never sees an administrator route | - | - | - | yes | the nav filters on the SERVER's roles | - | **DONE** | - |
-| Payroll console: month strip, checklist, variance gate, trace drawer | - | - | - | yes | browser journeys pending | - | **PARTIAL** | the screens are built; the journeys and the visual baselines are U4's |
+| Payroll console: month strip, checklist, variance gate, trace drawer | - | - | - | yes | browser journeys + visual baselines; run detail carries `failureReason` and the override banner (`ec38c6f`, `4e76cb7`) | - | **DONE** | - |
 | The second UI kit (a divergent copy in the payroll module) | - | - | - | - | grep + typecheck prove its removal | - | **DONE** (deleted) | - |
-| Axe, overflow, keyboard and visual baselines | - | - | - | - | U4 | - | **NOT MET** (running) | Gate U of the master prompt |
+| Axe, overflow, keyboard and visual baselines | - | - | - | - | `ui-axe`, `ui-overflow`, `ui-keyboard`, `ui-visual` (closed at `6cea1e5`) | Lighthouse signed in 23 Dec 2026: `/` 100, `/payroll` 99, `/self` 91; accessibility 100 and best-practices 100 on all three; CLS <= 0.0004; shell-route JS 137,772 / 150,661 / 151,658 bytes (budget 180,000) | **DONE** | re-measure only after bundle or layout changes; `tools/lighthouse-run.mjs` needs a seeded dev identity |
+| Employee onboarding: checklist, three gates, audited override (B1) | yes | yes | - | yes (`/employees/[id]/onboarding`, `/employees/[id]/letters`, `/self/onboarding`) | API integration + route-gate sweep + browser journey | identity verification is a seam: `NoopVerifier` returns `NOT_VERIFIED` and the DB refuses `VERIFIED` without provider evidence | **DONE** | a licensed Aadhaar/PAN verification provider is a business decision, not built |
+| Documents gate in the pre-flight report (`DOCUMENTS_INCOMPLETE`) | yes | yes | - | yes | `validation-documents-merge.integration.test.ts` + `onboarding-override.integration.test.ts` | the report is stored with the finding; an override becomes a WARNING carrying `overrideId` and the grantor's name, never a resolved finding | **DONE** | - |
+| TDS declarations self-service + Form 16 / 130 certificate (B2) | yes | yes | - | yes | `tds-declaration-window.integration.test.ts` | employer TAN comes from `legal_entities.tan` (migration 0070); the certificate is print-ready HTML, not PDF; `tds_ledger` has no writer yet, so it falls back to payroll-run TDS lines and says so; statutory layout **UNVERIFIED** | **PARTIAL** | PDF renderer, real statutory template and SME sign-off |
+| Manager bulk decisions + notification producers (B3) | yes | yes | - | yes | integration tests; PAYSLIP_RELEASED proves one notification per release and a second release is refused; override finding names the grantor and never the UUID | 6 of 9 notification categories have a producer | **PARTIAL** | product decisions for `PAYROLL_READY_FOR_APPROVAL` (who is the approver), `DOCUMENT_PENDING` (which document / due date), `DECLARATION_WINDOW` (fan-out policy) |
+| Reference-data editing (entity incl. TAN, work location, department, designation, shift) | yes (0070 adds nullable `legal_entities.tan`) | yes (five `PATCH :id` routes, tenant-scoped, `hr.write`) | - | yes (Edit on setup screens, TAN field/column, `validateTan`) | `legal-entity-patch` (8) + `reference-patch` (9) integration tests; setup browser journey edits department and designation | TAN is normalised to uppercase and format-checked; a department cannot become its own parent or descendant; cross-tenant id is 404 | **DONE** | deployed pending; migration 0070 is in the repo and applied locally |
 
 ## 4. Wider HRMS suite (deliberately not started)
 
-Onboarding workflows, confirmation/transfer/separation, document vault, letters,
-standard reports, expenses,
+Confirmation/transfer/separation, standard reports, expenses.
+
+**Onboarding workflows, the document vault, letters and the TDS certificate are NOT in that list
+any more** (Phase B pilot scope, §3b): invite code → self sign-up → document upload → checklist →
+offer letter with acceptance, and the Form 16 / 130 certificate.
 
 **Tenant administration is NOT in that list any more.** A client administrator can list the
 tenant's users, bind a user to roles and to a scope (an employee, a legal entity, or neither -

@@ -928,6 +928,66 @@ anything records a success.
   notification at all, and tenant B's drain cannot move tenant A's row.
 
 
+## 7f. Phase B slices, the UI close-out and the signed-in Lighthouse (22-23 Dec 2026)
+
+**Live:** `v1-20261222-07b88ac`, deployed checks **39/40** (the one failure is the alarm topic with no
+subscriber). Before it: UI gates `6cea1e5`, run `failureReason` `ec38c6f`, the container CVE fix
+(npm/npx removed from the runtime images, busybox upgraded: 39 CRITICAL/HIGH to 0) and the CI repair
+(all 13 gates green except `Deploy (OIDC)`, which has no OIDC trust role yet).
+
+**Pushed but NOT deployed yet** - AWS credentials expired; the owner needs `aws login` / `aws sso login`,
+then deploy from the main repo tree (its CRLF migration files match production's checksum ledger):
+
+- `87bb8d0` B1 employee self-onboarding: `/self/onboarding`, `/employees/[id]/onboarding`,
+  `/employees/[id]/letters`; checklist and three gates; audited maker-checker override. Identity
+  verification stays a seam (`NoopVerifier` returns `NOT_VERIFIED`; the DB refuses `VERIFIED` without
+  provider evidence).
+- `4cc98ba` B2 Form 16 / 130 certificate + self TDS declarations + declaration window.
+- `1d37277` B3 manager bulk decisions + 6 notification producers.
+- `2d27c4a` integration: nav, route-gate sweep for the three new routes.
+- `f2978d6` browser Idempotency-Key minted when a confirmation opens; CORS allows the header.
+- `5a36f47` PAYSLIP_RELEASED producer after delivery; test proves one notification and that a second
+  release is refused.
+- `242f1b1` override pre-flight finding names the grantor (test asserts name present, UUID absent).
+- `4e76cb7` run page override banner reads `/v1/onboarding/preflight?period=`; a read failure leaves
+  the banner off.
+- `8ffc133` TAN and editable reference data: migration `0070_legal_entity_tan.sql` (nullable
+  `legal_entities.tan`, applied locally only), five `PATCH :id` routes (legal entity, work location,
+  department, designation, shift) with validation, `hr.write`, tenant isolation and a department
+  cycle check; the certificate prints the recorded TAN; setup Edit buttons no longer 404. Tests:
+  `legal-entity-patch` (8), `reference-patch` (9), TAN in `tds-declaration-window`; setup browser
+  journey edits a department and a designation.
+- `d8c4766` the pre-flight report now includes the onboarding module's `DOCUMENTS_INCOMPLETE`
+  findings, read before `runReport`'s `withTenant` transaction opens (`withTenant` is not
+  re-entrant). A missing required document is a BLOCKER and keeps the employee out of `readyCount`;
+  an audited override leaves the finding as a WARNING carrying `overrideId` and the grantor's name;
+  the stored report keeps each version as it was generated.
+
+**Lighthouse, re-measured signed in (23 Dec 2026).** The 22 Dec baseline had measured the
+unauthenticated redirect shell: in dev mode Lighthouse had no localStorage identity, so every route
+landed on `/login` (the report's `finalUrl` showed it). `tools/lighthouse-run.mjs` now seeds the dev
+context into a throwaway Chrome profile through the DevTools protocol, runs Lighthouse against that
+Chrome (`--port`, `--disable-storage-reset`), clears the HTTP cache between routes and records each
+final URL. Signed-in measurement (demo tenant, 5 employees, one COMPUTED run): **`/` 100, `/payroll`
+99, `/self` 91**; accessibility 100 and best-practices 100 everywhere; CLS <= 0.0004; script bytes
+137,772 / 150,661 / 151,658 (budget 180,000). The run exposed and fixed:
+
+- `/favicon.ico` was a 404 on every page (best-practices 96) -> `apps/web/src/app/icon.svg`.
+- `/payroll` failed `target-size` (accessibility 96) on 16px-tall checklist "Resolve" links, four of
+  which pointed at `#` -> links are at least 24px tall and, when no run exists, open the New payroll
+  run dialog instead of a dead anchor.
+- API-unreachable dashboard: the four-card summary grid collapsed into two short error banners (CLS
+  0.236). The error state now keeps four cells (reserved-height error cell + "— Could not be read"
+  cards), re-measured at CLS 0.0161; loading and data markup are unchanged, and the dashboard visual
+  baselines still pass.
+
+**Open, not code:** deploy needs the owner's AWS login; the migration CRLF/checksum drift affects
+0026, 0035, 0037, 0038, 0053 and now 0070 (a clean checkout fails the immutable-migration guard until
+`.gitattributes` or the ledger is reconciled - owner's call); three notification categories need
+product decisions (`PAYROLL_READY_FOR_APPROVAL` approver, `DOCUMENT_PENDING` due date,
+`DECLARATION_WINDOW` fan-out); OIDC deploy role, alarm subscriber, SMTP/SES vs S3 path; optional
+migrations `0070_leave_decision_note.sql` / `0071_notification_preferences.sql`.
+
 ## 8. Files worth knowing
 
 | Path | What it is |

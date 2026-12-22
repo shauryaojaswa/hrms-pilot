@@ -1,4 +1,5 @@
 'use client';
+import type { ReactNode } from 'react';
 import { useApi } from '@/hooks/useApi';
 import { usePeriod } from '@/components/layout/PeriodContext';
 import { Stat } from '@/components/ui/Stat';
@@ -35,6 +36,30 @@ interface AuditEntry {
   entity: string;
   entityId: string | null;
   recordedAt: string;
+}
+
+/**
+ * The error state of a summary cell.
+ *
+ * The skeleton card occupies 7rem; an error banner is much shorter, so without
+ * this the four loading cards collapsed into two short banners on an API outage
+ * and pushed everything below them - the page's largest layout shift (0.236
+ * measured when the API was unreachable). The height is reserved only in the
+ * error state so the normal (loading and data) layout is untouched.
+ */
+function ErrorCell({ children }: { children: ReactNode }) {
+  return <div className="min-h-[7rem]">{children}</div>;
+}
+
+/** A summary card whose data could not be read: an honest dash, not a zero. */
+function UnavailableStat({ label }: { label: string }) {
+  return (
+    <div className="card min-h-[7rem] p-5">
+      <div className="text-xs font-medium uppercase tracking-wide text-[var(--muted)]">{label}</div>
+      <div className="mt-2 text-2xl font-semibold text-[var(--muted)]">&mdash;</div>
+      <div className="mt-1 text-xs text-[var(--muted)]">Could not be read</div>
+    </div>
+  );
 }
 
 /**
@@ -151,16 +176,24 @@ export function DashboardClient() {
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {employees.loading ? <SkeletonCard /> : employees.error ? <ErrorBanner message={employees.error} onRetry={employees.refetch} /> : (
+        {employees.loading ? <SkeletonCard /> : employees.error ? (
+          <ErrorCell><ErrorBanner message={employees.error} onRetry={employees.refetch} /></ErrorCell>
+        ) : (
           <Stat label="Headcount" value={headcount} hint="Every employee record the API counts" />
         )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? <ErrorBanner message={runs.error} onRetry={runs.refetch} /> : (
+        {runs.loading ? <SkeletonCard /> : runs.error ? (
+          <ErrorCell><ErrorBanner message={runs.error} onRetry={runs.refetch} /></ErrorCell>
+        ) : (
           <Stat label="This month gross" value={latestRun ? rupeesCompact(latestRun.totalGrossPaise) : '—'} hint={latestRun ? `${latestRun.employeeCount} employees` : 'No run yet'} />
         )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? null : (
+        {runs.loading ? <SkeletonCard /> : runs.error ? (
+          <UnavailableStat label="This month net" />
+        ) : (
           <Stat label="This month net" value={latestRun ? rupeesCompact(latestRun.totalNetPaise) : '—'} tone="success" />
         )}
-        {runs.loading ? <SkeletonCard /> : runs.error ? null : (
+        {runs.loading ? <SkeletonCard /> : runs.error ? (
+          <UnavailableStat label="Pending approvals" />
+        ) : (
           <Stat
             label="Pending approvals"
             value={pendingApprovals}

@@ -137,3 +137,45 @@ No gate failures — all 12 screens captured and compared (tolerance 5% pixels, 
 - The attendance-import keyboard journey (d) used `setInputFiles` on the underlying input rather than a native file-picker keystroke, because Playwright cannot drive the OS file dialog; the dropzone's Enter/Space activation is still asserted via focus.
 - `tools/lighthouse-run.mjs` writes `docs/design/LIGHTHOUSE.md` and a temp dir under `D:\code\cache\temp\opencode\lh`.
 - No git commit or push was performed.
+
+## 5. Re-measured signed in (23 Dec 2026)
+
+The Lighthouse numbers in section 3 were taken before the dev-auth identity was seeded: in dev mode
+an anonymous browser is redirected to `/login`, so `/`, `/payroll` and `/self` were scored on the
+redirect shell rather than on the signed-in product.
+
+`tools/lighthouse-run.mjs` now launches one Chrome with a throwaway profile, seeds the dev context
+(tenant, user, roles) through the DevTools protocol on the app's origin, points each Lighthouse run
+at that Chrome (`--port`, `--disable-storage-reset`), clears the HTTP cache between routes so script
+bytes are network bytes, and records each route's **Final URL** so a redirect is flagged instead of
+silently averaged in. A dev identity needs a membership binding for `/self` to resolve an employee
+(the demo tenant's user is bound to DEMO-001).
+
+`docs/design/LIGHTHOUSE.md` now holds the signed-in measurement (demo tenant: 5 employees, November
+2026 attendance, one COMPUTED run):
+
+| Route | Final URL | Performance | Accessibility | Best practices | CLS | Shell-route JS (bytes) |
+|---|---|---:|---:|---:|---:|---:|
+| / | / | 100 | 100 | 100 | 0.0003 | 137772 |
+| /payroll | /payroll | 99 | 100 | 100 | 0.0004 | 150661 |
+| /self | /self | 91 | 100 | 100 | 0.0004 | 151658 |
+
+All budgets are met (performance >= 90, accessibility >= 95, best-practices >= 90, CLS < 0.02,
+shell-route JS <= 180000 bytes gzipped). These are the final numbers on the committed build;
+performance moves a few points between runs, accessibility and best-practices did not. The `ui-visual`
+baselines for the dashboard and payroll list were re-run and pass with these changes (both widths).
+
+The signed-in run exposed two defects, fixed before the numbers above were recorded:
+
+- `/favicon.ico` was a 404 on every route (home best-practices 96). The app now ships
+  `apps/web/src/app/icon.svg`; no HTTP error responses remain on the three routes.
+- `/payroll` failed Lighthouse `target-size` (accessibility 96) on the checklist "Resolve" links:
+  they were 16px tall, and four of them pointed at `#` when no run existed. They are now at least
+  24px tall, and with no run to open they open the New payroll run dialog instead of a dead anchor.
+
+Also found while measuring the API-unreachable state: the dashboard's four-card summary grid
+collapsed from four loading cards to two short error banners (CLS 0.236). The error state now keeps
+all four cells (an `ErrorCell` reserving the skeleton height, and an honest "— Could not be read"
+card for the two statistics that depend on the failed request). Re-measured with the API stopped:
+CLS 0.0161, inside the 0.02 budget; the loading and data markup is unchanged, so the visual
+baselines stay valid. See `ErrorCell` / `UnavailableStat` in `apps/web/src/app/dashboard-client.tsx`.
