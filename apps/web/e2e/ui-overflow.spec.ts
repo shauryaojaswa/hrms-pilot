@@ -19,6 +19,8 @@ const ROUTES = [
   '/self/tax',
   '/self/documents',
   '/self/letters',
+  '/self/onboarding',
+  '/employees/tds',
   '/validation',
   '/reconciliation',
   '/compliance',
@@ -38,12 +40,14 @@ const ROUTES = [
 const WIDTHS = [360, 390, 768, 1024, 1280, 1440];
 
 let runId = '';
+let employeeId = '';
 
 test.beforeAll(async ({ browser }) => {
   const ctx = loadContext('ui-overflow');
   const page = await browser.newPage();
   await login(page, ctx);
   const { id } = await createEmployee(page, 'OVF', 'Overflow Employee');
+  employeeId = id;
   await addSalaryVersion(page);
   await seedAttendance(page, ctx, id, '2026-04', 30);
   let runIdCreated: string | null = null;
@@ -78,13 +82,18 @@ test('overflow: document width never exceeds viewport', async ({ page }) => {
   test.setTimeout(300_000);
   const ctx = loadContext('ui-overflow');
   await login(page, ctx);
-  const allRoutes = [...ROUTES, '/payroll/runs/:id'];
+  const allRoutes = [...ROUTES, '/payroll/runs/:id', '/employees/:id/onboarding'];
   const wide: string[] = [];
   const measurements: Record<string, Record<number, number>> = {};
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 900 });
     for (const route of allRoutes) {
-      const url = route === '/payroll/runs/:id' ? `/payroll/runs/${runId}` : route;
+      const url =
+        route === '/payroll/runs/:id'
+          ? `/payroll/runs/${runId}`
+          : route === '/employees/:id/onboarding'
+            ? `/employees/${employeeId}/onboarding`
+            : route;
       await page.goto(url);
       await page.waitForLoadState('networkidle').catch(() => {});
       const overflow = await page.evaluate(() => {

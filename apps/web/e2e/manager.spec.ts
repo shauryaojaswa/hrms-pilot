@@ -87,8 +87,26 @@ test.describe('manager', () => {
       .filter({ hasText: 'Report One' })
       .first();
     await expect(inboxRow.getByText('Report One')).toBeVisible();
-    await expect(page.getByText('leave', { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Approve', exact: true }).first().click();
+    // The group heading is the API's kind LABEL now ("Leave requests"), not the
+    // raw kind ("leave").
+    await expect(page.getByText('Leave requests', { exact: true }).first()).toBeVisible();
+
+    // Approve is a CONFIRMED decision, and this one changes what people are
+    // paid (a paid leave type), so it is confirmed TWICE: the first dialog asks
+    // about the request, the second says the payroll will read it and makes the
+    // person type APPROVE. Only the first dialog is open at a time - the code
+    // closes it before opening the second, so one focus trap is ever active.
+    await inboxRow.getByRole('button', { name: 'Approve', exact: true }).click();
+    const first = page.getByRole('alertdialog');
+    await expect(first).toBeVisible();
+    await first.getByRole('button', { name: 'Approve', exact: true }).click();
+
+    const second = page.getByRole('alertdialog');
+    await expect(second).toBeVisible();
+    await expect(second.getByText('This changes what people are paid')).toBeVisible();
+    await second.getByRole('textbox').fill('APPROVE');
+    await second.getByRole('button', { name: 'Approve and apply' }).click();
+
     await expect(page.getByText('Nothing pending')).toBeVisible({ timeout: 20_000 });
   });
 });

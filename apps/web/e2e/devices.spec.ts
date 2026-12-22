@@ -20,7 +20,14 @@ test('register a device and import its punch file', async ({ page }) => {
   await page.getByLabel('Name').fill('E2E Gate Device');
   await page.getByLabel('Location').selectOption({ index: 1 });
   await page.getByRole('button', { name: 'Register device' }).click();
-  await expect(page.getByText('The credential')).toBeVisible({ timeout: 30_000 });
+  // The HEADING, not the text. `getByText('The credential')` also matches the
+  // register card's subtitle - "The credential is shown once" - so once a
+  // credential actually exists the locator resolves to two elements and the
+  // strict-mode check fails. That made the assertion ambiguous rather than
+  // wrong: it could only ever pass while no credential was on the page.
+  await expect(page.getByRole('heading', { name: 'The credential' })).toBeVisible({
+    timeout: 30_000,
+  });
 
   // The device's file: employee code, timestamp, punch type.
   const csv = [

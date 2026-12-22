@@ -21,6 +21,8 @@ const ROUTES = [
   '/self/tax',
   '/self/documents',
   '/self/letters',
+  '/self/onboarding',
+  '/employees/tds',
   '/validation',
   '/reconciliation',
   '/compliance',
@@ -84,13 +86,14 @@ test.beforeAll(async ({ browser }) => {
 
 function withRunId(path: string): string {
   if (path === '/payroll/runs/:id') return `/payroll/runs/${runId}`;
+  if (path === '/employees/:id/onboarding') return `/employees/${employeeId}/onboarding`;
   return path;
 }
 
 test('axe: signed in, zero violations on every route', async ({ page }) => {
   const ctx = loadContext('ui-axe');
   await login(page, ctx);
-  const allRoutes = [...ROUTES, '/payroll/runs/:id'];
+  const allRoutes = [...ROUTES, '/payroll/runs/:id', '/employees/:id/onboarding'];
   const findings: string[] = [];
   for (const route of allRoutes) {
     const url = withRunId(route);

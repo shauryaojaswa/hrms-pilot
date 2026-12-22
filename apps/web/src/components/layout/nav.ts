@@ -53,6 +53,7 @@ export const NAV: NavItem[] = [
   { href: '/attendance', label: 'Attendance', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'attendance' },
   { href: '/leave', label: 'Leave', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'leave' },
   { href: '/manager', label: 'My team', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'team' },
+  { href: '/employees/tds', label: 'TDS desk', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'tax' },
   { href: '/setup', label: 'Setup', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'branding' },
   { href: '/admin', label: 'Admin', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'admin' },
@@ -66,6 +67,7 @@ export const NAV: NavItem[] = [
   { href: '/self/leave', label: 'Leave', shell: 'employee', icon: 'leave', tab: true },
   { href: '/self/attendance', label: 'Attendance', shell: 'employee', icon: 'attendance', tab: true },
   { href: '/self/documents', label: 'Documents', shell: 'employee', icon: 'documents' },
+  { href: '/self/onboarding', label: 'Onboarding', shell: 'employee', icon: 'validation' },
   { href: '/self/tax', label: 'Tax', shell: 'employee', icon: 'tax' },
   { href: '/self/letters', label: 'Letters', shell: 'employee', icon: 'letters' },
 ];
