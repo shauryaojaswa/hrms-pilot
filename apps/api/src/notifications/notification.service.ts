@@ -38,6 +38,14 @@ export interface QueueNotificationInput {
   body: string;
   template?: string | null;
   idempotencyKey?: string | null;
+  /**
+   * When the message may first be sent.
+   *
+   * Null means "now". A date means the row is queued but NOT due, and the
+   * outbox leaves it alone until it is - which is how a person who asked for
+   * a daily message gets one daily message instead of one per event.
+   */
+  notBefore?: Date | null;
 }
 
 export interface QueuedNotification {
@@ -91,8 +99,8 @@ export class NotificationService {
     return this.db.withTenant(tenantId, async (client) => {
       const inserted = await client.query<{ id: string; status: string; created_at: Date }>(
         `INSERT INTO notifications
-           (tenant_id, channel, recipient, subject, body, template, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+           (tenant_id, channel, recipient, subject, body, template, idempotency_key, next_attempt_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()))
          ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL
          DO NOTHING
          RETURNING id, status, created_at`,
@@ -104,6 +112,7 @@ export class NotificationService {
           body,
           input.template ?? null,
           idempotencyKey,
+          input.notBefore ? input.notBefore.toISOString() : null,
         ],
       );
       const insertedRow = inserted.rows[0];

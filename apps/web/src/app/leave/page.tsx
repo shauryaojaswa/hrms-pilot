@@ -33,6 +33,8 @@ type Request = {
   days: number;
   status: string;
   reason?: string | null;
+  /** The note the decision carried - the reason a request was turned down. */
+  decision_note?: string | null;
 };
 type Employee = { id: string; employeeCode: string; fullName: string };
 
@@ -312,7 +314,15 @@ export default function LeavePage() {
                       <TD className="tabular-nums">{r.days}</TD>
                       <TD className="whitespace-nowrap text-xs">{formatDate(r.start_date)} – {formatDate(r.end_date)}</TD>
                       <TD><StatusBadge status={r.status} /></TD>
-                      <TD className="text-xs text-[var(--muted)]">{r.reason || '—'}</TD>
+                      <TD className="text-xs text-[var(--muted)]">
+                        {r.reason || '—'}
+                        {r.status !== 'PENDING' && r.decision_note ? (
+                          <span className="block">
+                            <span className="font-medium">Decision: </span>
+                            {r.decision_note}
+                          </span>
+                        ) : null}
+                      </TD>
                       <TD>
                         {r.status === 'PENDING' ? (
                           <div className="flex gap-2">

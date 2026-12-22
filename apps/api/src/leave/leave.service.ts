@@ -1,8 +1,12 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type pg from 'pg';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { isUuid } from '../common/validation.js';
+import { log } from '../common/logging.js';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
+import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
+import { formatDayRange } from '../notifications/notification-text.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 function daysBetween(a: string, b: string): number {
@@ -11,9 +15,24 @@ function daysBetween(a: string, b: string): number {
   return diff < 0 ? 0 : Math.round(diff) + 1;
 }
 
+/**
+ * The note a decision carries.
+ *
+ * A caller may send it as `note` or as `reason` - both are words a person
+ * writes - and the note is stored trimmed. An absent note is an empty
+ * string, never "undefined".
+ */
+function decisionNote(body: any): string {
+  const raw = body?.note ?? body?.reason;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 @Injectable()
 export class LeaveService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(NotificationDispatcher) private readonly notifications: NotificationDispatcher,
+  ) {}
 
   async listTypes(context: TenantContext): Promise<unknown> {
     return this.db.withTenant(context.tenantId, async (client) => {
@@ -83,8 +102,48 @@ export class LeaveService {
       if (employeeId) { q += ` AND employee_id=$2`; params.push(employeeId); }
       q += ` ORDER BY created_at DESC`;
       const r = await client.query(q, params);
-      return r.rows;
+      // The note a decision carried - the reason a request was turned down -
+      // is kept with the decision in the audit trail, and it is read back
+      // here so the person who asked can see WHY.
+      const notes = await this.decisionNotes(
+        client,
+        context.tenantId,
+        r.rows.map((row: any) => String(row.id)),
+      );
+      return r.rows.map((row: any) => ({ ...row, decision_note: notes.get(String(row.id)) ?? null }));
     });
+  }
+
+  /**
+   * The decision notes of leave requests, read from the audit trail.
+   *
+   * The leave request table has no note column (a migration would add one);
+   * the decision's note is in the SAME hash-chained trail as every other
+   * action, which is where the evidence of a decision belongs anyway.
+   *
+   * The newest row per request wins: a request that was decided twice (it
+   * cannot be, but the trail would say so) shows the last decision.
+   */
+  async decisionNotes(client: pg.PoolClient, tenantId: string, ids: string[]): Promise<Map<string, string>> {
+    const notes = new Map<string, string>();
+    if (ids.length === 0) return notes;
+    const rows = await client.query<{ entity_id: string; decision_note: string | null }>(
+      `SELECT entity_id, after->>'decisionNote' AS decision_note
+         FROM audit_log
+        WHERE tenant_id = $1
+          AND entity = 'leave_request'
+          AND action IN ('leave.request.approved','leave.request.rejected')
+          AND entity_id = ANY($2::text[])
+        ORDER BY id DESC`,
+      [tenantId, ids],
+    );
+    for (const row of rows.rows) {
+      const id = String(row.entity_id);
+      if (notes.has(id)) continue;
+      const note = row.decision_note;
+      notes.set(id, typeof note === 'string' && note.length > 0 ? note : '');
+    }
+    return notes;
   }
 
   async createRequest(context: TenantContext, body: any): Promise<unknown> {
@@ -151,9 +210,10 @@ export class LeaveService {
     return false;
   }
 
-  async approveRequest(context: TenantContext, id: string, _body: any): Promise<unknown> {
+  async approveRequest(context: TenantContext, id: string, body: any): Promise<unknown> {
     if (!isUuid(id)) throw new BadRequestException('id must be uuid');
-    return this.db.withTenant(context.tenantId, async (client) => {
+    const note = decisionNote(body);
+    const decided = await this.db.withTenant(context.tenantId, async (client) => {
       const r = await client.query<any>(`SELECT * FROM leave_requests WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, [context.tenantId, id]);
       const req = r.rows[0]!;
       if (!req) throw new NotFoundException('request not found');
@@ -179,20 +239,53 @@ export class LeaveService {
       await client.query(
         `INSERT INTO leave_ledger (tenant_id, employee_id, leave_type_id, day_date, qty, reference_type, reference_id, note)
          VALUES ($1,$2,$3,$4,$5,'LEAVE_TAKEN',$6,$7)`,
-        [context.tenantId, req.employee_id, req.leave_type_id, req.start_date, -Number(req.days), req.id, _body?.note ?? null],
+        [context.tenantId, req.employee_id, req.leave_type_id, req.start_date, -Number(req.days), req.id, note || null],
       );
       await client.query(
         `UPDATE leave_requests SET status='APPROVED', approved_by=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2`,
         [context.tenantId, id, context.userId],
       );
       const updated = await client.query(`SELECT * FROM leave_requests WHERE tenant_id=$1 AND id=$2`, [context.tenantId, id]);
-      return updated.rows[0]!;
+      // A decision is a decision: it belongs in the SAME hash-chained trail
+      // as every other action, written in the SAME transaction as the change
+      // it describes. The row says WHO decided and WHY.
+      const who = await this.whoAndType(client, context.tenantId, req);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.request.approved',
+        entity: 'leave_request',
+        entityId: id,
+        before: { status: 'PENDING' },
+        after: {
+          status: 'APPROVED',
+          employeeId: req.employee_id,
+          leaveTypeId: req.leave_type_id,
+          leaveTypeName: who.leaveTypeName,
+          days: Number(req.days),
+          startDate: String(req.start_date),
+          endDate: String(req.end_date),
+          decidedBy: context.userId,
+          decisionNote: note || null,
+        },
+      });
+      return { request: updated.rows[0]!, employeeName: who.employeeName, leaveTypeName: who.leaveTypeName, reason: note || null };
     });
+    await this.notifyDecided(context, decided, 'APPROVED');
+    return decided.request;
   }
 
-  async rejectRequest(context: TenantContext, id: string, _body: any): Promise<unknown> {
+  async rejectRequest(context: TenantContext, id: string, body: any): Promise<unknown> {
     if (!isUuid(id)) throw new BadRequestException('id must be uuid');
-    return this.db.withTenant(context.tenantId, async (client) => {
+    // A rejection without a reason is a decision nobody can act on, so it is
+    // refused - not stored, not shown.
+    const reason = decisionNote(body);
+    if (reason.length === 0) {
+      throw new BadRequestException(
+        'a reason is required to reject a leave request: say why, in one line',
+      );
+    }
+    const decided = await this.db.withTenant(context.tenantId, async (client) => {
       const existing = await client.query(`SELECT employee_id, status FROM leave_requests WHERE tenant_id=$1 AND id=$2`, [context.tenantId, id]);
       const row = existing.rows[0];
       if (!row) throw new NotFoundException('request not found');
@@ -201,8 +294,96 @@ export class LeaveService {
       const r = await client.query(`UPDATE leave_requests SET status='REJECTED', approved_by=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status='PENDING' RETURNING *`,
         [context.tenantId, id, context.userId]);
       if (!r.rows[0]!) throw new BadRequestException('request not pending or not found');
-      return r.rows[0]!;
+      const req = r.rows[0]!;
+      const who = await this.whoAndType(client, context.tenantId, req);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.request.rejected',
+        entity: 'leave_request',
+        entityId: id,
+        before: { status: 'PENDING' },
+        after: {
+          status: 'REJECTED',
+          employeeId: req.employee_id,
+          leaveTypeId: req.leave_type_id,
+          leaveTypeName: who.leaveTypeName,
+          days: Number(req.days),
+          startDate: String(req.start_date),
+          endDate: String(req.end_date),
+          decidedBy: context.userId,
+          decisionNote: reason,
+        },
+      });
+      return { request: req, employeeName: who.employeeName, leaveTypeName: who.leaveTypeName, reason };
     });
+    await this.notifyDecided(context, decided, 'REJECTED');
+    return decided.request;
+  }
+
+  /** The employee's name and the leave type's name, for the message. */
+  private async whoAndType(
+    client: pg.PoolClient,
+    tenantId: string,
+    request: { employee_id: string; leave_type_id: string },
+  ): Promise<{ employeeName: string; leaveTypeName: string }> {
+    const who = await client.query<{ full_name: string | null; leave_type_name: string | null }>(
+      `SELECT e.full_name, lt.name AS leave_type_name
+         FROM employees e
+         LEFT JOIN leave_types lt ON lt.tenant_id = e.tenant_id AND lt.id = $3
+        WHERE e.tenant_id = $1 AND e.id = $2`,
+      [tenantId, request.employee_id, request.leave_type_id],
+    );
+    return {
+      employeeName: who.rows[0]?.full_name ?? 'Your leave',
+      leaveTypeName: who.rows[0]?.leave_type_name ?? 'Leave',
+    };
+  }
+
+  /**
+   * Tell the person whose leave was decided - once.
+   *
+   * The message is queued AFTER the decision is committed, and a failure to
+   * queue it never un-decides the leave: the decision is the fact, the
+   * message is a courtesy. The dedup key is the request and the decision, so
+   * a retry queues nothing new.
+   */
+  private async notifyDecided(
+    context: TenantContext,
+    decided: { request: any; employeeName: string; leaveTypeName: string; reason: string | null },
+    decision: 'APPROVED' | 'REJECTED',
+  ): Promise<void> {
+    try {
+      const request = decided.request;
+      const outcome = await this.notifications.dispatchToEmployee({
+        tenantId: context.tenantId,
+        employeeId: request.employee_id,
+        category: 'LEAVE_DECIDED',
+        subjectId: String(request.id),
+        event: decision,
+        payload: {
+          employeeName: decided.employeeName,
+          decision,
+          leaveTypeName: decided.leaveTypeName,
+          days: Number(request.days ?? 0),
+          period: formatDayRange(request.start_date, request.end_date),
+          reason: decision === 'REJECTED' ? decided.reason : null,
+        },
+      });
+      if (!outcome.queued && outcome.reason) {
+        log('info', 'the leave decision was not notified', {
+          tenantId: context.tenantId,
+          requestId: String(request.id),
+          reason: outcome.reason,
+        });
+      }
+    } catch (error) {
+      log('warn', 'the leave decision could not be queued as a notification', {
+        tenantId: context.tenantId,
+        requestId: String(decided.request?.id ?? ''),
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   async accrue(context: TenantContext, body: any): Promise<unknown> {
