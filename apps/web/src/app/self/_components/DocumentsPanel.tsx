@@ -38,6 +38,7 @@ import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Field } from '@/components/ui/Field';
 import { FileDropzone } from '@/components/ui/FileDropzone';
 import { VerificationBadge } from '@/app/documents/_components/VerificationBadge';
+import { downloadFile } from './download';
 import { documentStatusLabel, documentTypeLabel } from './labels';
 import {
   IDENTIFIER_DOCUMENT_TYPES,
@@ -52,6 +53,7 @@ import {
   selfProcessingLine,
   uploadHint,
   type SelfChecklist,
+  type SelfDocument,
 } from './self-documents';
 
 /** The API's own cap (DocumentsService.MAX_UPLOAD_BYTES). */
@@ -64,6 +66,7 @@ export function DocumentsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [documentType, setDocumentType] = useState<string>(UPLOAD_TYPE_OPTIONS[0]!.value);
   const [identifier, setIdentifier] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -106,6 +109,19 @@ export function DocumentsPanel() {
       setError(e?.message ?? 'The upload failed');
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function download(doc: SelfDocument) {
+    setDownloadingId(doc.id);
+    setMessage(null);
+    setError(null);
+    try {
+      await downloadFile(`/v1/self/documents/${doc.id}/download`);
+    } catch (e: any) {
+      setError(e?.message ?? 'The download failed');
+    } finally {
+      setDownloadingId(null);
     }
   }
 
@@ -204,7 +220,22 @@ export function DocumentsPanel() {
                 <li key={doc.id} className="py-3 first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-medium">{documentTypeLabel(doc.documentType)}</span>
-                    <Badge tone="neutral">{documentStatusLabel(doc.status)}</Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge tone="neutral">{documentStatusLabel(doc.status)}</Badge>
+                      {doc.status === 'UPLOADED' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="min-h-6"
+                          aria-label={`Download ${documentTypeLabel(doc.documentType)}`}
+                          loading={downloadingId === doc.id}
+                          disabled={downloadingId !== null && downloadingId !== doc.id}
+                          onClick={() => download(doc)}
+                        >
+                          Download
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
                     <VerificationBadge

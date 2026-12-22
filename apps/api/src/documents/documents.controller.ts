@@ -96,14 +96,13 @@ export class DocumentsController {
     requireRoles(context, 'hr.view');
     if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
     const file = await this.documents.download(context, id);
-    const document = await this.documents.get(context, id);
     response
       .status(200)
       .type(file.contentType)
       .setHeader('content-disposition', `attachment; filename="${file.fileName.replace(/"/g, '')}"`)
       .setHeader('x-content-type-options', 'nosniff')
       .setHeader('cache-control', 'no-store')
-      .setHeader('x-hrms-verification', document.verificationStatus ?? 'NOT_VERIFIED')
+      .setHeader('x-hrms-verification', file.verificationStatus ?? 'NOT_VERIFIED')
       .send(file.body);
   }
 

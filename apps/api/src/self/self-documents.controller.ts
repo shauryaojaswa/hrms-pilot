@@ -1,8 +1,9 @@
 /**
  * THE EMPLOYEE'S OWN DOCUMENTS (design §3.1).
  *
- *   GET  /v1/self/documents   the documents the caller has on file
- *   POST /v1/self/documents   put one of the caller's own documents on file
+ *   GET  /v1/self/documents                 the documents the caller has on file
+ *   POST /v1/self/documents                 put one of the caller's own documents on file
+ *   GET  /v1/self/documents/:id/download    read one of the caller's own documents back
  *
  * NO EMPLOYEE ID, ANYWHERE
  *
@@ -33,13 +34,17 @@ import {
   ForbiddenException,
   Get,
   Inject,
+  Param,
   Post,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
+import { isUuid } from '../common/validation.js';
 import { TenantGuard } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -119,6 +124,36 @@ export class SelfDocumentsController {
         'EMPLOYEE',
       ),
     );
+  }
+
+  /**
+   * Read one of the caller's own documents back.
+   *
+   * The `:id` is a DOCUMENT id, never an employee id. The lookup runs in the
+   * self transaction, so a document that belongs to a colleague (or another
+   * tenant) is not visible and answers 404 - which is also the answer for a
+   * document that does not exist, so nothing about other employees leaks.
+   * The download is recorded in the ledger and the audit chain exactly as the
+   * administrator's download is, with the caller as the actor; the response
+   * carries the same attachment / nosniff / no-store / verification headers.
+   */
+  @Get(':id/download')
+  async download(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    const employeeId = this.employee(context);
+    if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
+    const file = await this.documents.download(context, id, 'EMPLOYEE', employeeId);
+    response
+      .status(200)
+      .type(file.contentType)
+      .setHeader('content-disposition', `attachment; filename="${file.fileName.replace(/"/g, '')}"`)
+      .setHeader('x-content-type-options', 'nosniff')
+      .setHeader('cache-control', 'no-store')
+      .setHeader('x-hrms-verification', file.verificationStatus ?? 'NOT_VERIFIED')
+      .send(file.body);
   }
 
   /**

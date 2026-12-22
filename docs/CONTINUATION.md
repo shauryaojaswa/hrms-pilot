@@ -69,9 +69,12 @@ last raw-payload fixes and anything U4 finds, (4) update
 **Still open (unchanged):** alarm subscriber (owner), SMTP vs S3 acceptance
 (owner), recovery window (owner), SME sign-off on ~20 statutory rules, bank and
 statutory file formats UNVERIFIED until the destinations accept them, real-data
-parallel runs, per-employee TDS declaration write + self document download
-(API gaps U3 reported). The `memberships.scopes` employeeId/entityId widening
-hole is closed (see `scope.ts` and `access-scope.integration.test.ts`).
+parallel runs. The U3 API gaps are closed: TDS declarations write on the self
+surface (`POST /v1/self/tds-declarations`, tested in `self-attendance` and
+`tds-declaration-window`), the employee downloads their own document
+(`GET /v1/self/documents/:id/download`), and the `memberships.scopes`
+employeeId/entityId widening hole is closed (see `scope.ts` and
+`access-scope.integration.test.ts`).
 
 ---
 
@@ -999,6 +1002,19 @@ then deploy from the main repo tree (its CRLF migration files match production's
   directions (employee bound to A with `scopes.employeeId = B` still reads only A, gets 403 on B;
   entity bound to A with every scopes entity key pointing at B still lists only A's run). Both
   tests fail against the old `scope.ts` and pass against the fix.
+- self document download: `GET /v1/self/documents/:id/download` reads one of the caller's own
+  uploaded documents back through the API. `DocumentsService.download` takes the same
+  `TENANT`/`EMPLOYEE` scope choice as `upload`; on the self surface the row lookup, the
+  `DOWNLOADED` ledger event and the `documents.downloaded` audit row all run inside `withSelf`
+  so RLS narrows `employee_documents` / `employee_document_events` to the caller's employee. A
+  colleague's or another tenant's document answers 404 (same as a missing id) and writes no
+  event; a session with no binding is 403, a malformed id 400. Headers match the admin download
+  (attachment, nosniff, no-store, `x-hrms-verification`); the admin download now reads
+  `verificationStatus` from the download row instead of issuing a second `get`. `/self/documents`
+  shows a Download button on each UPLOADED row. `self-documents.integration.test.ts` (3 new
+  tests) proves own-download bytes/headers/audit, colleague and cross-tenant 404 with no bytes
+  or ledger rows, 403 and 400; the colleague test fails with 200 if the route is switched to the
+  tenant transaction.
 
 **Lighthouse, re-measured signed in (23 Dec 2026).** The 22 Dec baseline had measured the
 unauthenticated redirect shell: in dev mode Lighthouse had no localStorage identity, so every route

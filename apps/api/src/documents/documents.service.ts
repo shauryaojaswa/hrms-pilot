@@ -502,10 +502,27 @@ export class DocumentsService {
    * recorded in the ledger and in the audit chain; the file name and the
    * number are not.
    */
-  async download(context: TenantContext, documentId: string): Promise<{ body: Buffer; contentType: string; fileName: string }> {
-    const row = await this.db.withTenant(context.tenantId, async (client) => {
+  async download(
+    context: TenantContext,
+    documentId: string,
+    scope: 'TENANT' | 'EMPLOYEE' = 'TENANT',
+    employeeId?: string,
+  ): Promise<{ body: Buffer; contentType: string; fileName: string; verificationStatus: string }> {
+    // The same transaction choice as the upload: the SELF surface runs every
+    // read and write in `withSelf`, so the row-level-security policy narrows
+    // the document (and its event ledger) to the caller's own employee. A
+    // colleague's document id is simply not found - the database says so, not
+    // a WHERE clause the handler remembered to write.
+    if (scope === 'EMPLOYEE' && !employeeId) {
+      throw new ForbiddenException('a self download needs the employee it acts as');
+    }
+    const run = <T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> =>
+      scope === 'EMPLOYEE'
+        ? this.withEmployee(context.tenantId, employeeId as string, fn)
+        : this.db.withTenant(context.tenantId, fn);
+    const row = await run(async (client) => {
       const r = await client.query(
-        `SELECT id, employee_id, document_type, status, s3_key, file_name, content_type
+        `SELECT id, employee_id, document_type, status, s3_key, file_name, content_type, verification_status
            FROM employee_documents
           WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, documentId],
@@ -517,7 +534,7 @@ export class DocumentsService {
       throw new BadRequestException(`the document is ${row.status}; there is nothing to download`);
     }
     const object = await this.store.get(context.tenantId, row.s3_key as string);
-    await this.db.withTenant(context.tenantId, async (client) => {
+    await run(async (client) => {
       await this.event(client, context, documentId, row.employee_id, 'DOWNLOADED', {
         documentType: row.document_type,
       });
@@ -534,6 +551,7 @@ export class DocumentsService {
       body: object.body,
       contentType: object.contentType ?? row.content_type ?? 'application/octet-stream',
       fileName: row.file_name ?? 'document',
+      verificationStatus: (row.verification_status as string) ?? 'NOT_VERIFIED',
     };
   }
 

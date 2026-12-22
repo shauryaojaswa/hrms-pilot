@@ -85,7 +85,8 @@ async function call(path: string, options: any = {}) {
     headers: headers(options),
     body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
   });
-  const text = await response.text();
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const text = bytes.toString('utf8');
   let json: any = null;
   if (text.length > 0) {
     try {
@@ -94,7 +95,7 @@ async function call(path: string, options: any = {}) {
       json = null;
     }
   }
-  return { status: response.status, json, text };
+  return { status: response.status, json, text, bytes, headers: response.headers };
 }
 
 /** A multipart upload on the SELF surface. */
@@ -390,5 +391,117 @@ describe("the employee's own documents", () => {
     expect(other.status).toBe(200);
     expect(other.json.items.length).toBe(1);
     expect(other.json.items[0].employeeId).toBe(employeeOtherTenant);
+  });
+
+  it('an employee downloads their OWN document through the API, and the download is audited', async () => {
+    const uploaded = await uploadSelf({
+      tenantId: tenantA,
+      userId: userSelf,
+      documentType: 'BANK_PROOF',
+      fileName: 'bank-proof.pdf',
+    });
+    expect(uploaded.status).toBe(201);
+    const documentId = uploaded.json.id as string;
+
+    const download = await call(`/v1/self/documents/${documentId}/download`, {
+      tenantId: tenantA,
+      userId: userSelf,
+    });
+    expect(download.status).toBe(200);
+    expect(download.bytes.equals(PDF_BYTES)).toBe(true);
+    expect(String(download.headers.get('content-disposition'))).toContain('attachment;');
+    expect(download.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(download.headers.get('cache-control')).toBe('no-store');
+    expect(download.headers.get('x-hrms-verification')).toBe('NOT_VERIFIED');
+    expect(download.headers.get('content-type')).toContain('application/pdf');
+
+    // The same ledger row and audit row the administrator's download writes -
+    // with the employee as the actor.
+    const events = await rows(
+      `SELECT event FROM employee_document_events WHERE tenant_id = $1 AND document_id = $2`,
+      [tenantA, documentId],
+    );
+    expect(events.map((e) => e.event)).toContain('DOWNLOADED');
+    const audited = await rows(
+      `SELECT action, actor_id FROM audit_log
+        WHERE tenant_id = $1 AND action = 'documents.downloaded' AND entity_id = $2`,
+      [tenantA, documentId],
+    );
+    expect(audited).toHaveLength(1);
+    expect(audited[0].actor_id).toBe(userSelf);
+  });
+
+  it("an employee cannot download a colleague's or another tenant's document: 404, no bytes, no event", async () => {
+    // A real object under the colleague, so a lookup that ignored RLS would
+    // actually succeed and return the bytes.
+    const inserted = (
+      await rows(
+        `INSERT INTO employee_documents (tenant_id, employee_id, document_type, status, sha256)
+         VALUES ($1,$2,'ADDRESS_PROOF','PENDING_UPLOAD',repeat('c',64)) RETURNING id`,
+        [tenantA, employeeColleague],
+      )
+    )[0].id as string;
+    const colleagueKey = tenantObjectKey(
+      tenantA,
+      'documents/',
+      `${employeeColleague}/${inserted}/secret.pdf`,
+    );
+    fakeStore.objects.set(colleagueKey, Buffer.from('%PDF-1.7\ncolleague secret\n'));
+    await rows(
+      `UPDATE employee_documents SET status = 'UPLOADED', s3_key = $3, file_name = 'secret.pdf'
+        WHERE tenant_id = $1 AND id = $2`,
+      [tenantA, inserted, colleagueKey],
+    );
+
+    const asSelf = await call(`/v1/self/documents/${inserted}/download`, {
+      tenantId: tenantA,
+      userId: userSelf,
+    });
+    expect(asSelf.status).toBe(404);
+    expect(asSelf.text).not.toContain('colleague secret');
+    expect(asSelf.bytes.includes(Buffer.from('colleague secret'))).toBe(false);
+
+    // No ledger row, no audit row for the refused attempt.
+    const events = await rows(
+      `SELECT event FROM employee_document_events WHERE tenant_id = $1 AND document_id = $2`,
+      [tenantA, inserted],
+    );
+    expect(events).toHaveLength(0);
+    const audited = await rows(
+      `SELECT action FROM audit_log
+        WHERE tenant_id = $1 AND action = 'documents.downloaded' AND entity_id = $2`,
+      [tenantA, inserted],
+    );
+    expect(audited).toHaveLength(0);
+
+    // Another tenant's employee gets the same 404 for tenant A's document.
+    const own = await call(`/v1/self/documents/${inserted}/download`, {
+      tenantId: tenantB,
+      userId: userSelfB,
+    });
+    expect(own.status).toBe(404);
+    expect(own.text).not.toContain('colleague secret');
+  });
+
+  it('a session with NO employee is 403 on download, and a malformed id is 400', async () => {
+    const uploaded = await uploadSelf({
+      tenantId: tenantA,
+      userId: userSelf,
+      documentType: 'ADDRESS_PROOF',
+      fileName: 'address.pdf',
+    });
+    expect(uploaded.status).toBe(201);
+
+    const nobody = await call(`/v1/self/documents/${uploaded.json.id}/download`, {
+      tenantId: tenantA,
+      userId: userNobody,
+    });
+    expect(nobody.status).toBe(403);
+
+    const malformed = await call('/v1/self/documents/not-a-uuid/download', {
+      tenantId: tenantA,
+      userId: userSelf,
+    });
+    expect(malformed.status).toBe(400);
   });
 });
