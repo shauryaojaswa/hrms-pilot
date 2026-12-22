@@ -962,6 +962,33 @@ then deploy from the main repo tree (its CRLF migration files match production's
   re-entrant). A missing required document is a BLOCKER and keeps the employee out of `readyCount`;
   an audited override leaves the finding as a WARNING carrying `overrideId` and the grantor's name;
   the stored report keeps each version as it was generated.
+- `563129d` Lighthouse slice: `tools/lighthouse-run.mjs` signs in through CDP (dev identity seeded
+  into a throwaway profile), records Final URL and flags redirects; adds `apps/web/src/app/icon.svg`
+  (no `/favicon.ico` 404), checklist target-size and dead-`#` fixes, and the dashboard error-state
+  CLS fix. Signed-in `/` 100, `/payroll` 99, `/self` 91 (see the Lighthouse note below); CI green
+  except Deploy (OIDC).
+- `48fb505` migration bytes pinned for clean checkouts: `.gitattributes` marks
+  `db/migrations/** -text`; 0026, 0035, 0037, 0038, 0053 were re-added with the exact raw bytes the
+  applied ledger has (one CRLF line in the first four, all CRLF in 0053; 0070 already LF); a clean
+  clone matches the local `schema_migrations` checksums byte-for-byte. No ledger or runner change.
+- `9153202` every notification category now has a producer (migration `0071_notification_sweep.sql`
+  adds `notification_sweep_tenants(date)`, the narrow cross-tenant tenant list the worker sweep
+  needs; executable by `hrms_app` only). Dispatcher dedup key now includes the recipient so one
+  event can fan out to several people without collapsing to the first (a retry still lands on the
+  same row per person). `PAYROLL_READY_FOR_APPROVAL` fires when a run becomes COMPUTED, on the
+  sync API path (`createRunSync`) and both worker finalize paths, to every `payroll.approve` holder
+  except the preparer, from the run's blockers/warnings/entity/period/preparer; a notification
+  failure is caught and never fails the computed run. `DECLARATION_WINDOW`: `open` accepts an
+  optional `closesOn` (real date, not in the past; stored on the window and returned as
+  `closesOn`), OPEN broadcasts to portal employees with a closing date only when one was recorded
+  (otherwise "Your payroll team will tell you when it closes."), and the worker sweep sends one
+  CLOSING reminder per employee when the recorded date is within seven days. `DOCUMENT_PENDING`:
+  the worker sweep reminds each active/notice portal employee once per missing required document
+  per ISO week (due date shown from joining date when recorded), and stops when the document is
+  uploaded. Tests: `notifications.producers.integration.test.ts` (8) proves the approver fan-out,
+  preparer exclusion, retry dedupe, replay dedupe, compute surviving a throwing dispatcher, worker
+  path, past-date refusal, open without/with a date, CLOSING once within seven days, document
+  reminders once per week and stopping after upload.
 
 **Lighthouse, re-measured signed in (23 Dec 2026).** The 22 Dec baseline had measured the
 unauthenticated redirect shell: in dev mode Lighthouse had no localStorage identity, so every route
@@ -981,12 +1008,13 @@ final URL. Signed-in measurement (demo tenant, 5 employees, one COMPUTED run): *
   cards), re-measured at CLS 0.0161; loading and data markup are unchanged, and the dashboard visual
   baselines still pass.
 
-**Open, not code:** deploy needs the owner's AWS login; the migration CRLF/checksum drift affects
-0026, 0035, 0037, 0038, 0053 and now 0070 (a clean checkout fails the immutable-migration guard until
-`.gitattributes` or the ledger is reconciled - owner's call); three notification categories need
-product decisions (`PAYROLL_READY_FOR_APPROVAL` approver, `DOCUMENT_PENDING` due date,
-`DECLARATION_WINDOW` fan-out); OIDC deploy role, alarm subscriber, SMTP/SES vs S3 path; optional
-migrations `0070_leave_decision_note.sql` / `0071_notification_preferences.sql`.
+**Open, not code:** deploy needs the owner's AWS login (`aws sts get-caller-identity` fails with
+expired credentials; CI `Deploy (OIDC)` still fails with no credentials); OIDC deploy role, alarm
+subscriber, SMTP/SES vs S3 delivery path; optional migrations for leave decision notes and
+notification preferences were never written (next free number is 0072 after
+`0071_notification_sweep.sql`). The migration CRLF/checksum drift is closed (`48fb505`,
+`.gitattributes`; a clean clone matches the ledger byte-for-byte and CI DB verify + fresh-migrate
+pass). The three notification product decisions are settled and wired (`9153202`).
 
 ## 8. Files worth knowing
 
