@@ -51,6 +51,15 @@ employee-bound, and the page still renders its heading), and
 `/v1/auth/me` answering **200** after the walk plus 30 seconds - the new
 server-authoritative session surface holds in production.
 
+**Pilot tenant state (22 Dec):** one tenant ("Demo Company Pvt Ltd"), 5 demo
+employees, one legal entity, and now a **bound operator account** - the
+pilot's Cognito sub was bound through the product's own admin flow
+(`POST /v1/admin/users` -> 201), so `/v1/auth/me` returns a name and an email
+and the audit trail resolves actors by name instead of a short uuid. The
+employee accounts are still unbound: the SELF surface answers 403 for the
+pilot user, which is correct (deny-by-default) until the client's employees
+are invited - that is B1, and it needs the client's people, not code.
+
 **Next, in order:** (1) U4 UI gates (axe per route, overflow at six widths,
 keyboard journeys, visual baselines, Lighthouse), (2) `node tools/verify-all.mjs
 --e2e --deployed` for the committed record, (3) the next deploy carries the
