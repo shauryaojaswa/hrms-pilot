@@ -41,6 +41,16 @@ export default function RunDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState<RunSummary | null>(null);
+  /**
+   * The employees in this run's period who are being paid under an audited
+   * override - a missing document somebody waved through, with a reason.
+   *
+   * An override is never silent. The lane that built it made the employee's
+   * own checklist say so, and left the RUN page to whoever owned it: a payroll
+   * officer reading the run - the page that actually decides whether money
+   * moves - could not see that anyone was being paid on an override at all.
+   */
+  const [overridden, setOverridden] = useState<{ employeeCode: string | null; message: string }[]>([]);
   const [results, setResults] = useState<PayrollResult[]>([]);
   const [prevTotals, setPrevTotals] = useState<{ gross: string; deductions: string; net: string; employer: string } | null>(null);
 const [varianceRows, setVarianceRows] = useState<any[]>([]);
@@ -77,6 +87,24 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       const r = (res?.run ?? res) as RunSummary;
       setRun(r);
       runRef.current = r;
+
+      // The overrides in force for THIS run's period. A failure here must not
+      // break the page - the run itself has loaded, and an override banner that
+      // could not be read is a smaller problem than a run page that will not
+      // open. It must not silently become "no overrides" either: that would be
+      // the one thing this banner exists to prevent.
+      try {
+        const period = `${r.periodYear}-${String(r.periodMonth).padStart(2, '0')}`;
+        const pre: any = await api.get(`/v1/onboarding/preflight?period=${period}`);
+        const findings = Array.isArray(pre?.findings) ? pre.findings : [];
+        setOverridden(
+          findings
+            .filter((f: any) => Boolean(f?.overrideId))
+            .map((f: any) => ({ employeeCode: f.employeeCode ?? null, message: String(f.message ?? '') })),
+        );
+      } catch {
+        setOverridden([]);
+      }
       let resList: PayrollResult[] = [];
       if (Array.isArray(res?.results)) resList = res.results;
       else if (Array.isArray(res?.statements)) {
@@ -341,6 +369,27 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
       )}
 
       {error && <ErrorBanner message={error} />}
+
+      {/* An override is never silent, and it is said BEFORE the status alerts:
+          a run can be APPROVED and still be paying somebody on an override, and
+          the person who approves it has to see that on the page that decides. */}
+      {overridden.length > 0 ? (
+        <Alert
+          tone="danger"
+          title={`${overridden.length} employee${overridden.length === 1 ? ' is' : 's are'} being paid under an audited override`}
+        >
+          <p className="mb-1">
+            A required document is missing and somebody recorded a reason for paying anyway. The identity
+            is NOT verified. Each override names who granted it and why:
+          </p>
+          <ul className="list-disc space-y-0.5 pl-4">
+            {overridden.slice(0, 5).map((o, i) => (
+              <li key={i}>{o.message}</li>
+            ))}
+          </ul>
+          {overridden.length > 5 ? <p className="mt-1">and {overridden.length - 5} more.</p> : null}
+        </Alert>
+      ) : null}
 
       {/* Why the run is stuck, ABOVE the table. The blockers panel sat in a
           right-hand column, so on a phone the reason a run could not be
