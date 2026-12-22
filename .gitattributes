@@ -1,0 +1,5 @@
+# Migrations are hashed from their exact bytes and checked against the ledger
+# of applied checksums (db/scripts/migrate.mjs). Do not convert line endings:
+# applied migrations keep the bytes they were applied with, and a clean
+# checkout on any OS must produce the same SHA-256.
+db/migrations/** -text
