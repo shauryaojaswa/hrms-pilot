@@ -3,6 +3,8 @@ import { payslipFileName, renderPayslipHtml, renderPayslipPdf } from '@hrms/pays
 import { DatabaseService } from '../db/database.service.js';
 import { PayslipService } from '../payslips/payslip.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
+import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
+import { formatDay } from '../notifications/notification-text.js';
 import {
   buildAdapter,
   normalizeChannel,
@@ -23,6 +25,7 @@ export class ReleaseService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(PayslipService) private readonly payslips: PayslipService,
     @Inject(NotificationService) private readonly notifications: NotificationService,
+    @Inject(NotificationDispatcher) private readonly dispatcher: NotificationDispatcher,
   ) {}
 
   /**
@@ -121,8 +124,17 @@ export class ReleaseService {
       let attachments: ReleaseAttachment[] = [];
       let recipient = '';
       let genError: string | null = null;
+      // What the "your payslip is out" message needs. Kept out of the try's
+      // scope because that message is sent AFTER the payslip is delivered, not
+      // while it is being built.
+      let employeeName = '';
+      let periodLabel = '';
+      let netPayPaise: string | null = null;
       try {
         const { model } = await this.payslips.build(context, employeeId, runId);
+        employeeName = model.employee.fullName;
+        periodLabel = model.period.label;
+        netPayPaise = model.totals.netPaise.toString();
         payslipHtml = renderPayslipHtml(model);
         // The PDF travels with the mail: the body is the readable payslip,
         // the attachment is the file an employee keeps.
@@ -189,6 +201,37 @@ export class ReleaseService {
           );
         });
         sentCount += 1;
+
+        // Tell the employee their payslip is out.
+        //
+        // This is the producer the notification lane left unwired: the
+        // template, the dispatcher and the preferences all existed and were
+        // tested, and nothing ever called them, so the message never happened.
+        //
+        // It goes through the dispatcher rather than the outbox directly, so
+        // the person's own preferences decide the channel and the timing, a
+        // category they turned off is not sent, and the dedup key is derived
+        // from the DELIVERY - so a retried release cannot tell them twice.
+        //
+        // It must never fail a delivery that already succeeded: the payslip is
+        // out, and a message that could not be queued is a smaller problem than
+        // reporting the release as failed.
+        try {
+          await this.dispatcher.dispatchToEmployee({
+            tenantId,
+            category: 'PAYSLIP_RELEASED',
+            employeeId,
+            subjectId: deliveryId,
+            payload: {
+              employeeName,
+              periodLabel,
+              netPayPaise,
+              releasedOn: formatDay(new Date().toISOString().slice(0, 10)),
+            },
+          });
+        } catch {
+          /* the payslip is delivered; the message is the smaller failure */
+        }
       } catch (e) {
         anyFailed = true;
         const text = e instanceof Error ? e.message : String(e);

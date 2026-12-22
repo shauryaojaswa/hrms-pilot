@@ -282,3 +282,73 @@ describe('a delivery that succeeded and a delivery that failed', () => {
     expect(failed.json.summary).toMatchObject({ total: 1, sent: 0, failed: 1, delivered: false });
   });
 });
+
+/**
+ * The "your payslip is out" message.
+ *
+ * The notification lane built the template, the dispatcher and the preferences
+ * and tested all three - and nothing ever called them, so the message never
+ * happened. This is the producer, and this is the proof that it fires.
+ */
+describe('the employee is told their payslip is out', () => {
+  it('queues one PAYSLIP_RELEASED notification for a delivered payslip', async () => {
+    const good = await lockedRun('DEL-N1');
+    process.env.DOCUMENT_STORE_PATH = documentRoot;
+
+    // The dispatcher addresses the user BOUND to the employee: an employee with
+    // no account has nobody to tell, and the outcome says so rather than
+    // inventing a recipient. So this journey binds one.
+    const employeeUser = testUserId(tenantId, 91);
+    await owner.query(
+      `INSERT INTO users (id, tenant_id, email, full_name, status) VALUES ($1,$2,$3,'Payee','ACTIVE')
+       ON CONFLICT (id) DO NOTHING`,
+      [employeeUser, tenantId, `payee-${employeeUser}@example.com`],
+    );
+    await owner.query(
+      `INSERT INTO memberships (tenant_id, user_id, employee_id, roles, scopes)
+       VALUES ($1,$2,$3,$4,'{}'::jsonb)
+       ON CONFLICT (tenant_id, user_id) DO UPDATE SET employee_id = EXCLUDED.employee_id`,
+      [tenantId, employeeUser, good.employeeId, ['self.view']],
+    );
+
+    const ok = await call(`/v1/payroll/runs/${good.runId}/release`, {
+      method: 'POST',
+      tenantId,
+      userId,
+      roles: ['payroll.approve'],
+      body: { channel: 'FILE' },
+    });
+    expect(ok.status).toBe(201);
+    expect(ok.json.deliveries[0].status).toBe('SENT');
+
+    const queued = await owner.query<{ template: string; subject: string; status: string }>(
+      `SELECT template, subject, status FROM notifications
+        WHERE tenant_id = $1 AND template = 'PAYSLIP_RELEASED'`,
+      [tenantId],
+    );
+    expect(
+      queued.rows.length,
+      'a delivered payslip must queue exactly one PAYSLIP_RELEASED message',
+    ).toBe(1);
+    expect(queued.rows[0]!.subject.length).toBeGreaterThan(0);
+
+    // A completed release makes the run PUBLISHED, and a PUBLISHED run is not
+    // released again - the API refuses it. So the second call must NOT act, and
+    // it must not queue a second message either.
+    const again = await call(`/v1/payroll/runs/${good.runId}/release`, {
+      method: 'POST',
+      tenantId,
+      userId,
+      roles: ['payroll.approve'],
+      body: { channel: 'FILE' },
+    });
+    expect(again.status, 'a completed release is not repeated').not.toBe(201);
+
+    const afterRetry = await owner.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM notifications
+        WHERE tenant_id = $1 AND template = 'PAYSLIP_RELEASED'`,
+      [tenantId],
+    );
+    expect(afterRetry.rows[0]!.n, 'a second release must not queue a second message').toBe(1);
+  });
+});
