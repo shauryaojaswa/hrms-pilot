@@ -33,6 +33,23 @@ let routes: RouteInfo[] = [];
 
 const CONTROLLER_SOURCE = fileURLToPath(new URL('../../src/self/self.controller.ts', import.meta.url));
 
+/**
+ * EVERY controller of the surface, not only the reads one.
+ *
+ * The self surface also WRITES (a document upload, a leave request, a letter
+ * acceptance), and those take a body the way any write does. The rule is the
+ * same for all of them - the employee is the session and cannot be named from
+ * the request - so the source check covers each controller, and
+ * `apps/api/test/self-attendance` proves the body case behaviourally by
+ * sending an `employeeId` that is then ignored.
+ */
+const SELF_CONTROLLERS = [
+  'self.controller.ts',
+  'self-documents.controller.ts',
+  'self-leave.controller.ts',
+  'self-letters.controller.ts',
+].map((file) => fileURLToPath(new URL(`../../src/self/${file}`, import.meta.url)));
+
 /** Walk an Express router's layers and collect the routes. */
 function collectRoutes(instance: any, prefix = '', found: RouteInfo[] = []): RouteInfo[] {
   const stack: any[] = instance?._router?.stack ?? instance?.router?.stack ?? [];
@@ -99,6 +116,25 @@ describe('the self surface route table', () => {
     expect(source).not.toMatch(/@Body\b/);
     expect(source).not.toMatch(/employeeId/);
     expect(source).not.toMatch(/employee_id/);
+  });
+
+  it('names no employee out of the request on ANY self controller', () => {
+    // The reads controller above stays body-free. The writing controllers do
+    // take a body - that is what a write is - but nothing in that body, and
+    // nothing in a path or a query, may name WHO the work is for. The
+    // employee is the session, every time.
+    for (const file of SELF_CONTROLLERS) {
+      const source = withoutComments(readFileSync(file, 'utf8'));
+      expect(source, `${file} binds an employee id from a route parameter`).not.toMatch(
+        /@Param\(\s*['"][^'"]*employee/i,
+      );
+      expect(source, `${file} binds an employee id from a query string`).not.toMatch(
+        /@Query\(\s*['"][^'"]*employee/i,
+      );
+      expect(source, `${file} reads an employee id out of the request body`).not.toMatch(
+        /body\s*\??\s*[.{[]\s*['"]?employeeId|body\s*\??\s*\.\s*employee_id|\{\s*employeeId\s*[,}]/,
+      );
+    }
   });
 
   it('is registered under the tenant guard AND the self principal guard', () => {

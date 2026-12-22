@@ -30,7 +30,7 @@
  * bag that can name any employee id, it is not covered by any foreign key,
  * and nothing in the product writes an employee id into it.
  */
-import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
@@ -58,6 +58,10 @@ const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
+
+/** A calendar date on this surface: a day, not a timestamp. */
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class SelfService {
@@ -256,6 +260,250 @@ export class SelfService {
         })),
       };
     });
+  }
+
+  /**
+   * The employee's OWN attendance days.
+   *
+   * Bounded to 62 days: an employee checking their month must not be able to
+   * turn the self surface into a bulk export of their own history, and a
+   * bounded range keeps the answer small enough to reason about. Dates come
+   * back as YYYY-MM-DD - a `date` column through node-pg arrives as a Date at
+   * local midnight, and serialising that says "midnight UTC" about a day that
+   * is only a day.
+   */
+  async attendance(context: TenantContext, from?: string, to?: string): Promise<unknown> {
+    const employeeId = this.selfEmployee(context);
+    const range = this.dayRange(from, to);
+    return this.db.withSelf(context.tenantId, employeeId, async (client) => {
+      const { rows } = await client.query(
+        `SELECT day_date, status, first_in_at, last_out_at, worked_minutes, ot_minutes, lop_weight, locked_at
+           FROM attendance_days
+          WHERE tenant_id = $1 AND employee_id = $2 AND day_date >= $3 AND day_date <= $4
+          ORDER BY day_date`,
+        [context.tenantId, employeeId, range.from, range.to],
+      );
+      await this.auditRead(client, context, 'self.attendance.read', employeeId, rows.length);
+      return {
+        from: range.from,
+        to: range.to,
+        items: rows.map((row: any) => ({
+          date: this.isoDay(row.day_date),
+          status: row.status,
+          firstInAt: row.first_in_at ?? null,
+          lastOutAt: row.last_out_at ?? null,
+          workedMinutes: row.worked_minutes,
+          otMinutes: row.ot_minutes,
+          lopWeight: String(row.lop_weight),
+          locked: row.locked_at !== null,
+        })),
+      };
+    });
+  }
+
+  /**
+   * The employee's OWN leave balance, by leave type.
+   *
+   * The balance is the ledger's sum - the same rows payroll reads - and the
+   * days still waiting for approval are shown BESIDE it, not inside it: a
+   * pending request is not a deduction yet, and a screen that silently
+   * subtracted one would disagree with the payroll it feeds.
+   */
+  async leaveBalances(context: TenantContext): Promise<unknown> {
+    const employeeId = this.selfEmployee(context);
+    return this.db.withSelf(context.tenantId, employeeId, async (client) => {
+      const { rows } = await client.query(
+        `SELECT lt.id AS leave_type_id, lt.name,
+                COALESCE(sum(ll.qty), 0) AS balance_days
+           FROM leave_types lt
+           LEFT JOIN leave_ledger ll
+             ON ll.tenant_id = lt.tenant_id AND ll.leave_type_id = lt.id AND ll.employee_id = $2
+          WHERE lt.tenant_id = $1
+          GROUP BY lt.id, lt.name
+          ORDER BY lt.name`,
+        [context.tenantId, employeeId],
+      );
+      const pending = await client.query(
+        `SELECT leave_type_id, COALESCE(sum(days), 0) AS pending_days
+           FROM leave_requests
+          WHERE tenant_id = $1 AND employee_id = $2 AND status = 'PENDING'
+          GROUP BY leave_type_id`,
+        [context.tenantId, employeeId],
+      );
+      await this.auditRead(client, context, 'self.leave_balances.read', employeeId, rows.length);
+      const pendingById = new Map(pending.rows.map((r: any) => [r.leave_type_id, String(r.pending_days)]));
+      return {
+        items: rows.map((row: any) => ({
+          leaveTypeId: row.leave_type_id,
+          leaveType: row.name,
+          balanceDays: String(row.balance_days),
+          pendingDays: pendingById.get(row.leave_type_id) ?? '0',
+        })),
+      };
+    });
+  }
+
+  /**
+   * The employee's OWN tax declarations: the current one and its history.
+   *
+   * `current` is the row payroll actually reads (recorded_until is null - the
+   * open version), so an employee can see what their TDS is being computed
+   * from rather than only what they last typed.
+   */
+  async tdsDeclarations(context: TenantContext): Promise<unknown> {
+    const employeeId = this.selfEmployee(context);
+    return this.db.withSelf(context.tenantId, employeeId, async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, regime, financial_year, hra_monthly_rent_paisa, hra_city, children_count,
+                annual_claims, deductions,
+                previous_employer_income_paisa, previous_employer_tds_paisa, annual_employer_nps_paisa,
+                valid_from, valid_to, recorded_at, recorded_until
+           FROM tds_declarations
+          WHERE tenant_id = $1 AND employee_id = $2
+          ORDER BY financial_year DESC, valid_from DESC`,
+        [context.tenantId, employeeId],
+      );
+      await this.auditRead(client, context, 'self.tds_declarations.read', employeeId, rows.length);
+      return {
+        items: rows.map((row: any) => ({
+          id: row.id,
+          regime: row.regime,
+          financialYear: row.financial_year,
+          hraMonthlyRentPaisa:
+            row.hra_monthly_rent_paisa === null ? null : String(row.hra_monthly_rent_paisa),
+          hraCity: row.hra_city ?? null,
+          childrenCount: row.children_count,
+          annualClaims: row.annual_claims,
+          deductions: row.deductions,
+          previousEmployerIncomePaisa: String(row.previous_employer_income_paisa),
+          previousEmployerTdsPaisa: String(row.previous_employer_tds_paisa),
+          annualEmployerNpsPaisa: String(row.annual_employer_nps_paisa),
+          validFrom: this.isoDay(row.valid_from),
+          validTo: row.valid_to ? this.isoDay(row.valid_to) : null,
+          recordedAt: row.recorded_at,
+          current: row.recorded_until === null,
+        })),
+      };
+    });
+  }
+
+  /**
+   * The employee requests leave for THEMSELVES.
+   *
+   * It lands as PENDING: applying is the employee's act, approving is the
+   * manager's, and the two never collapse. The rules enforced here are the
+   * ones that would otherwise show up as money: the leave type must belong to
+   * this tenant, the days must fit inside the dates, and two live requests
+   * cannot overlap - double booking would double-count in payroll.
+   */
+  async createLeaveRequest(
+    context: TenantContext,
+    input: {
+      leaveTypeId?: string;
+      startDate?: string;
+      endDate?: string;
+      days?: string | number;
+      reason?: string;
+    },
+  ): Promise<unknown> {
+    const employeeId = this.selfEmployee(context);
+    const leaveTypeId = String(input?.leaveTypeId ?? '');
+    const startDate = String(input?.startDate ?? '');
+    const endDate = String(input?.endDate ?? '');
+    if (!UUID_RE.test(leaveTypeId)) throw new BadRequestException('leaveTypeId must be a uuid');
+    if (!DATE_RE.test(startDate) || !DATE_RE.test(endDate)) {
+      throw new BadRequestException('startDate and endDate must be YYYY-MM-DD');
+    }
+    const start = new Date(`${startDate}T00:00:00Z`);
+    const end = new Date(`${endDate}T00:00:00Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+      throw new BadRequestException('endDate must be on or after startDate, and both must be real dates');
+    }
+    const spanDays = Math.floor((end.getTime() - start.getTime()) / 86_400_000) + 1;
+    if (spanDays > 366) throw new BadRequestException('a leave request covers at most 366 days');
+    const days =
+      input?.days === undefined || input?.days === null || input?.days === ''
+        ? spanDays
+        : Number(input.days);
+    if (!Number.isFinite(days) || days <= 0) throw new BadRequestException('days must be a positive number');
+    if (days > spanDays) {
+      throw new BadRequestException('days cannot be more than the number of days between startDate and endDate');
+    }
+    const reason = input?.reason ? String(input.reason).slice(0, 500) : null;
+
+    return this.db.withSelf(context.tenantId, employeeId, async (client) => {
+      const type = await client.query(`SELECT id FROM leave_types WHERE tenant_id = $1 AND id = $2`, [
+        context.tenantId,
+        leaveTypeId,
+      ]);
+      if (type.rows.length === 0) throw new NotFoundException('that leave type does not exist');
+      const overlap = await client.query(
+        `SELECT id, status FROM leave_requests
+          WHERE tenant_id = $1 AND employee_id = $2
+            AND status IN ('PENDING', 'APPROVED')
+            AND NOT (end_date < $3 OR start_date > $4)`,
+        [context.tenantId, employeeId, startDate, endDate],
+      );
+      if (overlap.rows.length > 0) {
+        throw new BadRequestException(
+          'there is already a pending or approved leave request that overlaps these dates',
+        );
+      }
+      const inserted = await client.query(
+        `INSERT INTO leave_requests
+           (tenant_id, employee_id, leave_type_id, start_date, end_date, days, status, reason, requested_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7, $8)
+         RETURNING id, leave_type_id, start_date, end_date, days, status, reason, created_at`,
+        [context.tenantId, employeeId, leaveTypeId, startDate, endDate, days, reason, context.userId],
+      );
+      const row = inserted.rows[0];
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave_request.created',
+        entity: 'leave_request',
+        entityId: row.id,
+        after: { ...row, actorKind: 'EMPLOYEE_SELF' },
+      });
+      return {
+        id: row.id,
+        leaveTypeId: row.leave_type_id,
+        startDate: this.isoDay(row.start_date),
+        endDate: this.isoDay(row.end_date),
+        days: String(row.days),
+        status: row.status,
+        reason: row.reason ?? null,
+      };
+    });
+  }
+
+  /** A self read covers at most 62 days; the default is the current month. */
+  private dayRange(from?: string, to?: string): { from: string; to: string } {
+    const today = new Date();
+    const start = from ?? this.isoDay(today).slice(0, 8) + '01';
+    const end = to ?? this.isoDay(today);
+    if (!DATE_RE.test(start) || !DATE_RE.test(end)) {
+      throw new BadRequestException('from and to must be YYYY-MM-DD');
+    }
+    const startDate = new Date(`${start}T00:00:00Z`);
+    const endDate = new Date(`${end}T00:00:00Z`);
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate < startDate) {
+      throw new BadRequestException('to must be on or after from, and both must be real dates');
+    }
+    const spanDays = Math.floor((endDate.getTime() - startDate.getTime()) / 86_400_000) + 1;
+    if (spanDays > 62) throw new BadRequestException('a self attendance read covers at most 62 days');
+    return { from: start, to: end };
+  }
+
+  /** A `date` column as YYYY-MM-DD - never through a timezone. */
+  private isoDay(value: unknown): string {
+    if (value instanceof Date) {
+      const y = value.getFullYear();
+      const m = String(value.getMonth() + 1).padStart(2, '0');
+      const d = String(value.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    return String(value ?? '').slice(0, 10);
   }
 
   /**
