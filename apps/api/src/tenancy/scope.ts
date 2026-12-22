@@ -70,24 +70,24 @@ export async function resolveScope(
   let scope: Scope = { employeeId: null, entityIds: null, reportIds: null };
   try {
     const resolved = await db.withTenant(tenantId, async (client) => {
-      const result = await client.query<{ employee_id: string | null; entity_id: string | null; scopes: any }>(
-        `SELECT employee_id, entity_id, scopes FROM memberships WHERE tenant_id = $1 AND user_id = $2`,
+      // The binding comes from the membership COLUMNS, and from nowhere else.
+      //
+      // `memberships.scopes` is a free-form jsonb bag (notification
+      // preferences live under its `notifications` key). It has no foreign
+      // key, no check constraint and, until this fix, was read here as an
+      // override: `{"employeeId": "<any uuid>"}` switched the caller's
+      // employee anchor (and therefore their direct reports), and
+      // `{"entityIds": [...]}` widened which legal entities they could run
+      // payroll for. Nothing in the product writes those keys, but a bag
+      // that CAN name any row is not a binding. The self surface already
+      // refuses to read it; this function now does too.
+      const result = await client.query<{ employee_id: string | null; entity_id: string | null }>(
+        `SELECT employee_id, entity_id FROM memberships WHERE tenant_id = $1 AND user_id = $2`,
         [tenantId, userId],
       );
       const row = result.rows[0];
-      let employeeId: string | null = null;
-      let entityIds: string[] | null = null;
-      if (row) {
-        employeeId = row.employee_id;
-        entityIds = row.entity_id ? [row.entity_id] : null;
-        const s = row.scopes;
-        if (s && typeof s === 'object') {
-          if (Array.isArray(s.entityIds)) entityIds = s.entityIds;
-          if (s.entityId) entityIds = [s.entityId];
-          if (s.entities && Array.isArray(s.entities)) entityIds = s.entities;
-          if (s.employeeId) employeeId = s.employeeId;
-        }
-      }
+      const employeeId: string | null = row?.employee_id ?? null;
+      const entityIds: string[] | null = row?.entity_id ? [row.entity_id] : null;
       let reportIds: string[] | null = null;
       if (employeeId) {
         const r = await client.query<{ id: string }>(

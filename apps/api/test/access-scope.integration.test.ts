@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { clearScopeCache } from '../src/tenancy/scope.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
@@ -16,6 +17,8 @@ let employeeA: string;
 let employeeB: string;
 let entityA: string;
 let entityB: string;
+let runA: string;
+let runB: string;
 
 let USER_SELF: string;
 let USER_MGR: string;
@@ -70,8 +73,8 @@ beforeAll(async () => {
 
   // payroll run in entity A and B
   const period = (await owner.query(`INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date) VALUES ($1,2026,10,'2026-10-01','2026-10-31') RETURNING id`, [tenantA])).rows[0].id;
-  await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version, created_by) VALUES ($1,$2,$3,'COMPUTED','v1',$4)`, [tenantA, period, entityA, USER_ADMIN]);
-  await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version, created_by) VALUES ($1,$2,$3,'COMPUTED','v1',$4)`, [tenantA, period, entityB, USER_ADMIN]);
+  runA = (await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version, created_by) VALUES ($1,$2,$3,'COMPUTED','v1',$4) RETURNING id`, [tenantA, period, entityA, USER_ADMIN])).rows[0].id;
+  runB = (await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version, created_by) VALUES ($1,$2,$3,'COMPUTED','v1',$4) RETURNING id`, [tenantA, period, entityB, USER_ADMIN])).rows[0].id;
 
   app = await NestFactory.create(AppModule, { logger: ['error'] });
   await app.listen(0);
@@ -99,9 +102,61 @@ describe('access scope', () => {
     // entity scope via membership
     expect(r.status).toBe(200);
   });
+  it('manager A lists only entity A runs, never entity B', async () => {
+    const r = await call(`/v1/payroll/runs`, { tenantId: tenantA, userId: USER_MGR, roles: ['payroll.view'] });
+    expect(r.status).toBe(200);
+    const ids = (r.json.items ?? []).map((x: any) => x.runId);
+    expect(ids).toContain(runA);
+    expect(ids).not.toContain(runB);
+  });
   it('tenant B cannot reach tenant A', async () => {
     const r = await call(`/v1/payroll/runs`, { tenantId: tenantB, userId: USER_ADMIN, roles: ['payroll.view'] });
     expect(r.status).toBe(200);
     expect((r.json.items ?? []).length).toBe(0);
+  });
+
+  it('a free-form scopes bag cannot widen an employee binding to another employee', async () => {
+    // The self service bound USER_SELF to employeeA. A scopes bag naming
+    // employeeB must not turn "read my own payslips" into "read someone else's".
+    await owner.query(
+      `UPDATE memberships SET scopes = $4::jsonb WHERE tenant_id = $1 AND user_id = $2 AND employee_id = $3`,
+      [tenantA, USER_SELF, employeeA, JSON.stringify({ employeeId: employeeB })],
+    );
+    clearScopeCache();
+    try {
+      const own = await call(`/v1/employees/${employeeA}/salary-versions`, { tenantId: tenantA, userId: USER_SELF, roles: [] });
+      expect(own.status).toBe(200);
+      const other = await call(`/v1/employees/${employeeB}/salary-versions`, { tenantId: tenantA, userId: USER_SELF, roles: [] });
+      expect(other.status).toBe(403);
+    } finally {
+      await owner.query(
+        `UPDATE memberships SET scopes = '{}'::jsonb WHERE tenant_id = $1 AND user_id = $2`,
+        [tenantA, USER_SELF],
+      );
+      clearScopeCache();
+    }
+  });
+
+  it('a free-form scopes bag cannot widen the legal entities a manager may run payroll for', async () => {
+    // USER_MGR's membership is bound to entityA. Every shape the old code
+    // honoured (entityIds / entities / entityId) now points at entityB.
+    await owner.query(
+      `UPDATE memberships SET scopes = $3::jsonb WHERE tenant_id = $1 AND user_id = $2`,
+      [tenantA, USER_MGR, JSON.stringify({ entityIds: [entityB], entities: [entityB], entityId: entityB })],
+    );
+    clearScopeCache();
+    try {
+      const r = await call(`/v1/payroll/runs`, { tenantId: tenantA, userId: USER_MGR, roles: ['payroll.view'] });
+      expect(r.status).toBe(200);
+      const ids = (r.json.items ?? []).map((x: any) => x.runId);
+      expect(ids).toContain(runA);
+      expect(ids).not.toContain(runB);
+    } finally {
+      await owner.query(
+        `UPDATE memberships SET scopes = '{}'::jsonb WHERE tenant_id = $1 AND user_id = $2`,
+        [tenantA, USER_MGR],
+      );
+      clearScopeCache();
+    }
   });
 });

@@ -69,8 +69,9 @@ last raw-payload fixes and anything U4 finds, (4) update
 **Still open (unchanged):** alarm subscriber (owner), SMTP vs S3 acceptance
 (owner), recovery window (owner), SME sign-off on ~20 statutory rules, bank and
 statutory file formats UNVERIFIED until the destinations accept them, real-data
-parallel runs, `memberships.scopes` employeeId widening, per-employee TDS
-declaration write + self document download (API gaps U3 reported).
+parallel runs, per-employee TDS declaration write + self document download
+(API gaps U3 reported). The `memberships.scopes` employeeId/entityId widening
+hole is closed (see `scope.ts` and `access-scope.integration.test.ts`).
 
 ---
 
@@ -989,6 +990,15 @@ then deploy from the main repo tree (its CRLF migration files match production's
   preparer exclusion, retry dedupe, replay dedupe, compute surviving a throwing dispatcher, worker
   path, past-date refusal, open without/with a date, CLOSING once within seven days, document
   reminders once per week and stopping after upload.
+- `scope.ts` no longer reads employee/entity bindings out of the free-form `memberships.scopes`
+  jsonb bag: a `{"employeeId": ...}` key switched the employee anchor (and therefore direct
+  reports and self-path checks) and `{"entityIds": [...]}` / `{"entityId": ...}` /
+  `{"entities": [...]}` widened payroll entity scope. Bindings now come only from the
+  FK-guarded `memberships.employee_id` / `entity_id` columns, matching the self surface, which
+  already refused to read `scopes`. `apps/api/test/access-scope.integration.test.ts` proves both
+  directions (employee bound to A with `scopes.employeeId = B` still reads only A, gets 403 on B;
+  entity bound to A with every scopes entity key pointing at B still lists only A's run). Both
+  tests fail against the old `scope.ts` and pass against the fix.
 
 **Lighthouse, re-measured signed in (23 Dec 2026).** The 22 Dec baseline had measured the
 unauthenticated redirect shell: in dev mode Lighthouse had no localStorage identity, so every route
