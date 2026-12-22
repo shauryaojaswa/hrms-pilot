@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -19,6 +19,11 @@ export class LegalEntitiesController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createLegalEntity(ctx.tenantId, body));
   }
+  @Patch(':id')
+  async update(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.updateLegalEntity(ctx.tenantId, id, body));
+  }
 }
 
 @Controller('v1/work-locations')
@@ -34,6 +39,11 @@ export class WorkLocationsController {
   async create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createWorkLocation(ctx.tenantId, body));
+  }
+  @Patch(':id')
+  async update(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.updateWorkLocation(ctx.tenantId, id, body));
   }
 }
 
@@ -51,6 +61,11 @@ export class DepartmentsController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createDepartment(ctx.tenantId, body));
   }
+  @Patch(':id')
+  async update(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.updateDepartment(ctx.tenantId, id, body));
+  }
 }
 
 @Controller('v1/designations')
@@ -67,6 +82,11 @@ export class DesignationsController {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createDesignation(ctx.tenantId, body));
   }
+  @Patch(':id')
+  async update(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.updateDesignation(ctx.tenantId, id, body));
+  }
 }
 
 @Controller('v1/shifts')
@@ -82,5 +102,10 @@ export class ShiftsController {
   async create(@Tenant() ctx: TenantContext, @Body() body: unknown) {
     requireRoles(ctx, 'hr.write');
     return toJsonSafe(await this.svc.createShift(ctx.tenantId, body));
+  }
+  @Patch(':id')
+  async update(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.updateShift(ctx.tenantId, id, body));
   }
 }

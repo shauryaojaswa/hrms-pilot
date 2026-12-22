@@ -40,7 +40,7 @@ export interface Form16Employer {
   entityName: string | null;
   addressLines: string[];
   pan: string | null;
-  /** The employer's TAN. Null in this build - the schema has no column for it. */
+  /** The employer's TAN (column added by 0070). Null when the tenant has not recorded it. */
   tan: string | null;
   gstin: string | null;
 }

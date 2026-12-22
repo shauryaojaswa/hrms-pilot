@@ -18,6 +18,7 @@ import {
   errorMessage,
   validateGstin,
   validatePan,
+  validateTan,
   validateRequired,
   type LegalEntity,
 } from '../_components/reference';
@@ -28,11 +29,12 @@ interface FormState {
   name: string;
   gstin: string;
   pan: string;
+  tan: string;
   pfCode: string;
   esiCode: string;
 }
 
-const BLANK: FormState = { name: '', gstin: '', pan: '', pfCode: '', esiCode: '' };
+const BLANK: FormState = { name: '', gstin: '', pan: '', tan: '', pfCode: '', esiCode: '' };
 
 export default function LegalEntitiesPage() {
   const toast = useToast();
@@ -57,6 +59,7 @@ export default function LegalEntitiesPage() {
       name: entity.name ?? '',
       gstin: entity.gstin ?? '',
       pan: entity.pan ?? '',
+      tan: entity.tan ?? '',
       pfCode: entity.pfCode ?? '',
       esiCode: entity.esiCode ?? '',
     });
@@ -72,6 +75,8 @@ export default function LegalEntitiesPage() {
     if (gstinError) next.gstin = gstinError;
     const panError = validatePan(form.pan);
     if (panError) next.pan = panError;
+    const tanError = validateTan(form.tan);
+    if (tanError) next.tan = tanError;
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
@@ -79,6 +84,7 @@ export default function LegalEntitiesPage() {
       name: form.name.trim(),
       gstin: cleanUpper(form.gstin) ?? null,
       pan: cleanUpper(form.pan) ?? null,
+      tan: cleanUpper(form.tan) ?? null,
       pfCode: clean(form.pfCode) ?? null,
       esiCode: clean(form.esiCode) ?? null,
     };
@@ -128,6 +134,7 @@ export default function LegalEntitiesPage() {
                 <TH>Name</TH>
                 <TH>GSTIN</TH>
                 <TH>PAN</TH>
+                <TH>TAN</TH>
                 <TH>PF code</TH>
                 <TH>ESI code</TH>
                 <TH />
@@ -139,6 +146,7 @@ export default function LegalEntitiesPage() {
                   <TD className="font-medium">{entity.name}</TD>
                   <TD className="mono text-xs">{entity.gstin || '—'}</TD>
                   <TD className="mono text-xs">{entity.pan || '—'}</TD>
+                  <TD className="mono text-xs">{entity.tan || '—'}</TD>
                   <TD className="mono text-xs">{entity.pfCode || '—'}</TD>
                   <TD className="mono text-xs">{entity.esiCode || '—'}</TD>
                   <TD>
@@ -185,6 +193,15 @@ export default function LegalEntitiesPage() {
             onChange={(event) => setForm({ ...form, pan: event.target.value.toUpperCase() })}
             placeholder="ABCDE1234F"
             maxLength={10}
+          />
+          <Field
+            label="TAN"
+            value={form.tan}
+            error={errors.tan}
+            onChange={(event) => setForm({ ...form, tan: event.target.value.toUpperCase() })}
+            placeholder="PNEA12345C"
+            maxLength={10}
+            hint="The employer's Tax Account Number, printed on the tax certificate (Form 16 / Form 130)."
           />
           <Field
             label="PF code"

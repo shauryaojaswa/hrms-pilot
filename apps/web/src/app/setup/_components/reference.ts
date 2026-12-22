@@ -8,6 +8,7 @@ export interface LegalEntity {
   name: string;
   gstin?: string | null;
   pan?: string | null;
+  tan?: string | null;
   pfCode?: string | null;
   esiCode?: string | null;
 }
@@ -108,6 +109,14 @@ export function validatePan(value: string): string | null {
   return /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(value.trim().toUpperCase())
     ? null
     : 'PAN should be 10 characters: 5 letters, 4 digits, 1 letter.';
+}
+
+/** TAN is 10 characters: 4 letters, 5 digits, 1 letter - e.g. PNEA12345C. */
+export function validateTan(value: string): string | null {
+  if (!value.trim()) return null;
+  return /^[A-Z]{4}[0-9]{5}[A-Z]$/.test(value.trim().toUpperCase())
+    ? null
+    : 'TAN should be 10 characters: 4 letters, 5 digits, 1 letter, e.g. PNEA12345C.';
 }
 
 export function validateNonNegativeInteger(value: string, label: string): string | null {

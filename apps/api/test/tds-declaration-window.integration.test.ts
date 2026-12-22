@@ -40,6 +40,7 @@ let employeeA: string;
 let employeeB: string;
 let periodId: string;
 let runId: string;
+let entityId: string;
 
 async function call(
   path: string,
@@ -85,6 +86,7 @@ beforeAll(async () => {
       tenantId,
     ])
   ).rows[0].id;
+  entityId = entity;
   const location = (
     await owner.query(
       `INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1,$2,'Pune','MH') RETURNING id`,
@@ -415,6 +417,30 @@ describe('the tax certificate', () => {
     expect(file.status).toBe(200);
     expect(file.text).toContain('Payroll Officer');
     expect(file.text).toContain('signature placeholder');
+  });
+
+  it('prints the employer TAN once it is recorded, and a dash until then', async () => {
+    const before = await call('/v1/self/tds-form16/download?financialYear=2026-27', {
+      userId: USER_SELF,
+    });
+    expect(before.status).toBe(200);
+    expect(before.text).toContain('<dt>TAN</dt><dd>-</dd>');
+
+    const patched = await call(`/v1/legal-entities/${entityId}`, {
+      method: 'PATCH',
+      userId: USER_ADMIN,
+      roles: ['hr.write'],
+      body: { tan: 'pnea12345c' },
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.json.tan).toBe('PNEA12345C');
+
+    const after = await call('/v1/self/tds-form16/download?financialYear=2026-27', {
+      userId: USER_SELF,
+    });
+    expect(after.status).toBe(200);
+    expect(after.text).toContain('<dt>TAN</dt><dd>PNEA12345C</dd>');
+    expect(after.text).not.toContain('<dt>TAN</dt><dd>-</dd>');
   });
 
   it('refuses a certificate for a year the certificate rule does not know', async () => {

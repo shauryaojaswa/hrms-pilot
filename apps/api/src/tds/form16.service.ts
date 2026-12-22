@@ -137,12 +137,14 @@ export class Form16Service {
         entity_name: string | null;
         entity_pan: string | null;
         entity_gstin: string | null;
+        entity_tan: string | null;
         entity_address: { lines?: string[] } | null;
         tenant_name: string;
       }>(
         `SELECT e.id, e.employee_code, e.full_name, e.pan, e.personal, e.date_of_joining,
                 d.name AS designation,
                 le.name AS entity_name, le.pan AS entity_pan, le.gstin AS entity_gstin,
+                le.tan AS entity_tan,
                 le.address AS entity_address,
                 t.name AS tenant_name
            FROM employees e
@@ -219,9 +221,10 @@ export class Form16Service {
             ? (person.entity_address!.lines as string[])
             : [],
           pan: person.entity_pan,
-          // There is no TAN column in the schema; the certificate says so
-          // rather than printing an empty box.
-          tan: null,
+          // The employer's TAN, from the column 0070 added. Null when the
+          // tenant has not recorded it, and the certificate then says "Not
+          // recorded" rather than printing an empty box.
+          tan: person.entity_tan,
           gstin: person.entity_gstin,
         },
         employee: {
