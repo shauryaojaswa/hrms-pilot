@@ -13,6 +13,7 @@ let app: INestApplication;
 let baseUrl: string;
 let tenantA: string;
 let tenantB: string;
+let tenantC: string;
 
 let USER_1: string;
 
@@ -110,6 +111,15 @@ beforeAll(async () => {
   await seedEmployee(tenantA, 'INACTIVE', { status: 'EXITED' });
 
   // tenant B clean-ish empty
+  // tenant C: one clean employee whose whole November sheet is LOCKED, so
+  // the summary's lock state can be observed as true.
+  tenantC = (await owner.query(`SELECT provision_tenant('it_vr_tenant_c') AS id`)).rows[0].id;
+  const lockedEmployee = await seedEmployee(tenantC, 'LOCKED');
+  await owner.query(
+    `UPDATE attendance_days SET locked_at = now() WHERE tenant_id = $1 AND employee_id = $2`,
+    [tenantC, lockedEmployee],
+  );
+
   app = await NestFactory.create(AppModule, { logger: ['error'] });
   await app.listen(0);
   const address = app.getHttpServer().address();
@@ -120,6 +130,7 @@ afterAll(async () => {
   await app?.close();
   await cleanupTenant(tenantA);
   await cleanupTenant(tenantB);
+  await cleanupTenant(tenantC);
   await owner.end();
 }, 60_000);
 
@@ -171,6 +182,26 @@ describe('validation report', () => {
     expect(r.status).toBe(200);
     expect(r.json.findings.length).toBe(0);
     expect(r.json.summary.employeeCount).toBe(0);
+  });
+
+  it('reports whether the attendance sheet is locked, in the summary and not as a finding', async () => {
+    // tenant A has an employee with a partial, unlocked sheet.
+    const open = await call('/v1/validation/report?period=2026-11', { tenantId: tenantA, userId: USER_1, roles: ['payroll.view'] });
+    expect(open.status).toBe(200);
+    expect(open.json.summary.attendanceLocked).toBe(false);
+    expect(
+      open.json.findings.some((f: any) => /LOCK/i.test(String(f.code))),
+      'the lock state must not add a finding (yet)',
+    ).toBe(false);
+
+    // tenant C's only employee has every day of November locked.
+    const locked = await call('/v1/validation/report?period=2026-11', { tenantId: tenantC, userId: USER_1, roles: ['payroll.view'] });
+    expect(locked.status).toBe(200);
+    expect(locked.json.summary.attendanceLocked).toBe(true);
+    // tenant B has no employees: nothing to be locked.
+    const empty = await call('/v1/validation/report?period=2026-11', { tenantId: tenantB, userId: USER_1, roles: ['payroll.view'] });
+    expect(empty.status).toBe(200);
+    expect(empty.json.summary.attendanceLocked).toBe(false);
   });
 
   it('stored report kept; second run does not change earlier one', async () => {

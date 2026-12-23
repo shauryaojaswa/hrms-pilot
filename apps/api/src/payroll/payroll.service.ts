@@ -12,7 +12,14 @@
  *
  * Nothing is ever updated in place. A corrected run is a new run.
  */
-import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   canonicalize,
   computePayrollRun,
@@ -438,6 +445,12 @@ export class PayrollService {
             chunkSize,
             runKind: request.runKind ?? 'REGULAR',
             settlementInputs: request.settlementInputs ?? [],
+            // The EFFECTIVE policy travels with the job. Without it the worker
+            // fell back to its own house defaults, so the same request paid a
+            // different amount on the queued path than on the sync path and
+            // in the preview - two payrolls for one month, decided by which
+            // door the request came through.
+            policy: this.effectivePolicy(request),
           }),
         ],
       );
@@ -1697,15 +1710,46 @@ export class PayrollService {
   ): Promise<string> {
     const year = Number(request.period.periodStart.slice(0, 4));
     const month = Number(request.period.periodStart.slice(5, 7));
-    const { rows } = await client.query<{ id: string }>(
+    // The period row is IMMUTABLE once created.
+    //
+    // WHY: the period is the frame every money row of the month hangs on, and
+    // a run that has already been computed against one range must not find the
+    // frame moved under it. The old clause (`DO UPDATE SET start_date = ...,
+    // end_date = ...`) rewrote the stored dates under a locked run, so the
+    // month's numbers and its frame could disagree - and the worker, which
+    // updated only `start_date`, disagreed with the API about the same month.
+    //
+    // The SAME clause lives in apps/worker/src/main.ts: two writers, one rule.
+    // A test reads both files and compares the text, so they cannot drift
+    // apart again.
+    await client.query(
       `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
        VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (tenant_id, year, month)
-       DO UPDATE SET start_date = EXCLUDED.start_date, end_date = EXCLUDED.end_date
-       RETURNING id`,
+       ON CONFLICT (tenant_id, year, month) DO NOTHING`,
       [tenantId, year, month, request.period.periodStart, request.period.periodEnd],
     );
-    return rows[0]!.id;
+    const { rows } = await client.query<{ id: string; start_date: string; end_date: string }>(
+      `SELECT id, start_date, end_date FROM payroll_periods
+        WHERE tenant_id = $1 AND year = $2 AND month = $3`,
+      [tenantId, year, month],
+    );
+    const period = rows[0]!;
+    // The STORED range wins. A second period in the same month is refused out
+    // loud rather than silently replacing the first one: the request's dates
+    // are never used while the row holds others, and the stored ones are never
+    // rewritten.
+    if (
+      period.start_date !== request.period.periodStart ||
+      period.end_date !== request.period.periodEnd
+    ) {
+      throw new ConflictException(
+        `payroll period ${year}-${String(month).padStart(2, '0')} already exists with ` +
+          `${period.start_date}..${period.end_date}; this request asks for ` +
+          `${request.period.periodStart}..${request.period.periodEnd} - ` +
+          'a second period in the same month is not supported yet',
+      );
+    }
+    return period.id;
   }
 
   private async auditRefusal(context: TenantContext, action: string, entityId: string): Promise<void> {

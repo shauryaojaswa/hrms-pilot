@@ -378,4 +378,185 @@ describe('worker integration: enqueued payroll run', () => {
     expect(bRun.rows[0]!.status).toBe('COMPUTED');
     expect(aStmts.rows[0]!.count).toBeGreaterThanOrEqual(0);
   });
+
+  it('a queued run is computed with the policy the API resolved', async () => {
+    // WHY this employee: the money only moves when the period has a loss-of-pay
+    // day, and only a period whose length is NOT the default divisor tells
+    // the two LOP models apart. January has 31 days, so the CALENDAR_DAYS
+    // factor (30/31) and the house FIXED_DIVISOR factor (1 - 1/30) are
+    // different numbers - a test that could not tell them apart would prove
+    // nothing. January 2027 is used because the earlier tests in this file
+    // own the November and December 2026 periods of this tenant, and a tenant
+    // may hold one active run per period.
+    const location = (
+      await owner.query(`SELECT id FROM work_locations WHERE tenant_id=$1 LIMIT 1`, [tenantA])
+    ).rows[0].id;
+    const emp = (
+      await owner.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags)
+         VALUES ($1, 'WAPIA-POL', 'Policy Employee', '1990-01-01', 'MALE', '2020-01-01', $2,
+                 '{"pf": true, "pfEps": true, "gratuityEligible": true, "bonusDaysWorkedInYear": 240}'::jsonb)
+         RETURNING id`,
+        [tenantA, location],
+      )
+    ).rows[0].id;
+    const structure = (
+      await owner.query(`SELECT id FROM salary_structures WHERE tenant_id=$1 LIMIT 1`, [tenantA])
+    ).rows[0].id;
+    await owner.query(
+      `INSERT INTO employee_salary_versions (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from)
+       VALUES ($1, $2, $3, 2400000, $4::jsonb, '2026-01-01')`,
+      [tenantA, emp, structure, JSON.stringify(COMPONENTS)],
+    );
+    for (let day = 1; day <= 31; day++) {
+      const date = `2027-01-${String(day).padStart(2, '0')}`;
+      await owner.query(
+        `INSERT INTO attendance_days (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version)
+         VALUES ($1, $2, $3, $4, $5, 0, 'test')`,
+        [tenantA, emp, date, day <= 30 ? 'PRESENT' : 'ABSENT', day <= 30 ? 480 : 0],
+      );
+    }
+
+    const period = { periodStart: '2027-01-01', periodEnd: '2027-01-31', financialYear: '2026-27' };
+    const policy = { lopDivisor: 26, lopModel: 'CALENDAR_DAYS' };
+
+    const created = await call('/v1/payroll/runs', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.run'],
+      body: { period, employeeIds: [emp], policy },
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const runId = created.json.runId;
+
+    // The JOB carries the effective policy. Without it the worker fell back to
+    // its own house defaults and paid a different month.
+    const job = await owner.query<{ payload: any }>(
+      `SELECT payload FROM jobs
+        WHERE tenant_id=$1 AND payload->>'runId'=$2
+        ORDER BY id DESC LIMIT 1`,
+      [tenantA, runId],
+    );
+    const jobPolicy = job.rows[0]!.payload.policy;
+    expect(jobPolicy.lopDivisor).toBe(26);
+    expect(jobPolicy.lopModel).toBe('CALENDAR_DAYS');
+    // The EFFECTIVE policy: the house defaults are in there too.
+    expect(jobPolicy.otDivisorDays).toBe(26);
+    expect(jobPolicy.wageFloorEnabled).toBe(true);
+
+    await drainUntilComputed(runId, tenantA, USER_1);
+
+    // The manifest says which policy the money was computed with. It used to
+    // say `null`, which made the run record a lie.
+    const run = await owner.query<{ manifest: any; status: string }>(
+      `SELECT status, manifest FROM payroll_runs WHERE tenant_id=$1 AND id=$2`,
+      [tenantA, runId],
+    );
+    expect(run.rows[0]!.status).toBe('COMPUTED');
+    expect(run.rows[0]!.manifest.policy.lopDivisor).toBe(26);
+    expect(run.rows[0]!.manifest.policy.lopModel).toBe('CALENDAR_DAYS');
+
+    // THE MONEY. The API's own path honours the effective policy, so the
+    // preview of the SAME request is the reference: the queued run must pay
+    // exactly what the preview says.
+    const preview = await call('/v1/payroll/preview', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.run'],
+      body: { period, employeeIds: [emp], policy },
+    });
+    expect(preview.status).toBe(201);
+    const previewResult = preview.json.results[0];
+
+    const statement = await owner.query<{ gross_paisa: string; net_paisa: string; result: any }>(
+      `SELECT gross_paisa, net_paisa, result FROM payroll_statements WHERE tenant_id=$1 AND run_id=$2`,
+      [tenantA, runId],
+    );
+    expect(statement.rows[0]!.gross_paisa).toBe(previewResult.grossPaise);
+    expect(statement.rows[0]!.net_paisa).toBe(previewResult.netPaise);
+    expect(statement.rows[0]!.result.factor).toBe(previewResult.factor);
+
+    // The preview WITHOUT the override is the house policy: if the queued run
+    // had ignored the override it would have paid THAT money.
+    const housePreview = await call('/v1/payroll/preview', {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: USER_1,
+      roles: ['payroll.run'],
+      body: { period, employeeIds: [emp] },
+    });
+    expect(housePreview.status).toBe(201);
+    expect(statement.rows[0]!.gross_paisa).not.toBe(housePreview.json.results[0].grossPaise);
+
+    // And the LINE says which model was applied: the CALENDAR_DAYS divisor is
+    // the number of days in the period (31), not the house divisor (30).
+    const lopLine = await owner.query<{ trace: any }>(
+      `SELECT trace FROM payroll_lines
+        WHERE tenant_id=$1 AND run_id=$2 AND component_code='LOP_IMPACT'`,
+      [tenantA, runId],
+    );
+    expect(lopLine.rows).toHaveLength(1);
+    expect(lopLine.rows[0]!.trace.inputs.divisor).toBe(31);
+  });
+
+  it('a worker job for a month whose stored period has other dates is refused, and the period is not rewritten', async () => {
+    // The API refuses a second set of dates for an existing month (409). The
+    // worker owns a copy of the same upsert and must follow the same rule: the
+    // stored range wins, and differing dates are an error, never a silent
+    // rewrite under a run that already used the old range.
+    const pending = await owner.query(
+      `SELECT count(*)::int AS c FROM jobs WHERE queue=$1 AND status='PENDING'`,
+      [QUEUE],
+    );
+    expect(pending.rows[0].c, 'no earlier job may be left in this queue').toBe(0);
+
+    await owner.query(
+      `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
+       VALUES ($1, 2027, 2, '2027-02-01', '2027-02-26')`,
+      [tenantA],
+    );
+    const entity = (
+      await owner.query(`SELECT id FROM legal_entities WHERE tenant_id=$1 LIMIT 1`, [tenantA])
+    ).rows[0].id;
+    const inserted = await owner.query<{ id: string }>(
+      `INSERT INTO jobs (tenant_id, queue, payload)
+       VALUES ($1, $2, $3::jsonb) RETURNING id`,
+      [
+        tenantA,
+        QUEUE,
+        JSON.stringify({
+          employeeIds: [employeeA],
+          period: { periodStart: '2027-02-01', periodEnd: '2027-02-28', financialYear: '2026-27' },
+          entityId: entity,
+          userId: USER_1,
+          chunkSize: 25,
+          runKind: 'REGULAR',
+        }),
+      ],
+    );
+    const jobId = inserted.rows[0]!.id;
+
+    expect(await processNextJob(workerDb)).toBe(true);
+
+    const job = await owner.query<{ last_error: string | null }>(
+      `SELECT last_error FROM jobs WHERE tenant_id=$1 AND id=$2`,
+      [tenantA, jobId],
+    );
+    expect(String(job.rows[0]!.last_error ?? '')).toMatch(/already exists with 2027-02-01\.\.2027-02-26/);
+
+    const period = await owner.query<{ start_date: string; end_date: string }>(
+      `SELECT start_date, end_date FROM payroll_periods WHERE tenant_id=$1 AND year=2027 AND month=2`,
+      [tenantA],
+    );
+    expect(period.rows).toEqual([{ start_date: '2027-02-01', end_date: '2027-02-26' }]);
+    const runs = await owner.query(
+      `SELECT count(*)::int AS c FROM payroll_runs r
+         JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+        WHERE r.tenant_id=$1 AND p.year=2027 AND p.month=2`,
+      [tenantA],
+    );
+    expect(runs.rows[0].c).toBe(0);
+  });
 });

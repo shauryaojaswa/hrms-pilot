@@ -105,6 +105,77 @@ describe('leave API', () => {
     const cf = await call('/v1/leave/carry-forward', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { fromYear: 2026, toYear: 2027 } });
     expect(cf.status).toBe(201);
   });
+  it('carry-forward is not repeated for the same year', async () => {
+    const cf = await call('/v1/leave/carry-forward', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { fromYear: 2026, toYear: 2027 } });
+    expect(cf.status).toBe(201);
+    // The first run already carried five days into 2027-01-01; the second
+    // run must count that carry as skipped, not credit it a second time.
+    expect(cf.json.skipped).toBeGreaterThanOrEqual(1);
+    expect(cf.json.processed).toBe(0);
+    const carried = await owner.query(
+      `SELECT COALESCE(SUM(qty), 0) AS qty FROM leave_ledger
+        WHERE tenant_id=$1 AND employee_id=$2 AND day_date='2027-01-01' AND reference_type='CARRY_FORWARD'`,
+      [tenantA, employeeA],
+    );
+    expect(Number(carried.rows[0].qty)).toBe(5);
+  });
+  it('accrual is idempotent for the same day', async () => {
+    const body = { employeeId: employeeA, leaveTypeId: typeId, frequency: 'MONTHLY', asOfDate: '2026-07-15' };
+    const first = await call('/v1/leave/accrual', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body });
+    expect(first.status).toBe(201);
+    expect(first.json.granted).toBe(1);
+    expect(first.json.skipped).toBe(0);
+    const second = await call('/v1/leave/accrual', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body });
+    expect(second.status).toBe(201);
+    expect(second.json.granted).toBe(0);
+    expect(second.json.skipped).toBe(1);
+    const bal = await call(`/v1/leave/balance?employeeId=${employeeA}&leaveTypeId=${typeId}`, { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });
+    expect(bal.json[0].balanceDays).toBeCloseTo(1, 5);
+  });
+  it('approval keeps a day the employee actually worked', async () => {
+    await call('/v1/leave/accrual', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { employeeId: employeeA, leaveTypeId: typeId, frequency: 'MONTHLY', asOfDate: '2026-07-16' } });
+    await owner.query(
+      `INSERT INTO attendance_days (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version)
+       VALUES ($1, $2, '2026-07-20', 'PRESENT', 480, 0, 'test')`,
+      [tenantA, employeeA],
+    );
+    const req = await call('/v1/leave/requests', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { employeeId: employeeA, leaveTypeId: typeId, startDate: '2026-07-20', endDate: '2026-07-21' } });
+    expect(req.status).toBe(201);
+    const approve = await call(`/v1/leave/requests/${req.json.id}/approve`, { method: 'POST', tenantId: tenantA, userId: USER_2, roles: ['hr.write'], body: {} });
+    expect(approve.status, JSON.stringify(approve.json)).toBe(201);
+    expect(approve.json.attendanceDaysAlreadyOnSheet).toContain('2026-07-20');
+    const rows = await owner.query(
+      `SELECT day_date, status, worked_minutes FROM attendance_days
+        WHERE tenant_id=$1 AND employee_id=$2 AND day_date BETWEEN '2026-07-20' AND '2026-07-21'
+        ORDER BY day_date`,
+      [tenantA, employeeA],
+    );
+    expect(rows.rows).toEqual([
+      { day_date: '2026-07-20', status: 'PRESENT', worked_minutes: 480 },
+      { day_date: '2026-07-21', status: 'PAID_LEAVE', worked_minutes: 0 },
+    ]);
+  });
+  it('approval refuses a locked day, names the regularisation path, and writes nothing', async () => {
+    await call('/v1/leave/accrual', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { employeeId: employeeA, leaveTypeId: typeId, frequency: 'MONTHLY', asOfDate: '2026-07-17' } });
+    await owner.query(
+      `INSERT INTO attendance_days (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version, locked_at)
+       VALUES ($1, $2, '2026-07-22', 'PRESENT', 480, 0, 'test', now())`,
+      [tenantA, employeeA],
+    );
+    const req = await call('/v1/leave/requests', { method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'], body: { employeeId: employeeA, leaveTypeId: typeId, startDate: '2026-07-22', endDate: '2026-07-22' } });
+    expect(req.status).toBe(201);
+    const approve = await call(`/v1/leave/requests/${req.json.id}/approve`, { method: 'POST', tenantId: tenantA, userId: USER_2, roles: ['hr.write'], body: {} });
+    expect(approve.status, JSON.stringify(approve.json)).toBe(409);
+    const message = String(approve.json?.message ?? approve.json?.error ?? '');
+    expect(message).toMatch(/locked/);
+    expect(message).toMatch(/regularizations/);
+    const day = await owner.query(`SELECT status, worked_minutes FROM attendance_days WHERE tenant_id=$1 AND employee_id=$2 AND day_date='2026-07-22'`, [tenantA, employeeA]);
+    expect(day.rows[0]).toEqual({ status: 'PRESENT', worked_minutes: 480 });
+    const request = await owner.query(`SELECT status FROM leave_requests WHERE tenant_id=$1 AND id=$2`, [tenantA, req.json.id]);
+    expect(request.rows[0].status).toBe('PENDING');
+    const ledger = await owner.query(`SELECT COALESCE(SUM(qty), 0) AS qty FROM leave_ledger WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3`, [tenantA, employeeA, typeId]);
+    expect(Number(ledger.rows[0].qty)).toBeCloseTo(1, 5);
+  });
   it('encashment pays out', async () => {
     // find earned type
     const types: any = await call('/v1/leave/types', { tenantId: tenantA, userId: USER_1, roles: ['hr.view'] });

@@ -1,4 +1,11 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type pg from 'pg';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { isUuid } from '../common/validation.js';
@@ -225,13 +232,42 @@ export class LeaveService {
         `SELECT COALESCE(SUM(qty),0) AS bal FROM leave_ledger WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3`,
         [context.tenantId, req.employee_id, req.leave_type_id]);
       if (Number(bal.rows[0]!.bal) < Number(req.days)) throw new BadRequestException('insufficient leave balance');
+      // The attendance days the leave covers, read BEFORE anything is written.
+      //
+      // WHY: a locked day is final - the database refuses to change it - so an
+      // approval that tried to write one came back as a 500 from the trigger
+      // and the approver was told nothing useful. A locked day is refused here
+      // as a 409 that names the dates and points at the regularisation path,
+      // which is where a locked day is corrected.
+      const existingDays = await client.query<{ day_date: string; locked_at: string | null }>(
+        `SELECT day_date, locked_at FROM attendance_days
+          WHERE tenant_id=$1 AND employee_id=$2 AND day_date BETWEEN $3::date AND $4::date`,
+        [context.tenantId, req.employee_id, req.start_date, req.end_date]);
+      const lockedDates = existingDays.rows
+        .filter((row) => row.locked_at !== null && row.locked_at !== undefined)
+        .map((row) => String(row.day_date));
+      if (lockedDates.length > 0) {
+        throw new ConflictException(
+          `attendance for ${lockedDates.join(', ')} is locked; correct it through ` +
+            'POST /v1/attendance/regularizations before approving this leave',
+        );
+      }
       // write attendance days PAID_LEAVE
+      //
+      // DO NOTHING, not DO UPDATE: an approval must never overwrite a day the
+      // employee actually worked. The old clause set the status to PAID_LEAVE
+      // on a day that already had PRESENT and 480 worked minutes - it turned
+      // a worked day into a paid-leave day and left the minutes behind, so the
+      // sheet said "paid leave" and the payroll paid the full day.
+      // A day that is already on the sheet is left exactly as it is, and the
+      // decision records which days those were.
+      const daysAlreadyOnSheet = existingDays.rows.map((row) => String(row.day_date));
       for (let d = new Date(req.start_date); d <= new Date(req.end_date); d.setUTCDate(d.getUTCDate() + 1)) {
         const dateStr = d.toISOString().slice(0, 10);
         await client.query(
           `INSERT INTO attendance_days (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version, computed_at)
            VALUES ($1,$2,$3,'PAID_LEAVE',0,0,'leave',now())
-           ON CONFLICT (tenant_id, employee_id, day_date) DO UPDATE SET status='PAID_LEAVE'`,
+           ON CONFLICT (tenant_id, employee_id, day_date) DO NOTHING`,
           [context.tenantId, req.employee_id, dateStr],
         );
       }
@@ -267,12 +303,22 @@ export class LeaveService {
           endDate: String(req.end_date),
           decidedBy: context.userId,
           decisionNote: note || null,
+          // The days the sheet already carried and the approval therefore did
+          // NOT touch. A decision that silently keeps a worked day as it is
+          // has to say so, or the reader assumes the whole range became leave.
+          attendanceDaysAlreadyOnSheet: daysAlreadyOnSheet,
         },
       });
-      return { request: updated.rows[0]!, employeeName: who.employeeName, leaveTypeName: who.leaveTypeName, reason: note || null };
+      return {
+        request: updated.rows[0]!,
+        employeeName: who.employeeName,
+        leaveTypeName: who.leaveTypeName,
+        reason: note || null,
+        attendanceDaysAlreadyOnSheet: daysAlreadyOnSheet,
+      };
     });
     await this.notifyDecided(context, decided, 'APPROVED');
-    return decided.request;
+    return { ...decided.request, attendanceDaysAlreadyOnSheet: decided.attendanceDaysAlreadyOnSheet };
   }
 
   async rejectRequest(context: TenantContext, id: string, body: any): Promise<unknown> {
@@ -396,12 +442,31 @@ export class LeaveService {
       const params: any[] = [context.tenantId];
       if (leaveTypeId) { typeQuery += ` AND id=$2`; params.push(leaveTypeId); }
       const types = await client.query(typeQuery, params);
+      // ORDER BY id: the employees are locked in this order below, and two
+      // concurrent accruals that lock them in different orders would deadlock.
       let empQuery = `SELECT id, date_of_joining FROM employees WHERE tenant_id=$1`;
       const eparams: any[] = [context.tenantId];
       if (employeeId) { empQuery += ` AND id=$2`; eparams.push(employeeId); }
+      empQuery += ` ORDER BY id`;
       const emps = await client.query(empQuery, eparams);
       let granted = 0;
+      // Credits that were NOT made because the same credit already exists.
+      // They are counted, not hidden: a caller that asked for an accrual and
+      // got nothing has to be able to see that the day was already credited.
+      let skipped = 0;
       for (const emp of emps.rows) {
+        // LOCK the employee for the rest of the transaction.
+        //
+        // WHY: the accrual has no unique key to lean on - the ledger row has a
+        // NULL reference_id, and the ledger is append-only, so a second call
+        // with the same body used to credit the balance a second time. Two
+        // concurrent accruals were worse: both saw no row, both inserted.
+        // The row lock serialises them, and the existence check below turns
+        // the second one into a no-op.
+        await client.query(
+          `SELECT id FROM employees WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+          [context.tenantId, emp.id],
+        );
         for (const t of types.rows) {
           if (freqFilter && t.accrual_frequency !== freqFilter) continue;
           if (!t.annual_quota) continue;
@@ -413,6 +478,18 @@ export class LeaveService {
           if (t.accrual_frequency === 'MONTHLY') qty = qty / 12;
           else if (t.accrual_frequency === 'QUARTERLY') qty = qty / 4;
           if (qty <= 0) continue;
+          // Already credited for this employee, this leave type and this day?
+          const already = await client.query(
+            `SELECT id FROM leave_ledger
+              WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3
+                AND day_date=$4::date AND reference_type='ACCRUAL'
+              LIMIT 1`,
+            [context.tenantId, emp.id, t.id, asOf],
+          );
+          if (already.rows.length > 0) {
+            skipped++;
+            continue;
+          }
           await client.query(
             `INSERT INTO leave_ledger (tenant_id, employee_id, leave_type_id, day_date, qty, reference_type, reference_id, note)
              VALUES ($1,$2,$3,$4,$5,'ACCRUAL',NULL,$6)`,
@@ -427,9 +504,9 @@ export class LeaveService {
         action: 'leave.accrued',
         entity: 'leave_accrual',
         entityId: null,
-        after: { granted, frequency: freqFilter ?? null, leaveTypeId: leaveTypeId ?? null, employeeId: employeeId ?? null, asOf },
+        after: { granted, skipped, frequency: freqFilter ?? null, leaveTypeId: leaveTypeId ?? null, employeeId: employeeId ?? null, asOf },
       });
-      return { granted };
+      return { granted, skipped };
     });
   }
 
@@ -440,11 +517,36 @@ export class LeaveService {
     const nextStart = `${toYear}-01-01`;
     return this.db.withTenant(context.tenantId, async (client) => {
       const types = await client.query(`SELECT * FROM leave_types WHERE tenant_id=$1`, [context.tenantId]);
-      const emps = await client.query(`SELECT id FROM employees WHERE tenant_id=$1`, [context.tenantId]);
+      // ORDER BY id: the employees are locked in this order below (see accrue).
+      const emps = await client.query(`SELECT id FROM employees WHERE tenant_id=$1 ORDER BY id`, [context.tenantId]);
       let processed = 0;
+      // Carry-forward credits that were NOT made because the same carry
+      // already exists - counted, not hidden.
+      let skipped = 0;
       for (const emp of emps.rows) {
+        // The employee row is locked for the rest of the transaction: the
+        // carry-forward has no unique key to lean on (the ledger row carries a
+        // NULL reference_id), so without the lock two runs could both decide
+        // that the balance is still there and both credit it.
+        await client.query(
+          `SELECT id FROM employees WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+          [context.tenantId, emp.id],
+        );
         for (const t of types.rows) {
           if (!t.carry_forward) continue;
+          // Already carried forward for this employee and leave type? The
+          // credit for a year is made once; a second run must not repeat it.
+          const already = await client.query(
+            `SELECT id FROM leave_ledger
+              WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3
+                AND day_date=$4::date AND reference_type='CARRY_FORWARD'
+              LIMIT 1`,
+            [context.tenantId, emp.id, t.id, nextStart],
+          );
+          if (already.rows.length > 0) {
+            skipped++;
+            continue;
+          }
           const bal = await client.query<{ bal: string }>(
             `SELECT COALESCE(SUM(qty),0) AS bal FROM leave_ledger WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3 AND day_date <= $4::date`,
             [context.tenantId, emp.id, t.id, cutoff]);
@@ -475,9 +577,9 @@ export class LeaveService {
         action: 'leave.carry_forward',
         entity: 'leave_accrual',
         entityId: null,
-        after: { processed, fromYear, toYear },
+        after: { processed, skipped, fromYear, toYear },
       });
-      return { processed };
+      return { processed, skipped };
     });
   }
 

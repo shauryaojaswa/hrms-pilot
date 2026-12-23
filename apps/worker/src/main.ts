@@ -91,6 +91,17 @@ interface JobPayload {
   chunkSize?: number;
   runKind?: JobRunKind;
   settlementInputs?: JobSettlementInput[];
+  /**
+   * The policy the run must be computed with.
+   *
+   * WHY this is in the payload: the API's own paths (the `?sync=true` run and
+   * the preview) apply the tenant's EFFECTIVE policy, so a queued job that
+   * carried no policy computed a DIFFERENT payroll for the same request - the
+   * same month paid two different amounts depending on which path asked. The
+   * payload carries the effective policy the API resolved; a hand-made job
+   * without one still works and falls back to DEFAULT_POLICY.
+   */
+  policy?: Partial<PayrollPolicy>;
 }
 
 class WorkerDatabase {
@@ -304,6 +315,10 @@ async function runPayrollJob(
     let chunkSize = payload.chunkSize ?? config.chunkSize;
     let runKind: JobRunKind | undefined = payload.runKind;
     const settlementInputs: JobSettlementInput[] = payload.settlementInputs ?? [];
+    // The policy this run is computed with: the house defaults, overridden by
+    // the policy the API resolved and enqueued with the job. A payload without
+    // one (a hand-made job) falls back to the defaults, exactly as before.
+    const policy: PayrollPolicy = { ...DEFAULT_POLICY, ...(payload.policy ?? {}) };
 
     if (runId) {
       const run = await client.query<{
@@ -364,19 +379,43 @@ async function runPayrollJob(
     }
 
     if (!runId) {
-      const periodRow = await client.query<{ id: string }>(
+      // The period row is IMMUTABLE once created.
+      //
+      // WHY: the period is the frame every money row of the month hangs on,
+      // and a run that has already been computed against one range must not
+      // find the frame moved under it. The old clause (`DO UPDATE SET
+      // start_date = EXCLUDED.start_date`) rewrote the stored start date
+      // under a locked run - and only the start date, so the API and the
+      // worker could end up disagreeing about the same month.
+      //
+      // The SAME clause lives in apps/api/src/payroll/payroll.service.ts:
+      // two writers, one rule. A test reads both files and compares the
+      // text, so they cannot drift apart again.
+      const periodYear = Number(periodStart.slice(0, 4));
+      const periodMonth = Number(periodStart.slice(5, 7));
+      await client.query(
         `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (tenant_id, year, month) DO UPDATE SET start_date = EXCLUDED.start_date
-         RETURNING id`,
-        [
-          tenantId,
-          Number(periodStart.slice(0, 4)),
-          Number(periodStart.slice(5, 7)),
-          periodStart,
-          periodEnd,
-        ],
+         ON CONFLICT (tenant_id, year, month) DO NOTHING`,
+        [tenantId, periodYear, periodMonth, periodStart, periodEnd],
       );
+      const periodRow = await client.query<{ id: string; start_date: string; end_date: string }>(
+        `SELECT id, start_date, end_date FROM payroll_periods
+          WHERE tenant_id = $1 AND year = $2 AND month = $3`,
+        [tenantId, periodYear, periodMonth],
+      );
+      const storedPeriod = periodRow.rows[0]!;
+      // The STORED range wins. A second period in the same month is refused
+      // out loud rather than silently replacing the first one - the request's
+      // dates are never used while the row holds others, and the stored ones
+      // are never rewritten.
+      if (storedPeriod.start_date !== periodStart || storedPeriod.end_date !== periodEnd) {
+        throw new Error(
+          `payroll period ${periodYear}-${String(periodMonth).padStart(2, '0')} already exists with ` +
+            `${storedPeriod.start_date}..${storedPeriod.end_date}; this request asks for ` +
+            `${periodStart}..${periodEnd} - a second period in the same month is not supported yet`,
+        );
+      }
       if (!entityId) {
         const entity = await client.query<{ id: string }>(
           `SELECT id FROM legal_entities WHERE tenant_id = $1 ORDER BY created_at LIMIT 1`,
@@ -385,7 +424,7 @@ async function runPayrollJob(
         entityId = entity.rows[0]?.id;
         if (!entityId) throw new Error('no legal entity configured for this tenant');
       }
-      periodId = periodRow.rows[0]!.id;
+      periodId = storedPeriod.id;
       runId = await createRunRow({
         client,
         tenantId,
@@ -447,7 +486,7 @@ async function runPayrollJob(
       const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
         snapshot,
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        policy: DEFAULT_POLICY,
+        policy,
         rulePacks: packs,
         runKind,
       }));
@@ -466,7 +505,10 @@ async function runPayrollJob(
       const manifest = {
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
         entityId,
-        policy: null,
+        // The policy the money was actually computed with. It used to be
+        // `null`, which made the manifest a lie: the run record said "no
+        // policy" while the engine had applied one.
+        policy,
         rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
         engineVersion: '0.2.0',
         runKind: runKind ?? 'REGULAR',
@@ -554,7 +596,7 @@ async function runPayrollJob(
     const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
       snapshot,
       period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-      policy: DEFAULT_POLICY,
+      policy,
       rulePacks: packs,
       runKind,
     }));
@@ -666,7 +708,7 @@ async function runPayrollJob(
       const allInputs: ComputeInput[] = allSnapshots.map((snapshot) => ({
         snapshot,
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        policy: DEFAULT_POLICY,
+        policy,
         rulePacks: allPacks,
         runKind,
       }));
@@ -675,7 +717,9 @@ async function runPayrollJob(
       const manifest = {
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
         entityId,
-        policy: null,
+        // The policy the money was actually computed with (see the manifest
+        // note above).
+        policy,
         rulePacks: allPacks.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
         engineVersion: '0.2.0',
         runKind: runKind ?? 'REGULAR',

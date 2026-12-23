@@ -97,9 +97,13 @@ export class ValidationService {
         : { rows: [] as any[] };
 
       // attendance
+      //
+      // locked_at comes along because the report has to be able to say
+      // whether the period's attendance is FINAL. A sheet that is still open
+      // can still change, and a payroll over it is a payroll over a guess.
       const attendance = empIds.length
-        ? await client.query<{ employee_id: string; day_date: string }>(
-            `SELECT employee_id, day_date FROM attendance_days
+        ? await client.query<{ employee_id: string; day_date: string; locked_at: string | null }>(
+            `SELECT employee_id, day_date, locked_at FROM attendance_days
               WHERE employee_id = ANY($1::uuid[]) AND day_date BETWEEN $2::date AND $3::date`,
             [empIds, start, end],
           )
@@ -156,10 +160,19 @@ export class ValidationService {
         versionsByEmp.set(v.employee_id, list);
       }
       const attendanceByEmp = new Map<string, Set<string>>();
+      // The days of each employee whose sheet row says it is LOCKED. A day
+      // that is not on the sheet at all is not locked either - there is
+      // nothing there to lock.
+      const lockedDaysByEmp = new Map<string, Set<string>>();
       for (const a of attendance.rows) {
         const set = attendanceByEmp.get(a.employee_id) ?? new Set<string>();
         set.add(String(a.day_date));
         attendanceByEmp.set(a.employee_id, set);
+        if (a.locked_at !== null && a.locked_at !== undefined) {
+          const locked = lockedDaysByEmp.get(a.employee_id) ?? new Set<string>();
+          locked.add(String(a.day_date));
+          lockedDaysByEmp.set(a.employee_id, locked);
+        }
       }
       const bankSet = new Set(bankAccounts.rows.map((r) => r.employee_id));
       const tdsSet = new Set(tds.rows.map((r) => r.employee_id));
@@ -179,6 +192,11 @@ export class ValidationService {
 
       let readyCount = 0;
       const blockersByEmp = new Map<string, number>();
+      // The period's attendance, counted: every in-service day of every
+      // in-service employee, and how many of them carry a lock. The period is
+      // locked only when the two are the same.
+      let inServiceDayTotal = 0;
+      let lockedInServiceDayTotal = 0;
 
       for (const emp of employees.rows) {
         const versions = versionsByEmp.get(emp.id) ?? [];
@@ -225,6 +243,10 @@ export class ValidationService {
         });
         const carried = attendanceByEmp.get(emp.id) ?? new Set<string>();
         const inServiceCarried = [...carried].filter((d) => serviceDays.includes(d));
+        // The lock state of the period, counted per employee.
+        const lockedDays = lockedDaysByEmp.get(emp.id) ?? new Set<string>();
+        inServiceDayTotal += serviceDays.length;
+        lockedInServiceDayTotal += serviceDays.filter((d) => lockedDays.has(d)).length;
         if (serviceDays.length > 0 && inServiceCarried.length === 0) {
           findings.push({
             employeeId: emp.id,
@@ -407,12 +429,30 @@ export class ValidationService {
         byFinding[f.code] = (byFinding[f.code] ?? 0) + 1;
       }
 
+      // Is the period's attendance FINAL?
+      //
+      // True only when EVERY in-service day of EVERY in-service employee
+      // carries a lock. A day that is missing from the sheet is not locked
+      // either, so a tenant with an incomplete sheet is never "locked".
+      const attendanceLocked =
+        inServiceDayTotal > 0 && lockedInServiceDayTotal === inServiceDayTotal;
+
+      // WHY there is NO finding for an unlocked period:
+      //
+      // the findings list is what stands between a tenant and its payroll, so
+      // turning "the sheet is still open" into a finding would block every
+      // run of every tenant whose attendance is not locked yet - a gate
+      // nobody asked for, enforced over the whole payroll suite. The lock
+      // state belongs in the SUMMARY, where the reader sees it next to the
+      // numbers it belongs to; it becomes a gate in its own step, when there
+      // is a way to say what "not locked" is worth.
       const summary = {
         period,
         employeeCount: employees.rows.length,
         readyCount: ready,
         notReadyCount: employees.rows.length - ready,
         byFinding,
+        attendanceLocked,
       };
 
       // store report
