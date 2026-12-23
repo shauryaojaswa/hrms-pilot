@@ -1,7 +1,49 @@
-# Verification run - 23 December 2026
+# Verification run - 23 December 2026 (updated 24 December 2026)
 
 Every number here is what a command printed in this working tree. Nothing is a
 remembered figure. Where a gate was not run, it says so and says why.
+
+## Multi-company cycle 2 (24 Dec 2026, commits through `8c17e04`)
+
+All subagents ran on `opencode-go/subq-savant-1.4-free`. The lead re-ran every gate below on the
+committed working tree (no subagent running) after applying local migrations through `0090`.
+
+| Gate | Command | Result |
+|---|---|---|
+| Typecheck (project references) | `npx tsc -b --pretty` | exit 0 |
+| Typecheck (`npm run typecheck`) | `npm run typecheck` | exit 0 |
+| Typecheck (web) | `npm run typecheck:web` | exit 0 |
+| Typecheck (e2e) | `npm run typecheck:e2e` | exit 0 |
+| **FULL local test suite (all packages, `apps/api/test`, and `apps/api/src/**/test`)** | `npx vitest run` | **188 test files passed (188), 1723 tests passed (1723), 0 failed, exit 0** (185.16 s) |
+| Tenant isolation + RLS proof | `npm run db:verify` | **274 checks, 0 failures** (81 tenant-scoped tables, expected 81; through migration `0090`) |
+| Migration lint (squawk) | `npm run db:lint` | **0 new findings** (251 baseline unchanged; no `--write-baseline` used) |
+
+Browser journeys run locally by the lead (each passed on its run; see individual rows — the full
+Playwright suite also ran in CI and passed on `d7d5ef6`, `d0bd57b`, `e056bfa`, `008edd1` and `4b6f4de`,
+each with **13/13 non-Deploy CI jobs green**; only `Deploy (OIDC)` fails, on expired AWS credentials):
+
+| Playwright spec(s) | Result |
+|---|---|
+| `multi-company-gate.spec.ts` (operator 3-company switch; manual + Excel onboarding isolated; 3 companies on calendar/anchor-21/anchor-5 cycles: compute -> creator approval 400 maker-checker -> 2nd-user approve -> lock -> non-DRAFT XLSX/PDF) | **3/3 passed** locally (49.8 s) and in CI on `d7d5ef6`+ |
+| `payroll-cycle-setup.spec.ts` (fixed Next route-announcer `role=alert` collision in `d0bd57b`; CI 13/13 green from `d0bd57b` onward) | **1/1 passed** locally and in CI |
+| `payroll-period-picker.spec.ts` (New run wizard `Stored period (optional)` fills dates/FY by `period_key`; manual edit still works) | **1/1 passed** locally |
+| `payroll.spec.ts` + `payslip.spec.ts` re-run after wizard picker edit (`--workers=2`) | **2/2 passed** (46.8 s) |
+| `salary-import-ui.spec.ts` (`/employees/import-salary` preview, commit, re-preview all Unchanged and 0 new salary versions) | **1/1 passed** locally |
+| `payable-days-derivation.spec.ts` (31-day month, 1 LOP -> basis `29` vs calendar `31`/`30` on run page) | **1/1 passed** locally |
+| `run-exports.spec.ts`, `payslip.spec.ts`, `salary-components.spec.ts` | all **passed** locally |
+
+### Defects found and fixed during this cycle's verification (worth knowing)
+- **Anonymous IP rate-limit pool applied to authenticated session endpoints (`d7d5ef6`):** `GET /v1/auth/tenants`
+  shared the 60/min per-IP sign-in bucket. Now `checkAnonymous` limits only `PRE_IDENTITY_AUTH_PATHS`; `tenants`/`me`/
+  `switch-tenant` limit per verified tenant+user (`16/16` rate-limit tests pass, existing test untouched).
+- **`AuthModule` missing explicit `OperatorModule` import (`8c17e04`):** two test modules under
+  `apps/api/src/{manager,notifications}/test/` (not matched by CI's `apps/api/test` path filter) import `AuthModule`
+  without `OperatorModule`, so Nest boot DI failed in `beforeAll` and killed 2 vitest fork workers. `AuthModule` now
+  imports `OperatorModule` explicitly. Tests unchanged; both suites pass 13/13 and full local `vitest run` is 188/188.
+  CI `DB verify` test command now includes `apps/api/src` so those files are no longer skipped in CI (`8c17e04` CI
+  run was still in progress at time of writing — verify with `gh run list` for its final status).
+
+---
 
 ## The full local suite (baseline, `5a1892c`, before this cycle's commits)
 
