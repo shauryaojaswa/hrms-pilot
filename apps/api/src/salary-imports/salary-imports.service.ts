@@ -48,7 +48,9 @@ import { writeAuditLog } from '../audit/audit-log.js';
 import { isDateString, ValidationError } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EmployeesService } from '../employees/employees.service.js';
+import { loadTenantPolicyForDate } from '../payroll/payroll-policy.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import { checkFixedInhand, type FixedInhandCheckResult } from './fixed-inhand.js';
 
 /** The largest workbook the preview will read, in bytes (same bound as §11). */
 const MAX_WORKBOOK_BYTES = 20 * 1024 * 1024;
@@ -151,6 +153,7 @@ const SALARY_COLUMNS: readonly SalaryColumn[] = [
 /** The columns that name the employee - tried in this order. */
 const CODE_HEADERS: readonly string[] = [
   'emp code',
+  'update emp code',
   'employee code',
   'empcode',
   'employee id',
@@ -175,6 +178,8 @@ interface HeaderLayout {
   effectiveDateColumn: number | null;
   /** The effective-date column's header, for an issue that names it. */
   effectiveDateHeader: string | null;
+  /** `Fixed Inhand` is a CHECK, never a component: its column index, or null. */
+  fixedInhandColumn: number | null;
   columns: MappedColumn[];
 }
 
@@ -274,11 +279,24 @@ export class SalaryImportsService {
       // This company's employees, by code. RLS already narrows the read to
       // the tenant; the code is the ONLY identity this lane trusts - it never
       // guesses an employee from a name.
-      const employees = await client.query<{ id: string; employee_code: string; full_name: string }>(
-        `SELECT id, employee_code, full_name FROM employees WHERE tenant_id = $1`,
+      const employees = await client.query<{
+        id: string;
+        employee_code: string;
+        full_name: string;
+        gender: string | null;
+        date_of_birth: string | null;
+        statutory_flags: Record<string, unknown> | null;
+        state_code: string | null;
+      }>(
+        `SELECT e.id, e.employee_code, e.full_name, e.gender, e.date_of_birth::text AS date_of_birth,
+                e.statutory_flags, l.state_code
+           FROM employees e
+           LEFT JOIN work_locations l ON l.tenant_id = e.tenant_id AND l.id = e.location_id
+          WHERE e.tenant_id = $1`,
         [context.tenantId],
       );
       const employeeByCode = new Map(employees.rows.map((row) => [row.employee_code, row]));
+      const policy = await loadTenantPolicyForDate(client, context.tenantId, mappings.validFrom!);
 
       // A code that appears twice in the file is a decision for a person:
       // both rows are kept and both are reported, never "the last one wins".
@@ -314,8 +332,70 @@ export class SalaryImportsService {
           defaultValidFrom: mappings.validFrom!,
         });
         issues.push(...result.issues);
-        if (result.row) staged.push(result.row);
+        if (result.row) {
+          // `Fixed Inhand` check (O5): compared and reported, NEVER stored
+          // inside `components.monthly` and never changing an amount.
+          const fiCol = layout.fixedInhandColumn;
+          if (fiCol !== null && result.row.outcome !== 'REJECT') {
+            const parsedFi = parseMoneyCell(cells[fiCol]?.raw ?? null);
+            if (parsedFi.status !== 'EMPTY') {
+              const rowNumber = layout.headerIndex + index + 2;
+              const fiMeta = result.row.employeeCode
+                ? employeeByCode.get(result.row.employeeCode)
+                : undefined;
+              const monthlyForCheck =
+                (result.row.data.components as { monthly?: Record<string, string> } | undefined)?.monthly ?? {};
+              const defs = (result.row.data.components as { components?: import('@hrms/payroll-engine').ComponentDef[] } | undefined)?.components ?? [];
+              let check: FixedInhandCheckResult | null = null;
+              if (parsedFi.status === 'INVALID' || parsedFi.paise === null) {
+                check = {
+                  status: 'UNVERIFIED',
+                  statedPaise: '0',
+                  computedNetPaise: null,
+                  differencePaise: null,
+                  tolerancePaise: '100',
+                  note: 'the Fixed Inhand cell is not a readable rupee amount',
+                };
+              } else {
+                check = checkFixedInhand({
+                  statedPaise: parsedFi.paise,
+                  monthly: monthlyForCheck,
+                  components: defs,
+                  policy,
+                  statutory: {
+                    flags: fiMeta?.statutory_flags ?? null,
+                    gender: fiMeta?.gender ?? null,
+                    dateOfBirth: fiMeta?.date_of_birth ?? null,
+                    stateCode: fiMeta?.state_code ?? null,
+                  },
+                  validFrom: String(result.row.data.validFrom ?? mappings.validFrom),
+                });
+              }
+              result.row.data.fixedInhand = check;
+              if (check.status === 'DIFFERS') {
+                issues.push({
+                  sheet: sheet.name,
+                  row: rowNumber,
+                  column: 'Fixed Inhand',
+                  code: 'FIXED_INHAND_DIFFERS',
+                  message:
+                    'The sheet\u2019s Fixed Inhand figure differs from the computed full-payable-days net beyond the ₹1 rounding tolerance. It is a check only and was never added as a component; open the row\u2019s fixedInhand field to compare.',
+                });
+              }
+            }
+          }
+          staged.push(result.row);
+        }
       });
+
+      const fixedInhandSummary = { present: layout.fixedInhandColumn !== null, matched: 0, differed: 0, unverified: 0 };
+      for (const r of staged) {
+        const fi = r.data.fixedInhand as FixedInhandCheckResult | undefined;
+        if (!fi) continue;
+        if (fi.status === 'MATCH') fixedInhandSummary.matched += 1;
+        else if (fi.status === 'DIFFERS') fixedInhandSummary.differed += 1;
+        else fixedInhandSummary.unverified += 1;
+      }
 
       const counts = countsOf(staged);
       const created = await client.query<{ id: string }>(
@@ -341,6 +421,7 @@ export class SalaryImportsService {
               headerRow: layout.headerIndex + 1,
               rows: dataRows.length,
               mappedColumns: layout.columns.length,
+              fixedInhand: fixedInhandSummary,
             },
           ]),
           JSON.stringify(issues),
@@ -391,6 +472,7 @@ export class SalaryImportsService {
         sheet: { name: sheet.name, headerRow: layout.headerIndex + 1 },
         validFrom: mappings.validFrom,
         counts,
+        fixedInhand: fixedInhandSummary,
         issues: issues.slice(0, ROW_PAGE_LIMIT),
         rows: staged.slice(0, ROW_PAGE_LIMIT).map(responseRow),
       };
@@ -679,6 +761,7 @@ function findHeaderLayout(sheet: WorkbookSheet): HeaderLayout | null {
       effectiveDateColumn: effectiveDateColumn >= 0 ? effectiveDateColumn : null,
       effectiveDateHeader:
         effectiveDateColumn >= 0 ? (headers[effectiveDateColumn] ?? null) : null,
+      fixedInhandColumn: headers.includes('fixed inhand') ? headers.indexOf('fixed inhand') : null,
       columns,
     };
   }
@@ -988,6 +1071,7 @@ function responseRow(row: StagedRow): Record<string, unknown> {
     validFrom: row.data.validFrom,
     ctcPaise: row.data.ctcPaise,
     monthly: components?.monthly,
+    fixedInhand: row.data.fixedInhand ?? null,
   };
 }
 
@@ -1010,6 +1094,7 @@ function responseRowDb(row: {
     reason: row.reason,
     employeeId: row.employee_id,
     salaryVersionId: row.data?.salaryVersionId ?? null,
+    fixedInhand: row.data?.fixedInhand ?? null,
   };
 }
 
