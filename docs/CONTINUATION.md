@@ -39,12 +39,8 @@ and `pages` + `ui-axe` + `ui-overflow` on the earlier new routes). Latest CI run
 finishing at time of writing — check `gh run list` for `f07d0b4` before claiming CI green; `Deploy (OIDC)` still
 fails on expired AWS credentials (expected until owner runs `aws login`).
 
-**In flight under free subagents (do NOT treat as landed until re-run and committed):**
-1. Leave opening balances with maker-checker (`0090` migration, `leave_opening_imports` + rows) and company
-   monthly credit rule (1.25 PL / 1 CL) via `tenant_settings` + concurrency-safe idempotent accrual +
-   opening/credit/availed/closing breakdown. That lane alone applies migrations (`verify-rls.mjs` 79 -> +N).
-2. Stored-period picker in the New run wizard on `apps/web/src/app/payroll/page.tsx` plus
-   `apps/web/e2e/payroll-period-picker.spec.ts` (subagent writes and typechecks only; lead runs Playwright).
+**No subagent lanes are running now.** All delegated lanes through `008edd1` were independently re-run by the lead and pushed. Leave opening balances maker-checker (`0090`, 81 tenant tables) and monthly credit rule, and the stored-period picker in the New run wizard (`e056bfa`), have all landed.
+**Next free migration number: `0091`** (verify `ls db/migrations` first). Remaining expand/contract step: a later **CONTRACT** migration dropping legacy `UNIQUE (tenant_id, year, month)` on `payroll_periods` ONLY after verifying no code path uses `(tenant_id, year, month)` for identity (ADR-022) — that unblocks storing two windows both starting in the same calendar month.
 
 **Latest verified landings after the table above (24 Dec, commits on `origin/main`):**
 - `65904f1` O7 Model A `payroll_cycles` + `period_key` + `periodCredit` (migrations `0087`/`0088`); `da16e86` `/setup/payroll-cycle` UI; ADR-022 in `36d9c2b`.
