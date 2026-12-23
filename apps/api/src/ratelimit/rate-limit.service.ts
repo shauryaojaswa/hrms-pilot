@@ -64,6 +64,29 @@ export const DEFAULT_LIMITS: Record<string, number> = {
 
 export type Bucket = keyof typeof DEFAULT_LIMITS;
 
+/**
+ * The ONLY `/v1/auth` endpoints that are genuinely pre-identity (no session
+ * yet) and must be counted by IP before guards run. `/v1/auth/tenants`,
+ * `/v1/auth/me` and `/v1/auth/switch-tenant` REQUIRE an identity — counting
+ * them on a shared per-IP sign-in budget meant 200 colleagues behind one
+ * office NAT (or parallel suites from 127.0.0.1) shared one 60/min pool and
+ * throttled ordinary company-switcher loads. Those session endpoints are
+ * limited per verified tenant+user in `AuthController` after identity is
+ * resolved, so this pool is never drained by authenticated browsing.
+ */
+export const PRE_IDENTITY_AUTH_PATHS = new Set([
+  '/v1/auth/config',
+  '/v1/auth/callback',
+  '/v1/auth/join',
+  '/v1/auth/self-signup',
+  '/v1/auth/logout',
+]);
+
+export function isPreIdentityAuthPath(path: unknown): boolean {
+  const clean = String(path ?? '').split('?')[0]!.toLowerCase().replace(/\/+$/, '');
+  return PRE_IDENTITY_AUTH_PATHS.has(clean);
+}
+
 export interface RateLimitDecision {
   allowed: boolean;
   bucket: string;
@@ -222,13 +245,13 @@ export class RateLimitService {
   }
 
   /**
-   * Check a request whose identity is NOT yet known: the sign-in paths.
-   * Keyed by IP only, and the IP is the socket's address - never a header,
-   * because a header is whatever the caller typed.
+   * Check a genuinely pre-identity auth request (sign-in/config/callback/
+   * invite-join) by IP only. Authenticated session endpoints return null here
+   * and are limited per verified user by `AuthController`.
    */
   async checkAnonymous(ip: string, path: unknown, method: unknown): Promise<RateLimitDecision | null> {
     const bucket = classifyRequest(path, method);
-    if (bucket !== 'auth') return null;
+    if (bucket !== 'auth' || !isPreIdentityAuthPath(path)) return null;
     const limit = this.defaultLimit(bucket);
     return this.count(null, bucket, `ip:${ip}`, limit);
   }

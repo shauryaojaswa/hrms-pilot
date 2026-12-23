@@ -5,11 +5,12 @@
  * stopped before 20 MB is read into memory, and before the tenant guard has
  * done any database work.
  *
- * It handles exactly one thing: the SIGN-IN paths, which have no verified
- * identity yet and are the ones worth attacking. Everything else is limited
- * after the tenant guard has resolved a verified identity - see
- * `RateLimitService.checkVerified` - because a limit keyed on a header is not
- * a limit in production.
+ * It handles exactly one thing: the PRE-IDENTITY public auth paths
+ * (`PRE_IDENTITY_AUTH_PATHS` — config, OIDC callback, invite join), which have
+ * no verified identity yet and are the ones worth attacking. Authenticated
+ * session endpoints (`/v1/auth/tenants`, `/me`, `/switch-tenant`) are NOT here:
+ * they are limited per verified user in `AuthController`, and everything under
+ * `TenantGuard` is limited after a verified identity — see `checkVerified`.
  *
  * The IP is the CLIENT's address. The API is only reachable through the
  * load balancer (its security group accepts the ALB and nothing else), and

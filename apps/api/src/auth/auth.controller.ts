@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpException,
   Post,
   Query,
   Req,
@@ -13,6 +14,8 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { RateLimitService } from '../ratelimit/rate-limit.service.js';
+import type { TenantContext } from '../tenancy/tenant-context.js';
 import { loadCognitoConfig, type CognitoConfig } from './cognito-verifier.js';
 import { AuthService } from './auth.service.js';
 import {
@@ -63,7 +66,38 @@ export class AuthController {
     @Inject(InvitesService) private readonly invites: InvitesService,
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(OperatorService) private readonly operator: OperatorService,
+    @Inject(RateLimitService) private readonly limiter: RateLimitService,
   ) {}
+
+  /**
+   * Per-verified-user limit for session endpoints (`tenants`, `me`,
+   * `switch-tenant`). Keyed by tenant+user, never a shared office IP — one
+   * user opening many pages cannot throttle a colleague behind the same NAT,
+   * and a tenant's `feature_flags.rate_limits.auth` override still applies.
+   */
+  private async limitVerifiedSession(
+    req: Request,
+    ctx: { tenantId: string; userId: string },
+  ): Promise<void> {
+    const decision = await this.limiter.checkVerified(
+      { tenantId: ctx.tenantId, userId: ctx.userId } as TenantContext,
+      req.originalUrl ?? req.path,
+      req.method,
+    );
+    if (decision && !decision.allowed) {
+      req.res?.setHeader?.('Retry-After', String(decision.retryAfterSeconds));
+      throw new HttpException(
+        {
+          error: 'rate_limit_exceeded',
+          bucket: decision.bucket,
+          limit: decision.limit,
+          count: decision.count,
+          retryAfter: decision.retryAfterSeconds,
+        },
+        429,
+      );
+    }
+  }
 
   private cognitoConfig(): CognitoConfig {
     return loadCognitoConfig();
@@ -299,6 +333,7 @@ export class AuthController {
   }> {
     const ctx = await this.session.resolveFromCookie(req.header('cookie'));
     if (!ctx) throw new UnauthorizedException('no_session');
+    await this.limitVerifiedSession(req, ctx);
     // Who the person is, and what they are scoped to - server-authoritative,
     // so a screen can show a name and choose a shell without guessing. The
     // ROLES still come from the session (that is what the guard enforces);
@@ -342,6 +377,7 @@ export class AuthController {
   async tenants(@Req() req: Request): Promise<unknown> {
     const identity = await this.currentIdentity(req);
     if (!identity) throw new UnauthorizedException('no_session');
+    await this.limitVerifiedSession(req, identity);
 
     const operatorId = await this.operatorFor(req, identity);
     if (operatorId) {
@@ -405,6 +441,7 @@ export class AuthController {
   ): Promise<unknown> {
     const identity = await this.currentIdentity(req);
     if (!identity) throw new UnauthorizedException('no_session');
+    await this.limitVerifiedSession(req, identity);
 
     const target = String((body as { tenantId?: unknown } | null)?.tenantId ?? '').trim();
     if (!UUID.test(target)) throw new BadRequestException('tenantId must be a uuid');
