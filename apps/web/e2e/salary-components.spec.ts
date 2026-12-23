@@ -17,7 +17,7 @@ test('creating a component, refusing an unknown formula reference, and versionin
 
   await expect(page.getByRole('heading', { name: 'Salary components', exact: true })).toBeVisible();
   // Starter set is present.
-  await expect(page.getByRole('cell', { name: 'BASIC', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'BASIC', exact: true }).first()).toBeVisible();
 
   await page.getByLabel('Component code', { exact: true }).fill('LUNCH_ALLOWANCE');
   await page.getByLabel('Component label', { exact: true }).fill('Lunch allowance');
