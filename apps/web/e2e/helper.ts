@@ -181,7 +181,7 @@ export async function addSalaryVersion(page: Page, validFrom = '2026-04-01'): Pr
   // The employee's sections are TABS, and a tab that navigates is a link -
   // it changed from a button when the employee page became route-based. The
   // journey still asks for "the Salary section", which is what it means.
-  await page.getByRole('link', { name: 'Salary' }).click();
+  await page.getByRole('link', { name: 'Salary', exact: true }).click();
   await expect(page).toHaveURL(/\/salary/);
   await fillAndCheck(page, page.getByLabel('Valid from'), validFrom, 'Valid from');
   await fillAndCheck(page, page.getByLabel(/^CTC/), '240000', 'CTC');
