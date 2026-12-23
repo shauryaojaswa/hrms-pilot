@@ -37,6 +37,7 @@ import { PrivacyModule } from './privacy/privacy.module.js';
 import { ReconciliationModule } from './reconciliation/reconciliation.module.js';
 import { RateLimitModule } from './ratelimit/rate-limit.module.js';
 import { ReleaseModule } from './release/release.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
 import { RulePacksModule } from './rule-packs/rule-packs.module.js';
@@ -79,6 +80,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     ValidationModule,
     NotificationsModule,
     ReleaseModule,
+    ReportsModule,
     AuditModule,
     RateLimitModule,
     DocumentsModule,
