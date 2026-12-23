@@ -35,6 +35,7 @@
  */
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -56,12 +57,13 @@ import type {
   VerificationOutcome,
 } from '../verification/identity-verifier.js';
 import {
-  DOCUMENT_TYPE_LABELS,
-  isDocumentType,
+  isDocumentTypeCode,
   isVerifiableDocumentType,
-  type DocumentType,
+  readAppliesTo,
   type VerifiableDocumentType,
 } from './document-types.js';
+import { EMPLOYMENT_TYPES } from '../employees/employees.validation.js';
+import { isUuid } from '../common/validation.js';
 import {
   checkIdentifierFormat,
   identifierMatchKey as computeIdentifierMatchKey,
@@ -230,11 +232,10 @@ export class DocumentsService {
   }
 
   async saveRequirement(context: TenantContext, body: any): Promise<any> {
-    const documentType = String(body?.documentType ?? '').trim();
-    if (!isDocumentType(documentType)) {
-      throw new BadRequestException(`documentType must be one of the known document types`);
+    const documentType = String(body?.documentType ?? '').trim().toUpperCase();
+    if (!isDocumentTypeCode(documentType)) {
+      throw new BadRequestException('documentType must be an upper-case code like AADHAAR or CONTRACT');
     }
-    const label = String(body?.label ?? '').trim() || DOCUMENT_TYPE_LABELS[documentType as DocumentType];
     const required = body?.required === undefined ? true : body.required === true;
     const retentionMonths =
       body?.retentionMonths === undefined || body?.retentionMonths === null
@@ -243,7 +244,38 @@ export class DocumentsService {
     if (retentionMonths !== null && (!Number.isInteger(retentionMonths) || retentionMonths <= 0)) {
       throw new BadRequestException('retentionMonths must be a positive whole number of months');
     }
+    let appliesTo: Record<string, unknown>;
+    try {
+      appliesTo = readAppliesTo(body?.appliesTo);
+    } catch (error) {
+      throw new BadRequestException((error as Error).message);
+    }
+    // Narrow the arrays against real ids / employment types.
+    if (Array.isArray(appliesTo.employmentTypes)) {
+      for (const t of appliesTo.employmentTypes) {
+        if (!(EMPLOYMENT_TYPES as readonly string[]).includes(String(t))) {
+          throw new BadRequestException(`appliesTo.employmentTypes contains unknown employment type "${t}"`);
+        }
+      }
+    }
+    for (const key of ['locationIds', 'departmentIds'] as const) {
+      if (Array.isArray(appliesTo[key])) {
+        for (const id of appliesTo[key] as unknown[]) {
+          if (!isUuid(String(id))) throw new BadRequestException(`appliesTo.${key} must hold uuids`);
+        }
+      }
+    }
+    const labelInput = String(body?.label ?? '').trim();
     return this.db.withTenant(context.tenantId, async (client) => {
+      const typeRow = await client.query<{ label: string; active: boolean }>(
+        `SELECT label, active FROM document_types WHERE tenant_id = $1 AND code = $2`,
+        [context.tenantId, documentType],
+      );
+      if (typeRow.rows.length === 0 || !typeRow.rows[0]!.active) {
+        throw new BadRequestException('documentType is not an active document type for this company');
+      }
+      const label = labelInput || String(typeRow.rows[0]!.label);
+      if (label.length > 200) throw new BadRequestException('label must be 200 characters or fewer');
       const existing = await client.query(
         `SELECT id FROM document_requirements
           WHERE tenant_id = $1 AND document_type = $2 AND active`,
@@ -252,16 +284,16 @@ export class DocumentsService {
       const r = existing.rows.length
         ? await client.query(
             `UPDATE document_requirements
-                SET label = $3, required = $4, retention_months = $5, updated_at = now()
+                SET label = $3, required = $4, retention_months = $5, applies_to = $6::jsonb, updated_at = now()
               WHERE tenant_id = $1 AND id = $2
               RETURNING id, document_type, label, required, applies_to, retention_months, active, created_at`,
-            [context.tenantId, existing.rows[0].id, label, required, retentionMonths],
+            [context.tenantId, existing.rows[0].id, label, required, retentionMonths, JSON.stringify(appliesTo)],
           )
         : await client.query(
-            `INSERT INTO document_requirements (tenant_id, document_type, label, required, retention_months, created_by)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO document_requirements (tenant_id, document_type, label, required, retention_months, applies_to, created_by)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
              RETURNING id, document_type, label, required, applies_to, retention_months, active, created_at`,
-            [context.tenantId, documentType, label, required, retentionMonths, context.userId],
+            [context.tenantId, documentType, label, required, retentionMonths, JSON.stringify(appliesTo), context.userId],
           );
       await writeAuditLog(client, {
         tenantId: context.tenantId,
@@ -269,9 +301,117 @@ export class DocumentsService {
         action: 'documents.requirement.set',
         entity: 'document_requirement',
         entityId: r.rows[0].id,
-        after: { documentType, required, retentionMonths },
+        after: { documentType, label, required, retentionMonths, appliesTo },
       });
       return r.rows[0];
+    });
+  }
+
+  // ── the document vocabulary of the company (O6) ──────────────────────────
+
+  async listTypes(context: TenantContext, includeInactive = false): Promise<{ items: any[] }> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const r = await client.query(
+        `SELECT code, label, verifiable, active, is_standard, retention_months
+           FROM document_types
+          WHERE tenant_id = $1 ${includeInactive ? '' : 'AND active'}
+          ORDER BY is_standard DESC, code`,
+        [context.tenantId],
+      );
+      return { items: r.rows };
+    });
+  }
+
+  async createType(context: TenantContext, body: any): Promise<any> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('body must be an object');
+    }
+    const code = String(body.code ?? '').trim().toUpperCase();
+    if (!isDocumentTypeCode(code)) {
+      throw new BadRequestException('code must start with a letter and hold upper-case letters, digits or underscores (up to 64)');
+    }
+    const label = typeof body.label === 'string' ? body.label.trim() : '';
+    if (label.length === 0 || label.length > 200) {
+      throw new BadRequestException('label is required and must be 200 characters or fewer');
+    }
+    // Only AADHAAR and PAN may be verifiable: a company cannot invent an
+    // authority check nobody performs.
+    if (body.verifiable === true && code !== 'AADHAAR' && code !== 'PAN') {
+      throw new BadRequestException('a company-added document type cannot be marked verifiable');
+    }
+    const retentionMonths =
+      body.retentionMonths === undefined || body.retentionMonths === null ? null : Number(body.retentionMonths);
+    if (retentionMonths !== null && (!Number.isInteger(retentionMonths) || retentionMonths <= 0)) {
+      throw new BadRequestException('retentionMonths must be a positive whole number of months');
+    }
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const exists = await client.query(`SELECT 1 FROM document_types WHERE tenant_id = $1 AND code = $2`, [
+        context.tenantId,
+        code,
+      ]);
+      if (exists.rows.length > 0) throw new ConflictException(`document type "${code}" already exists`);
+      const inserted = await client.query(
+        `INSERT INTO document_types (tenant_id, code, label, verifiable, active, is_standard, retention_months, created_by)
+         VALUES ($1, $2, $3, false, true, false, $4, $5)
+         RETURNING code, label, verifiable, active, is_standard, retention_months`,
+        [context.tenantId, code, label, retentionMonths, context.userId],
+      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'documents.type.created',
+        entity: 'document_type',
+        after: { code, label, retentionMonths },
+      });
+      return inserted.rows[0];
+    });
+  }
+
+  async updateType(context: TenantContext, codeInput: string, body: any): Promise<any> {
+    const code = String(codeInput ?? '').trim().toUpperCase();
+    if (!isDocumentTypeCode(code)) throw new BadRequestException('invalid document type code');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('body must be an object');
+    }
+    if (body.code !== undefined && String(body.code).trim().toUpperCase() !== code) {
+      throw new BadRequestException('the code of a document type cannot be changed');
+    }
+    if (body.verifiable !== undefined) {
+      throw new BadRequestException('verifiable cannot be changed on a document type');
+    }
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const beforeRows = await client.query(
+        `SELECT code, label, verifiable, active, retention_months FROM document_types WHERE tenant_id = $1 AND code = $2`,
+        [context.tenantId, code],
+      );
+      if (beforeRows.rows.length === 0) throw new NotFoundException('document type not found');
+      const before = beforeRows.rows[0]!;
+      const label = body.label === undefined ? before.label : String(body.label).trim();
+      if (label.length === 0 || label.length > 200) {
+        throw new BadRequestException('label must be 1 to 200 characters');
+      }
+      const active = body.active === undefined ? before.active : body.active;
+      if (typeof active !== 'boolean') throw new BadRequestException('active must be a boolean');
+      const retentionMonths =
+        body.retentionMonths === undefined ? before.retention_months : body.retentionMonths === null ? null : Number(body.retentionMonths);
+      if (retentionMonths !== null && (!Number.isInteger(retentionMonths) || retentionMonths <= 0)) {
+        throw new BadRequestException('retentionMonths must be a positive whole number of months');
+      }
+      const updated = await client.query(
+        `UPDATE document_types SET label = $3, active = $4, retention_months = $5
+          WHERE tenant_id = $1 AND code = $2
+          RETURNING code, label, verifiable, active, is_standard, retention_months`,
+        [context.tenantId, code, label, active, retentionMonths],
+      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'documents.type.updated',
+        entity: 'document_type',
+        before: { label: before.label, active: before.active, retentionMonths: before.retention_months },
+        after: { code, label, active, retentionMonths },
+      });
+      return updated.rows[0];
     });
   }
 
@@ -368,9 +508,9 @@ export class DocumentsService {
     input: UploadInput,
     scope: 'TENANT' | 'EMPLOYEE' = 'TENANT',
   ): Promise<any> {
-    const documentType = String(input.documentType ?? '').trim();
-    if (!isDocumentType(documentType)) {
-      throw new BadRequestException('documentType must be one of the known document types');
+    const documentType = String(input.documentType ?? '').trim().toUpperCase();
+    if (!isDocumentTypeCode(documentType)) {
+      throw new BadRequestException('documentType must be an upper-case code like AADHAAR');
     }
     const body = input.body ?? Buffer.alloc(0);
     if (body.byteLength === 0) throw new BadRequestException('the file is empty');
@@ -427,6 +567,16 @@ export class DocumentsService {
         [context.tenantId, employeeId],
       );
       if (employee.rows.length === 0) throw new NotFoundException('employee not found');
+
+      // The company's own vocabulary decides which document types exist,
+      // not a hard-coded list of nine. A retired type cannot be uploaded.
+      const typeRow = await client.query<{ active: boolean }>(
+        `SELECT active FROM document_types WHERE tenant_id = $1 AND code = $2`,
+        [context.tenantId, documentType],
+      );
+      if (typeRow.rows.length === 0 || !typeRow.rows[0]!.active) {
+        throw new BadRequestException('documentType is not an active document type for this company');
+      }
 
       // 1. The row, first, as PENDING_UPLOAD.
       const inserted = await client.query(

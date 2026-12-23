@@ -43,20 +43,27 @@ switch between companies and onboard employees from the owner's own Excel files 
 | `d339f46` | 0083: a DRAFT may be saved with no date of joining; the assembler refuses it by name, and preflight/validation/leave report or refuse it instead of comparing against `'null'`/1970. |
 | `74b0858` | Import safety on real shapes: attendance workbooks refused by name of the attendance endpoint, duplicate UAN/PF/ESIC and PAN/UAN/near-match are NEEDS_DECISION, and a committed test reads the owner's real register from `REAL_DATA_DIR` (7 sheets, 311 rows, 110 without Aadhaar). |
 | `9274378` | The web company switcher, `/companies`, the sign-in company picker, and the 401 body-drain fix the accessibility run found. |
+| `fdb987c` / `9c938a5` | One-time entries API (`GET`/`POST`/`DELETE /v1/payroll/one-time-entries`, idempotent, duplicate-refusing, frozen once a run exists); the live missing-document report (`GET /v1/documents/missing` and `.csv`, per-reason counts, masked mobile, formula-safe audited CSV). |
+| `4e54ce3` + `9215c7d` | **O3 web - manual form on the company's field set.** Company-defined fields rendered by type/section, "Save as draft" (DRAFT, null DOB/gender/location, never an invented date or gender), duplicate-code dialog opening the existing employee, detail card grouped by section with retired values shown/cleared. Eight Playwright journeys in two specs pass, plus axe/overflow/pages. |
+| `bebb5bb` / `7cdb047` | `@hrms/tabular-export` (CSV/XLSX/PDF with formula safety, paise-as-number XLSX, Indian-grouped PDF money, and pinned timestamps so CSV, XLSX and PDF re-renders are byte-identical). Salary register per run (`/v1/payroll/runs/:id/register.{csv,xlsx,pdf}`): DRAFT until locked, final with company, period, run id, hash, finalizer and totals after lock, identical bytes on re-download, audited. **ADR-021**: corrections are supplementary runs only (never VOID a run with obligations); `salary_structures` kept. |
+| `9006475` | **O5/O9 engine + policy.** Engine `esiWageComponents` (configured ESI base with trace + `ESI_CONVENTION_BASE` warning) and `roundingReconciliation` (`BALANCE` default / `COMPONENT_SUM`, sum of lines = statement either way). Effective-dated `tenant_settings` key `payroll_policy` via `GET`/`PUT /v1/payroll/policy`, resolved once per run/preview into defaults + stored + request override and carried to the worker payload. |
+| `9154a5f` + `3b7bce0` | **O8 per-day salary report.** `/v1/payroll/runs/:id/per-day?view=rate\|day&format=json\|xlsx\|pdf\|csv` from frozen snapshots/lines/statements: rate view per component (monthly, monthly/divisor rate, basis & calendar payable days, LOP, earned), day view summing to statement gross to the exact paisa via an explicit `ROUNDING_RESIDUAL` row. |
+| `22ae45e` / `281e5e3` / `95de5c5` | CI fixes: full-month periods and attendance in four API/adversarial fixtures and a genuinely invalid `dateOfBirth` for the failed-create retry test (all of `apps/api/test` is run in CI's DB verify); Dockerfile copies/aliases `tabular-export`; e2e `createEmployee` picks gender explicitly (MH PT needs it); `ui-visual` login uses `snap()` so pixel diffs only run on `.platform` (win32). **CI on `95de5c5` is green on every job except `Deploy (OIDC)`** (expired AWS credentials). |
 
 **CI:** run `51297808905` (`4187c3b`) - 13 gates green, only `Deploy (OIDC)` red
 (the OIDC trust / IAM role is still not configured). Later runs were not read
 back one by one; `Deploy (OIDC)` remains the only known red gate.
 
-**In flight (not yet committed, do not treat as landed):** O3 - the manual
-onboarding form rendered from the company's field set.
+**In flight (not yet committed, do not treat as landed):** O11 reports API
+(subagent); O6 open document vocabulary (`document_types` per company,
+migration 0084, `applies_to`).
 
-**Next, in order:** O5 (component catalogue, per-employee salary import,
-one-time entries); O6 (per-company document checklist, bulk upload, the
-missing-document report with Excel/PDF/CSV download); O8 (attendance summary
-shape, leave upload, per-day salary); O9 (the owner's conventions as
-configuration); O10 (finalize + XLSX/PDF); O11 (reports); O7's web side and the
-payroll page's attendance-lock checklist.
+**Next, in order:** O5 (component catalogue, per-employee salary import);
+O6 (bulk upload ZIP / `<code>__<type>`, the `/reports/documents` screen with
+Excel/PDF download and virus-scan seam); O8 (attendance summary shape and
+attendance lock gate, leave upload); O9 (remaining owner conventions); O10
+(payslip PDFs archive, generic export on the UI); O11 web screens; O7's web
+side and the payroll page's attendance-lock checklist.
 
 **Still open (unchanged unless noted):** alarm subscriber, SMTP vs S3 delivery, recovery
 window, SME sign-off on the statutory rules and on the owner's PF/ESIC conventions (now

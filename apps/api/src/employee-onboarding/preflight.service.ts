@@ -37,6 +37,7 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { DatabaseService } from '../db/database.service.js';
 import { computeGates, type GateOverride } from '../documents/documents.service.js';
+import { appliesToEmployee } from '../documents/document-types.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { IDENTITY_VERIFIER } from '../verification/verification.module.js';
 import type { IdentityVerifier } from '../verification/identity-verifier.js';
@@ -106,7 +107,7 @@ export class OnboardingPreflightService {
 
     return this.db.withTenant(context.tenantId, async (client) => {
       const params: unknown[] = [context.tenantId];
-      let employeeSql = `SELECT id, employee_code, full_name, status, date_of_joining, date_of_exit
+      let employeeSql = `SELECT id, employee_code, full_name, status, date_of_joining, date_of_exit, location_id, department_id, employment_type
                            FROM employees
                           WHERE tenant_id = $1`;
       if (employeeId) {
@@ -121,14 +122,18 @@ export class OnboardingPreflightService {
         status: string;
         date_of_joining: string | null;
         date_of_exit: string | null;
+        location_id: string | null;
+        department_id: string | null;
+        employment_type: string | null;
       }>(employeeSql, params);
 
       const requirements = await client.query<{
         document_type: string;
         label: string;
         required: boolean;
+        applies_to: unknown;
       }>(
-        `SELECT document_type, label, required
+        `SELECT document_type, label, required, applies_to
            FROM document_requirements
           WHERE tenant_id = $1 AND active
           ORDER BY required DESC, document_type`,
@@ -228,7 +233,13 @@ export class OnboardingPreflightService {
             }
           : null;
         const gates = computeGates(
-          requirements.rows,
+          requirements.rows.filter((req) =>
+            appliesToEmployee(req.applies_to, {
+              employmentType: employee.employment_type,
+              locationId: employee.location_id,
+              departmentId: employee.department_id,
+            }),
+          ),
           documentsByEmployee.get(employee.id) ?? [],
           { providerId: this.verifier.providerId },
           override,

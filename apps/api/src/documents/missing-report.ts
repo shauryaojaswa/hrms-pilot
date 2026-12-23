@@ -24,6 +24,7 @@
  */
 import type pg from 'pg';
 import { isSpreadsheetFormula } from '../common/spreadsheet.js';
+import { appliesToEmployee } from './document-types.js';
 
 export interface MissingReportFilters {
   documentType?: string;
@@ -137,13 +138,17 @@ export async function buildMissingReport(
     full_name: string;
     mobile: string | null;
     date_of_joining: string | null;
+    location_id: string | null;
+    department_id: string | null;
+    employment_type: string | null;
     location_name: string | null;
     department_name: string | null;
     pan: string | null;
     aadhaar_ref: string | null;
   }>(
     `SELECT e.id, e.employee_code, e.full_name, e.mobile,
-            e.date_of_joining::text AS date_of_joining, w.name AS location_name,
+            e.date_of_joining::text AS date_of_joining, e.location_id, e.department_id, e.employment_type,
+            w.name AS location_name,
             d.name AS department_name, e.pan, e.aadhaar_ref
        FROM employees e
        LEFT JOIN work_locations w ON w.tenant_id = e.tenant_id AND w.id = e.location_id
@@ -156,8 +161,13 @@ export async function buildMissingReport(
   const truncated = employees.rows.length > MISSING_REPORT_LIMIT;
   const people = employees.rows.slice(0, MISSING_REPORT_LIMIT);
 
-  const requirements = await client.query<{ document_type: string; label: string; required: boolean }>(
-    `SELECT document_type, label, required FROM document_requirements
+  const requirements = await client.query<{
+    document_type: string;
+    label: string;
+    required: boolean;
+    applies_to: unknown;
+  }>(
+    `SELECT document_type, label, required, applies_to FROM document_requirements
       WHERE tenant_id = $1 AND active
       ORDER BY required DESC, document_type`,
     [tenantId],
@@ -176,6 +186,15 @@ export async function buildMissingReport(
       ORDER BY uploaded_at DESC`,
     [tenantId],
   );
+  // Which types CAN be verified by an authority (Aadhaar and PAN): an
+  // uploaded marksheet or contract can never become VERIFIED, so being
+  // NOT_VERIFIED is not a gap for a type that has no authority check.
+  const typeRows = await client.query<{ code: string; verifiable: boolean }>(
+    `SELECT code, verifiable FROM document_types WHERE tenant_id = $1`,
+    [tenantId],
+  );
+  const verifiableByType = new Map(typeRows.rows.map((row) => [row.code, row.verifiable]));
+
   // The newest row of each type is the one that speaks for the employee.
   const byEmployeeType = new Map<string, (typeof documents.rows)[number]>();
   for (const document of documents.rows) {
@@ -206,8 +225,18 @@ export async function buildMissingReport(
   for (const person of people) {
     const problems: DocumentProblem[] = [];
     for (const requirement of requirements.rows) {
-      // The filter narrows the report to one document type.
+      // The filter narrows the report to one document type, and a
+      // requirement's applies_to narrows it to the people it asks.
       if (filters.documentType && requirement.document_type !== filters.documentType) continue;
+      if (
+        !appliesToEmployee(requirement.applies_to, {
+          employmentType: person.employment_type,
+          locationId: person.location_id,
+          departmentId: person.department_id,
+        })
+      ) {
+        continue;
+      }
       const document = byEmployeeType.get(`${person.id}|${requirement.document_type}`);
       const counter = counts.get(requirement.document_type)!;
       const base = {
@@ -248,7 +277,10 @@ export async function buildMissingReport(
         // The verifier looked and refused: the document is on file, the
         // identity is not accepted.
         reason = 'REJECTED';
-      } else if (document.verification_status !== 'VERIFIED') {
+      } else if (
+        verifiableByType.get(requirement.document_type) === true &&
+        document.verification_status !== 'VERIFIED'
+      ) {
         reason = 'NOT_VERIFIED';
       }
       if (reason) {

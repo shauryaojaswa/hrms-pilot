@@ -22,8 +22,10 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -34,6 +36,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { isUuid } from '../common/validation.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
@@ -80,7 +83,45 @@ function readMissingFilters(query: Record<string, string | undefined>): MissingR
 @Controller('v1/documents')
 @UseGuards(TenantGuard)
 export class DocumentsController {
-  constructor(@Inject(DocumentsService) private readonly documents: DocumentsService) {}
+  constructor(
+    @Inject(DocumentsService) private readonly documents: DocumentsService,
+    @Inject(IdempotencyService) private readonly idem: IdempotencyService,
+  ) {}
+
+  /** The document vocabulary of this company (nine standard plus its own). */
+  @Get('types')
+  async types(@Tenant() context: TenantContext, @Query('includeInactive') includeInactive?: string): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.documents.listTypes(context, includeInactive === 'true'));
+  }
+
+  @Post('types')
+  async createType(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    if (!key) return toJsonSafe(await this.documents.createType(context, body));
+    const result = await this.idem.run(
+      context.tenantId,
+      key,
+      IdempotencyService.hashRequest('POST', '/v1/documents/types', body),
+      async () => ({ status: 201, body: await this.documents.createType(context, body) }),
+      { route: 'POST /v1/documents/types', actorId: context.userId },
+    );
+    return toJsonSafe(result.body);
+  }
+
+  @Patch('types/:code')
+  async updateType(
+    @Tenant() context: TenantContext,
+    @Param('code') code: string,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.documents.updateType(context, code, body));
+  }
 
   /** The requirement catalogue: tenant data, not code. */
   @Get('requirements')
@@ -90,9 +131,21 @@ export class DocumentsController {
   }
 
   @Post('requirements')
-  async setRequirement(@Tenant() context: TenantContext, @Body() body: unknown): Promise<unknown> {
+  async setRequirement(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
     requireRoles(context, 'hr.write');
-    return toJsonSafe(await this.documents.saveRequirement(context, body));
+    if (!key) return toJsonSafe(await this.documents.saveRequirement(context, body));
+    const result = await this.idem.run(
+      context.tenantId,
+      key,
+      IdempotencyService.hashRequest('POST', '/v1/documents/requirements', body),
+      async () => ({ status: 201, body: await this.documents.saveRequirement(context, body) }),
+      { route: 'POST /v1/documents/requirements', actorId: context.userId },
+    );
+    return toJsonSafe(result.body);
   }
 
   /**
