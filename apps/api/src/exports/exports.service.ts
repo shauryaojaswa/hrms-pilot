@@ -11,7 +11,7 @@
  * engine wrote, so the files reflect what the engine actually computed rather
  * than a re-derivation.
  */
-import { Inject, Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import { DatabaseService } from '../db/database.service.js';
 import { loadConfig } from '../config.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -70,6 +70,25 @@ export type ExportKind = 'ecr' | 'esi' | 'pt' | 'lwf' | '24q' | 'employee-regist
 
 /** The exports that are a real FILE rather than a JSON answer. */
 export type ExportFileKind = 'esi-xlsx';
+
+/**
+ * Statutory wage filings belong to ONE wage month (ECR, ESI, PT, LWF). A
+ * period that straddles two months is REFUSED with a message naming both
+ * months until a per-wage-month allocation exists (O7): a wrong ECR filed
+ * under the wrong month is worse than no file. The quarterly TDS data feed
+ * and the internal employee register are not monthly wage filings.
+ */
+export function assertSingleWageMonth(kind: string, run: Pick<ExportRun, 'period'>): void {
+  if (kind !== 'ecr' && kind !== 'esi' && kind !== 'pt' && kind !== 'lwf') return;
+  const { periodStart, periodEnd } = run.period;
+  const startMonth = periodStart.slice(0, 7);
+  const endMonth = periodEnd.slice(0, 7);
+  if (startMonth === endMonth) return;
+  throw new BadRequestException(
+    `the ${kind.toUpperCase()} export is refused for period ${periodStart}..${periodEnd} because it straddles two wage months ` +
+      `(${startMonth} and ${endMonth}): per-wage-month allocation is not built yet, and a wrong statutory file is worse than none`,
+  );
+}
 
 const BUILDERS: Record<ExportKind, (run: ExportRun) => ExportFile> = {
   ecr: buildEcrExport,
@@ -224,6 +243,7 @@ export class ExportsService {
 
   async build(context: TenantContext, kind: ExportKind, runId: string): Promise<ExportFile> {
     const run = await this.loadRun(context, runId);
+    assertSingleWageMonth(kind, run);
     const file = BUILDERS[kind](run);
     // Every statutory file says, in the response, that its layout has not been
     // validated against the portal. A file that looks official but has never
@@ -252,6 +272,7 @@ export class ExportsService {
     runId: string,
   ): Promise<ExportWorkbook> {
     const run = await this.loadRun(context, runId);
+    assertSingleWageMonth(kind, run);
     const file = await FILE_BUILDERS[kind](run);
     return {
       ...file,
