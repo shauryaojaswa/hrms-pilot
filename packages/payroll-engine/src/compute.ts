@@ -63,6 +63,7 @@ import type {
   PayrollResult,
   PeriodContext,
   RoundingPolicy,
+  WageCharacter,
 } from './types.js';
 
 export const ENGINE_VERSION = '0.2.0';
@@ -86,6 +87,38 @@ export interface ComputeInput {
 }
 
 const ZERO = paise(0);
+
+/**
+ * A manual PT/LWF override amount, only when it is a plain non-negative
+ * integer paise string. Anything else (absent, number, negative, float) is
+ * treated as no override, so old snapshots and old rows never change.
+ */
+function manualOverrideAmount(value: string | undefined): Paise | null {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
+  return BigInt(value) as Paise;
+}
+
+/**
+ * Resolve a state pack, tolerating its absence only when a manual override
+ * supplies the amount instead: a state the packs do not encode must still be
+ * payable when the operator entered PT/LWF by hand (O9).
+ */
+function resolveOptionalPack<P>(
+  packs: readonly RulePack[],
+  code: 'PT' | 'LWF',
+  asOf: string,
+  state: string,
+  localBody: string | null | undefined,
+  optional: boolean,
+): RulePack<P> | null {
+  try {
+    return resolveRulePack<P>(packs, code, asOf, state, localBody);
+  } catch (error) {
+    if (optional) return null;
+    throw error;
+  }
+}
+
 
 function isSettlementRun(input: ComputeInput): boolean {
   const kind = (input.runKind ?? input.snapshot.runKind ?? '').toString();
@@ -407,14 +440,26 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   const asOf = period.periodEnd;
   const wagesPack = resolveRulePack<WagesPayload>(input.rulePacks, 'WAGES', asOf);
   const tdsPack = resolveRulePack<TdsPayload>(input.rulePacks, 'TDS', asOf);
-  const ptPack = resolveRulePack<PtPayload>(
+  // A manual PT/LWF override (client convention, O9) supplies the amount
+  // itself, so it must not depend on the state pack being encoded at all.
+  const ptOverridePaise = manualOverrideAmount(snapshot.pt.manualOverridePaise);
+  const lwfOverridePaise = manualOverrideAmount(snapshot.lwf.manualOverridePaise);
+  const ptPack = resolveOptionalPack<PtPayload>(
     input.rulePacks,
     'PT',
     asOf,
     snapshot.state,
     snapshot.localBody,
+    ptOverridePaise !== null,
   );
-  const lwfPack = resolveRulePack<LwfPayload>(input.rulePacks, 'LWF', asOf, snapshot.state);
+  const lwfPack = resolveOptionalPack<LwfPayload>(
+    input.rulePacks,
+    'LWF',
+    asOf,
+    snapshot.state,
+    null,
+    lwfOverridePaise !== null,
+  );
   const gratuityPack = resolveRulePack<GratuityPayload>(input.rulePacks, 'GRATUITY', asOf);
   const bonusPack = resolveRulePack<BonusPayload>(input.rulePacks, 'BONUS', asOf);
 
@@ -445,7 +490,9 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     appliedPacks: {
       WAGES: wagesPack,
       TDS: tdsPack,
-      PT: ptPack,
+      // A fully overridden PT pack is not applied at all; the snapshot (and
+      // its override) is what pins the decision.
+      PT: ptOverridePaise !== null ? null : ptPack,
       LWF: lwfPack,
       GRATUITY: gratuityPack,
       BONUS: bonusPack,
@@ -456,8 +503,14 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   versions.WAGES = wagesPack.version;
   versions.TDS = tdsPack.version;
-  versions.PT = `${ptPack.version}@${snapshot.state}${snapshot.localBody ? `/${snapshot.localBody}` : ''}`;
-  versions.LWF = `${lwfPack.version}@${snapshot.state}`;
+  versions.PT =
+    ptOverridePaise !== null
+      ? `MANUAL_OVERRIDE@${snapshot.state}`
+      : `${ptPack!.version}@${snapshot.state}${snapshot.localBody ? `/${snapshot.localBody}` : ''}`;
+  versions.LWF =
+    lwfOverridePaise !== null
+      ? `MANUAL_OVERRIDE@${snapshot.state}`
+      : `${lwfPack!.version}@${snapshot.state}`;
   versions.GRATUITY = gratuityPack.version;
   versions.BONUS = bonusPack.version;
 
@@ -650,6 +703,76 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
 
 
+  // ── 6a. Incentive gross-up (client convention, opt-in, default off) ────
+  // One vertical grosses incentive up by a configured rate and charges ESIC
+  // on it. The add-on is an EARNING carrying the SAME wage character as its
+  // source entry, so every wage base (statutory, gross, configured ESI
+  // components) treats it exactly like the incentive it belongs to. Off by
+  // default: no line, no exception, no trace change.
+  const grossUpRate = policy.incentiveGrossUpRate;
+  const grossUpRateValue =
+    grossUpRate !== undefined && grossUpRate !== null && /^\d+(\.\d+)?$/.test(grossUpRate)
+      ? new Decimal(grossUpRate)
+      : new Decimal(0);
+  const grossUpCodes = new Set(
+    Array.isArray(policy.incentiveGrossUpCodes) && policy.incentiveGrossUpCodes.length > 0
+      ? policy.incentiveGrossUpCodes
+      : ['INCENTIVE'],
+  );
+  const grossUps: {
+    sourceCode: string;
+    code: string;
+    amountPaise: Paise;
+    character: WageCharacter;
+    tdsWage: boolean;
+  }[] = [];
+  if (grossUpRateValue.gt(0)) {
+    for (const entry of snapshot.oneTime.filter(
+      (e) => e.kind === 'EARNING' && grossUpCodes.has(e.code),
+    )) {
+      // Exact decimal math, rounded half-up to paise: never a float.
+      const grossUpPaise = fromDecimal(
+        toDecimal(entry.amountPaise).mul(grossUpRateValue),
+        RoundingMode.HALF_UP,
+      );
+      if (grossUpPaise <= ZERO) continue;
+      grossUps.push({
+        sourceCode: entry.code,
+        code: `${entry.code}_GROSS_UP`,
+        amountPaise: grossUpPaise,
+        character: entry.character,
+        tdsWage: entry.tdsWage,
+      });
+      lines.push({
+        code: `${entry.code}_GROSS_UP`,
+        name: 'Incentive gross-up (client convention)',
+        kind: 'EARNING',
+        amountPaise: grossUpPaise,
+        trace: {
+          rule: 'EARNING.incentiveGrossUp',
+          formula: `round(${entry.code} × ${grossUpRateValue.toString()})`,
+          inputs: {
+            rate: grossUpRateValue.toString(),
+            incentivePaise: entry.amountPaise.toString(),
+            grossUpPaise: grossUpPaise.toString(),
+            sourceCode: entry.code,
+          },
+          notes: [
+            'Client convention (RULE): the incentive is grossed up so the ESIC share is charged on the add-on too.',
+            "The add-on carries the source entry's wage character, so it enters every wage base exactly like the incentive; a configured ESI component list that names the incentive includes this add-on as well.",
+            'Off by default in statutory packs.',
+          ],
+        },
+      });
+      exceptions.push({
+        code: 'INCENTIVE_GROSS_UP_CONVENTION',
+        severity: 'WARNING',
+        message:
+          'Client convention (RULE): incentive grossed up and included for ESIC; off by default in statutory packs.',
+      });
+    }
+  }
+
   // ── 6b. FBP (food & beverage) per-day allowance ───────────────────────
   // FBP is a PER-DAY allowance: daily amount times payable days (service
   // days minus LOP), computed outside the salary structure so it does not
@@ -697,10 +820,21 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
 
   // ── 7. Statutory wages (final, including overtime) ──────────────────────
-  const wageItems: WageItem[] =
-    otAmount > ZERO
-      ? [...wageItemsNoOt, { code: 'OVERTIME', character: 'OVERTIME' as const, amountPaise: otAmount }]
-      : wageItemsNoOt;
+  // The incentive gross-up add-ons join the base with their source entry's
+  // character, exactly as the incentive itself does (so a configured ESI
+  // component list that names the incentive sees the add-on too - added
+  // explicitly below - and the statutory base classifies it the same way).
+  const wageItems: WageItem[] = [
+    ...wageItemsNoOt,
+    ...grossUps.map((g) => ({
+      code: g.code,
+      character: g.character,
+      amountPaise: g.amountPaise,
+    })),
+    ...(otAmount > ZERO
+      ? [{ code: 'OVERTIME', character: 'OVERTIME' as const, amountPaise: otAmount }]
+      : []),
+  ];
   const wages = computeStatutoryWages(wageItems, wagesPack);
 
   if (wages.addBackPaise > ZERO) {
@@ -727,7 +861,11 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO) +
     snapshot.oneTime
       .filter((e) => e.kind === 'EARNING' && e.tdsWage)
-      .reduce((total, e) => (total + e.amountPaise) as Paise, ZERO)
+      .reduce((total, e) => (total + e.amountPaise) as Paise, ZERO) +
+    // The gross-up follows its source entry's taxability.
+    grossUps
+      .filter((g) => g.tdsWage)
+      .reduce((total, g) => (total + g.amountPaise) as Paise, ZERO)
   ) as Paise;
 
   // ── 8. PF and ESI, per rule-pack segment ────────────────────────────────
@@ -827,6 +965,11 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     for (const entry of snapshot.oneTime) {
       if (entry.kind === 'EARNING' && codeSet.has(entry.code)) base = (base + entry.amountPaise) as Paise;
     }
+    // The incentive gross-up belongs to the same base as the incentive it was
+    // computed from: when the source code is listed, its add-on is listed too.
+    for (const grossUp of grossUps) {
+      if (codeSet.has(grossUp.sourceCode)) base = (base + grossUp.amountPaise) as Paise;
+    }
     esiComponentTotal = base;
     const allocated = allocate(base, esiRanges);
     esiAllocated = esiSegments.map((_, index) => ({
@@ -897,17 +1040,62 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   // ── 9. PT and LWF ───────────────────────────────────────────────────────
   const month = monthOf(period.periodEnd);
-  const pt = computePt({
-    grossPaise,
-    statutoryWagesPaise: wages.statutoryWagesPaise,
-    exempt: snapshot.pt.exempt,
-    exemptReason: snapshot.pt.exemptReason,
-    gender: snapshot.pt.gender,
-    ageYears: snapshot.pt.ageYears,
-    month,
-    pack: ptPack,
-  });
+  // A manual override REPLACES the pack's PT decision (slab, exemption,
+  // missing input): the operator entered the amount with a reason, so the
+  // pack is only a fallback. Running before - and instead of - computePt is
+  // also why an unencoded state does not refuse the run.
+  const pt =
+    ptOverridePaise !== null
+      ? {
+          amountPaise: ptOverridePaise,
+          slabBasis: 'MONTHLY' as const,
+          slabInputPaise: ptOverridePaise,
+          variantFallback: false,
+          missingInput: null,
+          lines: [
+            {
+              code: 'PT',
+              name: 'Professional Tax',
+              kind: 'DEDUCTION' as const,
+              amountPaise: ptOverridePaise,
+              trace: {
+                rule: 'PT.manualOverride',
+                formula: 'operator-entered amount',
+                inputs: {
+                  manualOverride: true,
+                  overridePaise: ptOverridePaise.toString(),
+                  overrideReason: snapshot.pt.manualOverrideReason ?? '',
+                  state: snapshot.state,
+                },
+                notes: [
+                  'Manual professional-tax override applied by the operator with a recorded reason.',
+                  ptPack
+                    ? `State pack ${ptPack.version} for ${snapshot.state} was overridden (client convention, RULE).`
+                    : `No PT state pack covers ${snapshot.state}; the manual override supplied the amount (client convention, RULE).`,
+                ],
+              },
+            },
+          ],
+        }
+      : computePt({
+          grossPaise,
+          statutoryWagesPaise: wages.statutoryWagesPaise,
+          exempt: snapshot.pt.exempt,
+          exemptReason: snapshot.pt.exemptReason,
+          gender: snapshot.pt.gender,
+          ageYears: snapshot.pt.ageYears,
+          month,
+          pack: ptPack!,
+        });
   lines.push(...pt.lines);
+  if (ptOverridePaise !== null) {
+    exceptions.push({
+      code: 'PT_MANUAL_OVERRIDE',
+      severity: 'WARNING',
+      message:
+        'Manual PT override applied by operator with recorded reason — client convention (RULE), not state pack value.',
+    });
+  }
   if (pt.missingInput !== null) {
     // The pack NEEDS a datum this employee does not have (Maharashtra splits PT
     // by gender, Karnataka exempts at 60+). Charging the default slab would be
@@ -953,15 +1141,61 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     }
   }
 
-  lines.push(
-    ...computeLwf({
-      grossPaise,
-      exempt: snapshot.lwf.exempt,
-      supervisory: snapshot.lwf.supervisory,
-      month,
-      pack: lwfPack,
-    }),
-  );
+  // LWF: the manual override replaces the pack's EMPLOYEE deduction; the
+  // pack's employer share (an establishment obligation, and what the run-level
+  // minimum reads) is kept when a pack exists. With no pack at all the
+  // override is the only line.
+  const lwfLines =
+    lwfOverridePaise !== null
+      ? [
+          {
+            code: 'LWF_EMPLOYEE',
+            name: 'Labour Welfare Fund (Employee)',
+            kind: 'DEDUCTION' as const,
+            amountPaise: lwfOverridePaise,
+            trace: {
+              rule: 'LWF.manualOverride',
+              formula: 'operator-entered amount',
+              inputs: {
+                manualOverride: true,
+                overridePaise: lwfOverridePaise.toString(),
+                overrideReason: snapshot.lwf.manualOverrideReason ?? '',
+                state: snapshot.state,
+              },
+              notes: [
+                'Manual labour-welfare-fund override applied by the operator with a recorded reason.',
+                lwfPack
+                  ? `State pack ${lwfPack.version} for ${snapshot.state} was overridden for the employee share (client convention, RULE).`
+                  : `No LWF state pack covers ${snapshot.state}; the manual override supplied the amount (client convention, RULE).`,
+              ],
+            },
+          },
+          ...(lwfPack
+            ? computeLwf({
+                grossPaise,
+                exempt: snapshot.lwf.exempt,
+                supervisory: snapshot.lwf.supervisory,
+                month,
+                pack: lwfPack,
+              }).filter((line) => line.kind !== 'DEDUCTION')
+            : []),
+        ]
+      : computeLwf({
+          grossPaise,
+          exempt: snapshot.lwf.exempt,
+          supervisory: snapshot.lwf.supervisory,
+          month,
+          pack: lwfPack!,
+        });
+  lines.push(...lwfLines);
+  if (lwfOverridePaise !== null) {
+    exceptions.push({
+      code: 'LWF_MANUAL_OVERRIDE',
+      severity: 'WARNING',
+      message:
+        'Manual LWF override applied by operator with recorded reason — client convention (RULE), not state pack value.',
+    });
+  }
 
   // ── 10. Income tax ──────────────────────────────────────────────────────
   if (snapshot.tds) {

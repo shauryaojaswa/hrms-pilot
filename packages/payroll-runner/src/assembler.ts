@@ -171,6 +171,28 @@ export function ageInYears(dateOfBirth: string | null, asOf: string): number | n
   return age;
 }
 
+/**
+ * The manual PT/LWF override fields of a statutory-flags object, or nothing.
+ *
+ * ONLY a digits-only paise string is carried (the API validates the pair on
+ * write); an old row with anything else contributes no key, so no existing
+ * snapshot or inputHash changes.
+ */
+function manualOverrideFields(
+  flags: Record<string, unknown>,
+  kind: 'pt' | 'lwf',
+): { manualOverridePaise?: string; manualOverrideReason?: string } {
+  const amount = flags[`${kind}ManualOverridePaise`];
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) return {};
+  const reason = flags[`${kind}ManualOverrideReason`];
+  return {
+    manualOverridePaise: amount,
+    ...(typeof reason === 'string' && reason.trim().length > 0
+      ? { manualOverrideReason: reason }
+      : {}),
+  };
+}
+
 export function summariseAttendance(rows: readonly AttendanceRow[]): AttendanceSummary {
   const summary: AttendanceSummary = {
     presentDays: 0,
@@ -734,10 +756,15 @@ export async function assembleSnapshots(
           typeof flags.ptExemptReason === 'string' ? flags.ptExemptReason : undefined,
         gender: employee.gender,
         ageYears: ageInYears(employee.date_of_birth, period.periodEnd),
+        // Operator-entered PT/LWF (client convention, O9): carried ONLY when a
+        // valid digits-only paise string is stored, so every existing
+        // snapshot - and its inputHash - stays byte-identical.
+        ...manualOverrideFields(flags, 'pt'),
       },
       lwf: {
         exempt: flags.lwfExempt === true,
         supervisory: flags.lwfSupervisory === true,
+        ...manualOverrideFields(flags, 'lwf'),
       },
       gratuity: {
         eligible: flags.gratuityEligible !== false,

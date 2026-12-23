@@ -266,8 +266,23 @@ export interface EmployeeSnapshot {
      */
     gender: 'MALE' | 'FEMALE' | 'OTHER' | null;
     ageYears: number | null;
+    /**
+     * Operator-entered PT (client convention, O9). A digits-only paise string:
+     * the engine replaces the state pack's PT decision with this amount and
+     * raises a loud warning. Absent = the state pack decides, exactly as before.
+     */
+    manualOverridePaise?: string;
+    /** Why the operator overrode the pack. Required by the API with the amount. */
+    manualOverrideReason?: string;
   };
-  lwf: { exempt: boolean; /** Managerial/supervisory staff — several states exclude them above a wage threshold. */ supervisory: boolean };
+  lwf: {
+    exempt: boolean;
+    /** Managerial/supervisory staff — several states exclude them above a wage threshold. */
+    supervisory: boolean;
+    /** Operator-entered LWF employee share; same convention as `pt`. */
+    manualOverridePaise?: string;
+    manualOverrideReason?: string;
+  };
   gratuity: { eligible: boolean; yearsOfService: string };
   /**
    * Statutory bonus eligibility needs days worked in the accounting year
@@ -341,6 +356,32 @@ export interface PayrollPolicy {
    * manifest shows exactly what was applied. Absent or false: unchanged.
    */
   periodCredit?: boolean;
+  /**
+   * Decide the employee's ESI applicability flag when a salary version is
+   * created (opt-in, default off). Off: `createSalaryVersion` never touches
+   * `statutory_flags`. On: the flag is derived from `esiApplicabilityComponents`
+   * (or `esiWageComponents`, or the statutory wage base) against the ESI pack's
+   * `wageLimitPaise`; apprentices stay off (owner decision 7).
+   */
+  esiAutoApplicability?: boolean;
+  /**
+   * Component codes forming the FIXED ESI applicability basis. Omitted: use
+   * `esiWageComponents` when non-empty, else the engine's statutory wage base.
+   */
+  esiApplicabilityComponents?: string[] | null;
+  /**
+   * What pre-flight does when an employee's wage and ESI flag disagree:
+   * `WARN` (default when the check is enabled) or `BLOCK`.
+   */
+  esiLimitCrossingAction?: 'WARN' | 'BLOCK';
+  /**
+   * Client convention (opt-in, default off): gross incentive earnings up by
+   * this decimal rate (e.g. '0.0075') so the ESIC share is charged on the
+   * add-on too. Absent or '0' = off; the statutory packs are unchanged.
+   */
+  incentiveGrossUpRate?: string;
+  /** One-time earning codes to gross up. Empty/omitted = ['INCENTIVE']. */
+  incentiveGrossUpCodes?: string[] | null;
 }
 
 export interface PeriodContext {

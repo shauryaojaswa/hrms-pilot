@@ -7,6 +7,9 @@ import { ValidationError, isUuid, isDateString } from '../common/validation.js';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { validateIfsc } from '../common/ifsc.js';
 import { isPaiseString } from './employees.validation.js';
+import { loadTenantPolicyForDate } from '../payroll/payroll-policy.js';
+import { esiApplicabilityForMonthly } from '../payroll/esi-applicability.js';
+import { VERIFIED_RULE_PACKS, type ComponentDef } from '@hrms/payroll-engine';
 
 import {
   APPRENTICE_STATUTORY_FLAGS,
@@ -387,8 +390,12 @@ export class EmployeesService {
     const validated = validateSalaryVersionBody(body);
     return this.db.withTenant(tenantId, async (c) => {
       // ensure employee exists
-      const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
+      const emp = await c.query(
+        'SELECT id, statutory_flags, employment_type FROM employees WHERE tenant_id=$1 AND id=$2',
+        [tenantId, employeeId],
+      );
       if (emp.rows.length === 0) throw new NotFoundException('employee not found');
+      const employeeRow = emp.rows[0];
       // structureId is OPTIONAL in the contract: the payroll manager adding an
       // employee by hand should not have to create a salary structure first.
       // Use the one they named, otherwise the tenant's first structure, and if
@@ -441,6 +448,21 @@ export class EmployeesService {
         before: beforeSnapshot,
         after: { salaryVersionId: x.id, ctcPaise: String(x.ctc_paisa), components: x.components, validFrom: x.valid_from, validTo: x.valid_to ?? null },
       });
+      // O9: when the company opts in, the ESI flag is DECIDED from the new
+      // version's fixed applicability basis - in the SAME transaction, so the
+      // version and the flag commit (or roll back) together. Off by default:
+      // nothing is read, written or audited beyond this check.
+      await this.decideEsiApplicability(c, {
+        tenantId,
+        employeeId,
+        salaryVersionId: x.id,
+        validFrom: x.valid_from,
+        statutoryFlags: employeeRow.statutory_flags ?? {},
+        employmentType: employeeRow.employment_type ?? null,
+        components: validated.components.components,
+        monthly: validated.components.monthly,
+        userId,
+      });
       return {
         id: x.id,
         structureId: x.structure_id,
@@ -450,6 +472,73 @@ export class EmployeesService {
         validTo: x.valid_to ?? null,
         recordedAt: x.recorded_at instanceof Date ? x.recorded_at.toISOString() : x.recorded_at,
       };
+    });
+  }
+
+  /**
+   * Decide the employee's ESI applicability flag from a new salary version.
+   *
+   * Opt-in per company (`policy.esiAutoApplicability`, default off). The
+   * basis is the new version's FULL-month amounts of the configured basis
+   * components (see `esi-applicability.ts`), compared with the ESI pack's own
+   * wage limit. Apprentices never get ESI (owner decision 7), whatever the
+   * basis says. Only `esi` is touched: every other statutory flag is
+   * preserved, and the decision is audited with ids and amounts, never names.
+   */
+  private async decideEsiApplicability(
+    c: pg.PoolClient,
+    input: {
+      tenantId: string;
+      employeeId: string;
+      salaryVersionId: string;
+      validFrom: string | Date;
+      statutoryFlags: Record<string, unknown>;
+      employmentType: string | null;
+      components: ComponentDef[];
+      monthly: Record<string, string>;
+      userId: string;
+    },
+  ): Promise<void> {
+    const validFrom =
+      input.validFrom instanceof Date
+        ? input.validFrom.toISOString().slice(0, 10)
+        : String(input.validFrom).slice(0, 10);
+    const policy = await loadTenantPolicyForDate(c, input.tenantId, validFrom);
+    if (policy.esiAutoApplicability !== true) return;
+
+    const decision = esiApplicabilityForMonthly({
+      monthly: input.monthly,
+      components: input.components,
+      policy,
+      packs: VERIFIED_RULE_PACKS,
+      asOf: validFrom,
+    });
+    const apprentice = isApprenticeEmploymentType(input.employmentType);
+    const applicable = apprentice ? false : decision.applicable;
+    const current = input.statutoryFlags ?? {};
+    if (current.esi !== applicable) {
+      await c.query(`UPDATE employees SET statutory_flags = $3::jsonb WHERE tenant_id=$1 AND id=$2`, [
+        input.tenantId,
+        input.employeeId,
+        JSON.stringify({ ...current, esi: applicable }),
+      ]);
+    }
+    await writeAuditLog(c, {
+      tenantId: input.tenantId,
+      actorId: input.userId,
+      action: 'payroll.esi_applicability_decided',
+      entity: 'employee',
+      entityId: input.employeeId,
+      after: {
+        employeeId: input.employeeId,
+        salaryVersionId: input.salaryVersionId,
+        basisPaise: decision.basisPaise,
+        limitPaise: decision.limitPaise,
+        applicable,
+        basisCodes: decision.basisCodes,
+        basisMode: decision.basisMode,
+        ...(apprentice ? { apprentice: true } : {}),
+      },
     });
   }
 

@@ -41,6 +41,10 @@ import { appliesToEmployee } from '../documents/document-types.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { IDENTITY_VERIFIER } from '../verification/verification.module.js';
 import type { IdentityVerifier } from '../verification/identity-verifier.js';
+import { VERIFIED_RULE_PACKS } from '@hrms/payroll-engine';
+import { loadTenantPolicyForDate } from '../payroll/payroll-policy.js';
+import { esiApplicabilityForMonthly } from '../payroll/esi-applicability.js';
+import { isApprenticeEmploymentType } from '../employees/employees.validation.js';
 
 /** The finding code. The design names it (design §3.7). */
 export const DOCUMENTS_INCOMPLETE = 'DOCUMENTS_INCOMPLETE';
@@ -107,7 +111,7 @@ export class OnboardingPreflightService {
 
     return this.db.withTenant(context.tenantId, async (client) => {
       const params: unknown[] = [context.tenantId];
-      let employeeSql = `SELECT id, employee_code, full_name, status, date_of_joining, date_of_exit, location_id, department_id, employment_type
+      let employeeSql = `SELECT id, employee_code, full_name, status, date_of_joining, date_of_exit, location_id, department_id, employment_type, statutory_flags
                            FROM employees
                           WHERE tenant_id = $1`;
       if (employeeId) {
@@ -125,6 +129,7 @@ export class OnboardingPreflightService {
         location_id: string | null;
         department_id: string | null;
         employment_type: string | null;
+        statutory_flags: Record<string, unknown> | null;
       }>(employeeSql, params);
 
       const requirements = await client.query<{
@@ -191,6 +196,47 @@ export class OnboardingPreflightService {
         if (!overrideByEmployee.has(row.employee_id)) overrideByEmployee.set(row.employee_id, row);
       }
 
+      // ── ESI applicability (O9) ─────────────────────────────────────────
+      // READ-ONLY: the pre-flight never flips a flag. It runs only when the
+      // company opted in (`esiAutoApplicability` or an explicit crossing
+      // action), and compares the same fixed basis the salary-version decision
+      // uses with the ESI pack's own wage limit and the stored flag. The
+      // default policy therefore emits no new finding at all.
+      const today = new Date().toISOString().slice(0, 10);
+      const policyDate = bounds ? bounds.start : today;
+      const payrollPolicy = await loadTenantPolicyForDate(client, context.tenantId, policyDate);
+      const esiCheckEnabled =
+        payrollPolicy.esiAutoApplicability === true ||
+        payrollPolicy.esiLimitCrossingAction !== undefined;
+      const salaryByEmployee = new Map<
+        string,
+        { components: { components?: unknown[]; monthly?: Record<string, string> }; valid_from: string }
+      >();
+      if (esiCheckEnabled && employees.rows.length > 0) {
+        const windowStart = bounds ? bounds.start : today;
+        const windowEnd = bounds ? bounds.end : today;
+        const salaryRows = await client.query<{
+          employee_id: string;
+          components: { components?: unknown[]; monthly?: Record<string, string> };
+          valid_from: string;
+        }>(
+          `SELECT DISTINCT ON (employee_id) employee_id, components, valid_from
+             FROM employee_salary_versions
+            WHERE tenant_id = $1
+              AND employee_id = ANY($2::uuid[])
+              AND valid_from <= $3::date
+              AND (valid_to IS NULL OR valid_to >= $4::date)
+            ORDER BY employee_id, valid_from DESC`,
+          [context.tenantId, employees.rows.map((row) => row.id), windowEnd, windowStart],
+        );
+        for (const row of salaryRows.rows) {
+          salaryByEmployee.set(row.employee_id, {
+            components: row.components ?? {},
+            valid_from: String(row.valid_from).slice(0, 10),
+          });
+        }
+      }
+
       const findings: OnboardingFinding[] = [];
       let blockedCount = 0;
       let overriddenCount = 0;
@@ -220,6 +266,72 @@ export class OnboardingPreflightService {
           const exit = employee.date_of_exit === null ? null : String(employee.date_of_exit);
           if (join > bounds.end) continue;
           if (exit !== null && exit < bounds.start) continue;
+        }
+        // ESI applicability: wage vs the pack limit, and the stored flag.
+        // Apprentices are all-off by policy (owner decision 7) and are not
+        // nagged about it. Only the two disagreement cases are reported.
+        if (esiCheckEnabled && !isApprenticeEmploymentType(employee.employment_type)) {
+          const version = salaryByEmployee.get(employee.id);
+          if (version) {
+            try {
+              const decision = esiApplicabilityForMonthly({
+                monthly: version.components.monthly ?? {},
+                components: (version.components.components ?? []) as any,
+                policy: payrollPolicy,
+                packs: VERIFIED_RULE_PACKS,
+                asOf: version.valid_from,
+              });
+              const crossed = BigInt(decision.basisPaise) > BigInt(decision.limitPaise);
+              const esiFlag = employee.statutory_flags?.['esi'] === true;
+              const severity =
+                payrollPolicy.esiLimitCrossingAction === 'BLOCK' ? 'BLOCKER' : 'WARNING';
+              if (crossed && esiFlag) {
+                findings.push({
+                  employeeId: employee.id,
+                  employeeCode: employee.employee_code,
+                  employeeName: employee.full_name,
+                  severity,
+                  code: 'ESI_LIMIT_CROSSING',
+                  missing: [],
+                  overrideId: null,
+                  message:
+                    `${employee.employee_code}: monthly ESI basis is ${decision.basisPaise} paise, above the ESI wage limit of ` +
+                    `${decision.limitPaise} paise, but the ESI flag is ON. Coverage continues only to the end of the ` +
+                    'contribution period (Apr–Sep / Oct–Mar).',
+                  action:
+                    'Re-evaluate the ESI flag for the next contribution period, or correct the salary basis.',
+                });
+              } else if (!crossed && !esiFlag && payrollPolicy.esiAutoApplicability === true) {
+                findings.push({
+                  employeeId: employee.id,
+                  employeeCode: employee.employee_code,
+                  employeeName: employee.full_name,
+                  severity,
+                  code: 'ESI_APPLICABILITY_MISMATCH',
+                  missing: [],
+                  overrideId: null,
+                  message:
+                    `${employee.employee_code}: monthly ESI basis is ${decision.basisPaise} paise, within the ESI wage limit of ` +
+                    `${decision.limitPaise} paise, but the ESI flag is OFF.`,
+                  action: 'Turn the ESI flag on for this employee (or correct the salary basis).',
+                });
+              }
+            } catch {
+              // A stored structure the engine cannot evaluate is a data problem
+              // the report must survive: it is reported, never thrown.
+              findings.push({
+                employeeId: employee.id,
+                employeeCode: employee.employee_code,
+                employeeName: employee.full_name,
+                severity: 'WARNING',
+                code: 'ESI_APPLICABILITY_UNKNOWN',
+                missing: [],
+                overrideId: null,
+                message: `${employee.employee_code}: the ESI applicability basis could not be computed from the latest salary version.`,
+                action: 'Check the salary version components and monthly amounts.',
+              });
+            }
+          }
         }
         const overrideRow = overrideByEmployee.get(employee.id);
         const override: GateOverride | null = overrideRow

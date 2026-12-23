@@ -15,6 +15,7 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import type pg from 'pg';
+import { Decimal } from '@hrms/money';
 import { isDateString } from '../common/validation.js';
 import type { PayrollPolicy } from '@hrms/payroll-engine';
 
@@ -34,7 +35,26 @@ const KNOWN_KEYS = new Set([
   'roundingReconciliation',
   'requireLockedAttendance',
   'periodCredit',
+  'esiAutoApplicability',
+  'esiApplicabilityComponents',
+  'esiLimitCrossingAction',
+  'incentiveGrossUpRate',
+  'incentiveGrossUpCodes',
 ]);
+
+/** A payroll component code, as the salary structures carry them. */
+const COMPONENT_CODE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+
+function componentCodeList(value: unknown, field: string): string[] | null {
+  if (value === null) return null;
+  if (
+    !Array.isArray(value) ||
+    !value.every((item) => typeof item === 'string' && COMPONENT_CODE.test(item))
+  ) {
+    throw new BadRequestException(`${field} must be a list of component codes, or null`);
+  }
+  return value.length > 0 ? (value as string[]) : null;
+}
 
 /**
  * Validate and normalise a partial payroll policy. Every unknown key is a
@@ -83,13 +103,46 @@ export function readPolicyPatch(input: unknown): Partial<PayrollPolicy> {
       out[field] = s;
     }
   }
-  for (const flag of ['wageFloorEnabled', 'requireLockedAttendance', 'periodCredit'] as const) {
+  for (const flag of ['wageFloorEnabled', 'requireLockedAttendance', 'periodCredit', 'esiAutoApplicability'] as const) {
     if (raw[flag] !== undefined) {
       if (typeof raw[flag] !== 'boolean') {
         throw new BadRequestException(`${flag} must be a boolean`);
       }
       out[flag] = raw[flag];
     }
+  }
+  if (raw.esiLimitCrossingAction !== undefined) {
+    if (raw.esiLimitCrossingAction !== 'WARN' && raw.esiLimitCrossingAction !== 'BLOCK') {
+      throw new BadRequestException('esiLimitCrossingAction must be WARN or BLOCK');
+    }
+    out.esiLimitCrossingAction = raw.esiLimitCrossingAction;
+  }
+  if (raw.esiApplicabilityComponents !== undefined) {
+    out.esiApplicabilityComponents = componentCodeList(
+      raw.esiApplicabilityComponents,
+      'esiApplicabilityComponents',
+    );
+  }
+  if (raw.incentiveGrossUpCodes !== undefined) {
+    out.incentiveGrossUpCodes = componentCodeList(raw.incentiveGrossUpCodes, 'incentiveGrossUpCodes');
+  }
+  if (raw.incentiveGrossUpRate !== undefined) {
+    const value = raw.incentiveGrossUpRate;
+    const text = typeof value === 'string' ? value : String(value);
+    if (value === null || !/^\d+(\.\d+)?$/.test(text)) {
+      throw new BadRequestException('incentiveGrossUpRate must be a decimal string between 0 and 1');
+    }
+    // Exact decimal comparison - never a float.
+    let rate: Decimal;
+    try {
+      rate = new Decimal(text);
+    } catch {
+      throw new BadRequestException('incentiveGrossUpRate must be a decimal string between 0 and 1');
+    }
+    if (rate.lt(0) || rate.gt(1)) {
+      throw new BadRequestException('incentiveGrossUpRate must be a decimal string between 0 and 1');
+    }
+    out.incentiveGrossUpRate = text;
   }
   if (raw.minimumNetPaise !== undefined) {
     if (raw.minimumNetPaise === null) out.minimumNetPaise = null;

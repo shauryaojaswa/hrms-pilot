@@ -15,6 +15,10 @@ const ROUNDING = new Set(['PAISE_HALF_UP','PAISE_HALF_EVEN','RUPEE_HALF_UP','RUP
 const STATUTORY_FLAG_KEYS = new Set([
   'pf','pfEps','pfWageBasis','pfVpfRate','esi','ptExempt','ptExemptReason',
   'lwfExempt','lwfSupervisory','gratuityEligible','yearsOfService','bonusDaysWorkedInYear',
+  // Operator-entered PT/LWF (client convention, O9): the amount is required
+  // with a recorded reason, and the reason is forbidden without the amount.
+  'ptManualOverridePaise','ptManualOverrideReason',
+  'lwfManualOverridePaise','lwfManualOverrideReason',
 ]);
 
 export function isPaiseString(value: unknown): value is string {
@@ -208,7 +212,41 @@ export function filterStatutoryFlags(input: unknown): Record<string, unknown> {
   for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
     if (STATUTORY_FLAG_KEYS.has(k)) out[k] = v;
   }
+  validateManualOverride(out, 'pt');
+  validateManualOverride(out, 'lwf');
   return out;
+}
+
+/**
+ * The manual PT/LWF override pair: a digits-only paise amount (zero allowed as
+ * an explicit zero) plus a 5..500 character non-blank reason. The reason is
+ * REQUIRED with the amount and FORBIDDEN without it - an unexplained hand
+ * entry is exactly the kind of value a payroll must never carry silently.
+ */
+function validateManualOverride(flags: Record<string, unknown>, kind: 'pt' | 'lwf'): void {
+  const amountKey = `${kind}ManualOverridePaise`;
+  const reasonKey = `${kind}ManualOverrideReason`;
+  const amount = flags[amountKey];
+  const reason = flags[reasonKey];
+  if (amount === undefined) {
+    if (reason !== undefined) {
+      throw new ValidationError(`${reasonKey} is only allowed together with ${amountKey}`);
+    }
+    return;
+  }
+  if (typeof amount !== 'string' || !/^\d+$/.test(amount)) {
+    throw new ValidationError(
+      `${amountKey} must be a non-negative integer paise string (digits only)`,
+    );
+  }
+  if (typeof reason !== 'string') {
+    throw new ValidationError(`${reasonKey} is required when ${amountKey} is set`);
+  }
+  const text = reason.trim();
+  if (text.length < 5 || text.length > 500) {
+    throw new ValidationError(`${reasonKey} must be 5 to 500 characters and not blank`);
+  }
+  flags[reasonKey] = text;
 }
 
 export function validateComponentDef(value: unknown): ComponentDef {
