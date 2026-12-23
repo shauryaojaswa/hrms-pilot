@@ -25,6 +25,7 @@ const ROUTES = [
   '/employees/tds',
   '/reports',
   '/reports/documents',
+  '/reports/attendance',
   '/reports/employee-master',
   '/documents/bulk-upload',
   '/employees/import-v2',

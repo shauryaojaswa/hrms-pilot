@@ -30,6 +30,7 @@ const ROUTES = [
   '/companies',
   '/reports',
   '/reports/documents',
+  '/reports/attendance',
   '/reports/employee-master',
   '/documents/bulk-upload',
   '/employees/import-v2',

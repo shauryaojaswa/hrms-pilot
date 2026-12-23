@@ -38,6 +38,11 @@ const REPORTS: ReportLink[] = [
     description: 'The leave ledger summed per employee and leave type - a zero is a real balance.',
   },
   {
+    href: '/reports/attendance',
+    title: 'Attendance register',
+    description: 'Day marks from the attendance sheet with marked, in-service and unmarked day coverage.',
+  },
+  {
     href: '/reports/documents',
     title: 'Missing documents',
     description: 'Who has not submitted a required document yet, computed live from the checklist.',

@@ -201,7 +201,7 @@ export function parseOneTimeSheet(
         errors.push({ code: 'KIND_INVALID', column: h[kindCol] ?? null, message: 'kind must be EARNING or DEDUCTION (or supplied as defaultKind).' });
       }
       const wcRaw = text(cells[wcCol]).toUpperCase();
-      if (wcRaw && !WAGE_CHARACTERS.has(wcRaw)) {
+      if (wcRaw && kindRaw === 'EARNING' && !WAGE_CHARACTERS.has(wcRaw)) {
         errors.push({ code: 'WAGE_CHARACTER_INVALID', column: h[wcCol] ?? null, message: 'wage character is not a recognised wage character.' });
       }
       if (code && money.paise && (kindRaw === 'EARNING' || kindRaw === 'DEDUCTION')) {
