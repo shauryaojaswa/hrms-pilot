@@ -46,5 +46,5 @@ test('admin saves an effective-dated payroll cycle and generates idempotent peri
   // Backdated cycle change is refused with an alert, never overwrites April's cycle.
   await page.getByLabel('Effective from', { exact: true }).fill('2026-04-01');
   await page.getByRole('button', { name: 'Save cycle version', exact: true }).click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: 'a payroll cycle already' })).toBeVisible();
 });
