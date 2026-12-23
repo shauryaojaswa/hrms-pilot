@@ -58,6 +58,8 @@ export const NAV: NavItem[] = [
   { href: '/reports/documents', label: 'Missing documents', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'documents' },
   { href: '/setup', label: 'Setup', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'branding' },
+  { href: '/setup/employee-fields', label: 'Employee fields', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
+  { href: '/setup/documents', label: 'Document checklist', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'documents' },
   { href: '/admin', label: 'Admin', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'admin' },
   { href: '/privacy/console', label: 'Privacy console', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'privacy' },
   { href: '/audit', label: 'Audit trail', roles: ['payroll.view'], group: 'Settings', shell: 'admin', icon: 'audit' },
