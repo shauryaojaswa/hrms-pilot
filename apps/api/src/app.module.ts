@@ -15,6 +15,7 @@ import { BrandingModule } from './branding/branding.module.js';
 import { ComplianceModule } from './compliance/compliance.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { DatabaseModule } from './db/database.module.js';
+import { DocumentBulkUploadModule } from './document-bulk-upload/document-bulk-upload.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 import { EmployeeOnboardingModule } from './employee-onboarding/employee-onboarding.module.js';
 import { EmployeeFieldsModule } from './employee-fields/employee-fields.module.js';
@@ -84,6 +85,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     AuditModule,
     RateLimitModule,
     DocumentsModule,
+    DocumentBulkUploadModule,
     EmployeeOnboardingModule,
     LettersModule,
   ],

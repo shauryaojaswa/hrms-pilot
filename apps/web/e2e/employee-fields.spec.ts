@@ -130,6 +130,16 @@ test('a field the company marked required to save blocks even a draft', async ({
   await login(page, ctx);
   await page.goto('/employees/new');
 
+  // Wait for the company's definitions to finish loading (the field itself
+  // must be on screen) before pressing Save: clicking earlier validated
+  // against an empty definition list and fell through to the API's 400,
+  // which is a different message - a race, not a product bug.
+  // Role + accessible name, not getByLabel exact: Field appends an aria-hidden
+  // '*' to a required label, so label.textContent ends with '*' while the
+  // accessible name is the label's words alone.
+  await expect(
+    page.getByRole('textbox', { name: 'Statutory card number', exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
   await fillAndCheck(page, page.getByLabel('Employee code'), `REQ-${Date.now()}`, 'Employee code');
   await fillAndCheck(page, page.getByLabel('Full name'), 'Needs Required Field', 'Full name');
 
@@ -143,7 +153,7 @@ test('a field the company marked required to save blocks even a draft', async ({
   await page.getByRole('button', { name: 'Save as draft' }).click();
   await expect(
     page.getByText('Statutory card number is required.', { exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 15_000 });
   // The form stopped it locally: nothing was written.
   expect(writes).toEqual([]);
   expect(page.url()).toContain('/employees/new');
