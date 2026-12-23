@@ -3,8 +3,16 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { fetchMe, type MeResponse } from '@/lib/session.client';
+import {
+  applyDevIdentity,
+  fetchMe,
+  fetchTenants,
+  switchTenant,
+  type MeResponse,
+  type TenantSummary,
+} from '@/lib/session.client';
 import { Alert } from '@/components/ui/Alert';
+import { Button } from '@/components/ui/Button';
 
 /**
  * WHAT THE SIGN-IN CAME BACK WITH.
@@ -16,6 +24,15 @@ import { Alert } from '@/components/ui/Alert';
  *
  * It names the person, never their tenant id, user id or role codes: those
  * are the product's internals, and an employee has no use for them.
+ *
+ * AND THE ONE QUESTION A SINGLE COMPANY CANNOT ANSWER.
+ *
+ * A platform operator holds a seat in SEVERAL companies, and the session
+ * it comes back with is bound to one of them. Which one? The person knows:
+ * the company they came to work in. So the page asks - by NAME, because a
+ * name is what a person recognises and a uuid is not - and the session is
+ * re-bound to the company they pick. One company needs no question, so the
+ * page behaves exactly as it always did.
  */
 const REDEMPTION_ERRORS: Record<string, string> = {
   invite_not_valid:
@@ -34,6 +51,9 @@ export default function AuthCallbackPage() {
   const params = useSearchParams();
   const [info, setInfo] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [companies, setCompanies] = useState<TenantSummary[] | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState<string | null>(null);
 
   const redemptionError = params?.get('error');
 
@@ -43,16 +63,43 @@ export default function AuthCallbackPage() {
       return;
     }
     fetchMe()
-      .then((me) => {
+      .then(async (me) => {
         if (!me) {
           router.replace('/login');
           return;
         }
         setInfo(me);
+        // The companies this identity may enter. A person who may be in
+        // more than one is asked which one to start in; anybody else goes
+        // straight on, exactly as before.
+        try {
+          const tenants = await fetchTenants();
+          if (tenants && tenants.operator === true && (tenants.tenants?.length ?? 0) > 1) {
+            setCompanies(tenants.tenants);
+            return;
+          }
+        } catch {
+          /* the list could not be read: carry on to the home page */
+        }
         setTimeout(() => router.replace('/'), 1200);
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'The sign-in could not be completed.'));
   }, [router, redemptionError]);
+
+  const enter = async (company: TenantSummary) => {
+    setSwitchError(null);
+    setSwitching(company.tenantId);
+    try {
+      const result = await switchTenant(company.tenantId);
+      applyDevIdentity(result);
+      router.replace('/');
+    } catch (reason: unknown) {
+      setSwitchError(
+        reason instanceof Error ? reason.message : 'That company could not be entered.',
+      );
+      setSwitching(null);
+    }
+  };
 
   return (
     <div className="mx-auto flex min-h-[60vh] max-w-md flex-col justify-center py-10">
@@ -76,7 +123,37 @@ export default function AuthCallbackPage() {
         <div className="mt-3 text-sm">
           <p className="font-medium">{info.fullName ?? 'You are signed in'}</p>
           {info.email && <p className="text-[var(--muted)]">{info.email}</p>}
-          <p className="mt-3 text-xs text-[var(--muted)]">Taking you to your home page…</p>
+          {companies ? (
+            <div className="mt-4">
+              <h2 className="text-sm font-semibold">Which company are you working in?</h2>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                You may work in more than one company. The session starts in the one you choose.
+              </p>
+              {switchError ? (
+                <div className="mt-3">
+                  <Alert tone="danger" role="alert">
+                    {switchError}
+                  </Alert>
+                </div>
+              ) : null}
+              <ul className="mt-3 space-y-2">
+                {companies.map((company) => (
+                  <li key={company.tenantId}>
+                    <Button
+                      variant="secondary"
+                      className="w-full justify-between"
+                      loading={switching === company.tenantId}
+                      onClick={() => void enter(company)}
+                    >
+                      {company.tenantName || 'Unnamed company'}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-[var(--muted)]">Taking you to your home page…</p>
+          )}
         </div>
       ) : (
         <p className="mt-2 text-xs text-[var(--muted)]">Checking your session…</p>

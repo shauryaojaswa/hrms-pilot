@@ -62,6 +62,7 @@ export default function LoginPage() {
   const [tenantId, setTenantId] = useState('');
   const [userId, setUserId] = useState('');
   const [roles, setRoles] = useState('hr.view,hr.write,payroll.view,payroll.run,payroll.approve');
+  const [operatorSub, setOperatorSub] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [code, setCode] = useState('');
@@ -78,7 +79,15 @@ export default function LoginPage() {
       setError('User ID must be a UUID');
       return;
     }
-    setDevContext({ tenantId, userId, roles: roles.split(',').map((r) => r.trim()).filter(Boolean) });
+    setDevContext({
+      tenantId,
+      userId,
+      roles: roles.split(',').map((r) => r.trim()).filter(Boolean),
+      // A platform operator signs in with the subject it signs in WITH; an
+      // ordinary tenant user has none, and the context stays a three-field
+      // one exactly as it was before operators existed.
+      operatorSub: operatorSub.trim() || undefined,
+    });
     router.push('/');
   };
 
@@ -192,6 +201,13 @@ export default function LoginPage() {
                   label="Roles (comma separated)"
                   value={roles}
                   onChange={(e) => setRoles(e.target.value)}
+                />
+                <Field
+                  label="Operator subject (dev)"
+                  value={operatorSub}
+                  onChange={(e) => setOperatorSub(e.target.value)}
+                  placeholder="the subject a platform operator signs in with"
+                  hint="Optional. Leave it empty unless this identity is a platform operator's."
                 />
                 <Button type="submit" className="min-h-[44px] w-full">
                   Sign in (dev)

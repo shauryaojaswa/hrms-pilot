@@ -20,6 +20,7 @@ export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
  */
 export function Select({ label, options, error, id, className, ...rest }: SelectProps) {
   const selectId = id ?? (label ? `select-${label.replace(/\s+/g, '-').toLowerCase()}` : undefined);
+  const errorId = selectId ? `${selectId}-error` : undefined;
   return (
     <div className="mb-3">
       {label && (
@@ -32,6 +33,7 @@ export function Select({ label, options, error, id, className, ...rest }: Select
           id={selectId}
           className={`input appearance-none pr-8 ${error ? 'border-[var(--danger)]' : ''} ${className ?? ''}`.trim()}
           aria-invalid={!!error}
+          aria-describedby={error && errorId ? errorId : undefined}
           {...rest}
         >
           {options.map((o) => (
@@ -46,7 +48,11 @@ export function Select({ label, options, error, id, className, ...rest }: Select
           strokeWidth={1.75}
         />
       </div>
-      {error && <p className="mt-1 text-xs text-[var(--danger)]">{error}</p>}
+      {error && (
+        <p id={errorId} className="mt-1 text-xs text-[var(--danger)]">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

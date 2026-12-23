@@ -16,11 +16,20 @@ export const AUTH_MODE =
 const DEV_TENANT_KEY = 'hrms.dev.tenantId';
 const DEV_USER_KEY = 'hrms.dev.userId';
 const DEV_ROLES_KEY = 'hrms.dev.roles';
+const DEV_OPERATOR_KEY = 'hrms.dev.operatorSub';
 
 export interface DevContext {
   tenantId: string;
   userId: string;
   roles: string[];
+  /**
+   * The platform operator's subject, when this identity is an operator's.
+   *
+   * It is OPTIONAL on purpose: an ordinary tenant user has no operator
+   * subject, and a caller that writes a three-field context must keep
+   * working exactly as it did before operators existed.
+   */
+  operatorSub?: string;
 }
 
 export function getDevContext(): DevContext | null {
@@ -30,7 +39,11 @@ export function getDevContext(): DevContext | null {
   const rolesRaw = window.localStorage.getItem(DEV_ROLES_KEY);
   if (!tenantId || !userId) return null;
   const roles = rolesRaw ? rolesRaw.split(',').map((r) => r.trim()).filter(Boolean) : [];
-  return { tenantId, userId, roles };
+  // An absent operator subject is undefined, never a broken context: the
+  // tenant and the user are still there, and the browser is simply not an
+  // operator's.
+  const operatorSub = window.localStorage.getItem(DEV_OPERATOR_KEY) ?? undefined;
+  return { tenantId, userId, roles, operatorSub };
 }
 
 export function setDevContext(ctx: DevContext): void {
@@ -38,6 +51,8 @@ export function setDevContext(ctx: DevContext): void {
   window.localStorage.setItem(DEV_TENANT_KEY, ctx.tenantId);
   window.localStorage.setItem(DEV_USER_KEY, ctx.userId);
   window.localStorage.setItem(DEV_ROLES_KEY, ctx.roles.join(','));
+  if (ctx.operatorSub) window.localStorage.setItem(DEV_OPERATOR_KEY, ctx.operatorSub);
+  else window.localStorage.removeItem(DEV_OPERATOR_KEY);
 }
 
 export function clearDevContext(): void {
@@ -45,6 +60,7 @@ export function clearDevContext(): void {
   window.localStorage.removeItem(DEV_TENANT_KEY);
   window.localStorage.removeItem(DEV_USER_KEY);
   window.localStorage.removeItem(DEV_ROLES_KEY);
+  window.localStorage.removeItem(DEV_OPERATOR_KEY);
 }
 
 /**
@@ -76,14 +92,19 @@ export class ApiError extends Error {
  * browser: the session cookie is HttpOnly and travels with the request on
  * its own. There is no bearer token in localStorage - a token there is
  * readable by any script on the page.
+ *
+ * The operator subject travels with them: an operator is not a tenant user
+ * until it enters a company, so the platform surface is proved by
+ * `x-operator-sub` and by nothing else.
  */
-function authHeaders(headers: Headers): void {
+export function authHeaders(headers: Headers): void {
   if (AUTH_MODE !== 'dev') return;
   const ctx = getDevContext();
   if (!ctx) return;
   headers.set('x-tenant-id', ctx.tenantId);
   headers.set('x-user-id', ctx.userId);
   headers.set('x-roles', ctx.roles.join(','));
+  if (ctx.operatorSub) headers.set('x-operator-sub', ctx.operatorSub);
 }
 
 /** The session cookie only travels when the request asks for credentials. */

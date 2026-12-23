@@ -38,6 +38,7 @@ const ROUTE_SEGMENTS = new Set([
   'attendance',
   'audit',
   'auth',
+  'companies',
   'compliance',
   'contact',
   'devices',

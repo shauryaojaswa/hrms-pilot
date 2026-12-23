@@ -7,6 +7,7 @@ import { MonthPicker } from '@/components/ui/MonthPicker';
 import { adminNav, isActive } from './nav';
 import { NAV_ICONS } from './nav-icons';
 import { BrandMark } from './BrandMark';
+import { CompanySwitcher } from './CompanySwitcher';
 import { UserMenu } from './UserMenu';
 import { useSession } from './SessionContext';
 
@@ -50,6 +51,10 @@ export function TopBar({ period, onPeriodChange }: TopBarProps) {
           <BrandMark className="text-sm" />
         </div>
         <div className="spacer" />
+        {/* The company this person is in, when there is more than one to be
+            in. It draws nothing at all for a single company: the brand mark
+            already says which company this is. */}
+        <CompanySwitcher />
         {period !== undefined && onPeriodChange && (
           // The native month input has an intrinsic width that does not fit a
           // 375px bar; on a phone it lives in the menu instead.
