@@ -290,6 +290,13 @@ export interface EmployeeSnapshot {
   leaveBalanceDays?: number | null;
   noticePayDays?: number | null;
   noticePeriodDays?: number | null;
+  /**
+   * Present ONLY for apprentice engagement types (`APPRENTICE_NAPS` /
+   * `APPRENTICE_NATS`) so the engine can raise the loud owner-decision-7
+   * warning. Left absent for non-apprentices so their snapshot hash never
+   * changes for a field they do not use.
+   */
+  employmentType?: string | null;
 }
 
 export interface PayrollPolicy {

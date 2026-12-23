@@ -822,6 +822,18 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
         '— a RULE difference from the published pack. Confirm the convention with the client.',
     });
   }
+  // Owner decision 7: NAPS/NATS apprentices carry every statutory flag off
+  // until the SME decides, and payroll must SAY SO loudly on the run (a
+  // warning the approver has to acknowledge by code, never a silent zero).
+  if (snapshot.employmentType === 'APPRENTICE_NAPS' || snapshot.employmentType === 'APPRENTICE_NATS') {
+    exceptions.push({
+      code: 'APPRENTICE_STATUTORY_OFF',
+      severity: 'WARNING',
+      message:
+        `${snapshot.employmentType} apprentice: PF, ESI, PT, LWF and gratuity are OFF by policy ` +
+        '(owner decision 7) pending SME sign-off. Verify engagement and statutory treatment before approving.',
+    });
+  }
   if (esi.crossedLimit) {
     exceptions.push({
       code: 'ESI_LIMIT_CROSSED',

@@ -76,6 +76,7 @@ interface EmployeeRow {
   local_body: string | null;
   location_id: string | null;
   tenant_id: string;
+  employment_type: string | null;
 }
 
 interface SalaryVersionRow {
@@ -256,7 +257,7 @@ export async function assembleSnapshots(
 
   const employees = await client.query<EmployeeRow>(
     `SELECT e.id, e.employee_code, e.date_of_birth, e.gender, e.date_of_joining,
-            e.date_of_exit, e.statutory_flags, l.state_code, l.local_body,
+            e.date_of_exit, e.statutory_flags, e.employment_type, l.state_code, l.local_body,
             l.id AS location_id, e.tenant_id
        FROM employees e
        LEFT JOIN work_locations l
@@ -667,6 +668,11 @@ export async function assembleSnapshots(
       : undefined;
 
     assembled.push({
+      // Only apprentices carry `employmentType` in the snapshot, so no other
+      // employee's inputHash changes for a field it never reads.
+      ...(employee.employment_type === 'APPRENTICE_NAPS' || employee.employment_type === 'APPRENTICE_NATS'
+        ? { employmentType: employee.employment_type }
+        : {}),
       employeeId: employee.id,
       employeeCode: employee.employee_code,
       joinDate: String(employee.date_of_joining),
