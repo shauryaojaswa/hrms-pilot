@@ -40,8 +40,10 @@ each with **13/13 non-Deploy CI jobs green**; only `Deploy (OIDC)` fails, on exp
   `apps/api/src/{manager,notifications}/test/` (not matched by CI's `apps/api/test` path filter) import `AuthModule`
   without `OperatorModule`, so Nest boot DI failed in `beforeAll` and killed 2 vitest fork workers. `AuthModule` now
   imports `OperatorModule` explicitly. Tests unchanged; both suites pass 13/13 and full local `vitest run` is 188/188.
-  CI `DB verify` test command now includes `apps/api/src` so those files are no longer skipped in CI (`8c17e04` CI
-  run was still in progress at time of writing — verify with `gh run list` for its final status).
+  CI `DB verify` test command now includes `apps/api/src` so those files are no longer skipped in CI. **CI run on
+  `8c17e04` verified green: all 13 non-Deploy jobs succeeded, including DB verify (with `apps/api/src` tests), Migration
+  lint, Tenancy + secret gates (semgrep + gitleaks), container builds and full Browser journeys (Playwright).** Only
+  `Deploy (OIDC)` fails, on expired AWS credentials.
 
 ---
 
