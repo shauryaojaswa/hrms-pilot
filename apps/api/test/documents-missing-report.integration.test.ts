@@ -250,12 +250,33 @@ describe('the missing-document report', () => {
     expect(formulaLine).toBeTruthy();
     expect(formulaLine!.trimStart().startsWith('=')).toBe(false);
 
+    // XLSX and PDF downloads exist and carry the same report and its count cards.
+    const { default: readXlsxFile } = await import('read-excel-file/node');
+    const xlsxRes = await fetch(`${baseUrl}/v1/documents/missing.xlsx?documentType=AADHAAR`, {
+      headers: { 'x-tenant-id': tenantA, 'x-user-id': userA, 'x-roles': 'hr.view' },
+    });
+    expect(xlsxRes.status).toBe(200);
+    const xlsxBytes = Buffer.from(await xlsxRes.arrayBuffer());
+    const xlsxSheets = await readXlsxFile(xlsxBytes);
+    const aboutText = JSON.stringify(xlsxSheets.find((s) => s.sheet === 'About')?.data ?? []);
+    expect(aboutText).toContain('documentType=AADHAAR');
+    expect(aboutText).toContain('missing');
+
+    const pdfRes = await fetch(`${baseUrl}/v1/documents/missing.pdf?documentType=AADHAAR`, {
+      headers: { 'x-tenant-id': tenantA, 'x-user-id': userA, 'x-roles': 'hr.view' },
+    });
+    expect(pdfRes.status).toBe(200);
+    expect(pdfRes.headers.get('content-type')).toContain('pdf');
+    const { pdfText } = await import('@hrms/payslip');
+    const pdfTextContent = pdfText(Buffer.from(await pdfRes.arrayBuffer()));
+    expect(pdfTextContent).toContain('Missing documents report');
+    expect(pdfTextContent).toContain('documentType=AADHAAR');
     const audited = await owner.query(
       `SELECT count(*)::int AS c FROM audit_log
         WHERE tenant_id = $1 AND action = 'documents.missing_report_exported'`,
       [tenantA],
     );
-    expect(audited.rows[0].c).toBe(1);
+    expect(audited.rows[0].c).toBe(3);
   });
 
   it("is the tenant's own: another tenant gets an empty report", async () => {

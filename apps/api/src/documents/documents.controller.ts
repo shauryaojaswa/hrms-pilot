@@ -42,7 +42,13 @@ import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { DocumentsService, MAX_UPLOAD_BYTES } from './documents.service.js';
-import { missingReportCsv, type MissingReportFilters } from './missing-report.js';
+import {
+  missingReportPdf,
+  missingReportTabularCsv,
+  missingReportXlsx,
+  type MissingReportFilters,
+} from './missing-report.js';
+import { PDF_CONTENT_TYPE, XLSX_CONTENT_TYPE } from '@hrms/tabular-export';
 import { EMPLOYMENT_TYPES } from '../employees/employees.validation.js';
 
 /**
@@ -162,7 +168,7 @@ export class DocumentsController {
     return toJsonSafe(await this.documents.missingReport(context, readMissingFilters(query)));
   }
 
-  /** The same report as a CSV, audited as a download. */
+  /** The same report as a CSV / XLSX / PDF, audited as a download. */
   @Get('missing.csv')
   async missingCsv(
     @Tenant() context: TenantContext,
@@ -175,7 +181,41 @@ export class DocumentsController {
       .status(200)
       .type('text/csv')
       .setHeader('content-disposition', 'attachment; filename="missing-documents.csv"')
-      .send(missingReportCsv(report));
+      .send(missingReportTabularCsv(report));
+  }
+
+  @Get('missing.xlsx')
+  async missingXlsx(
+    @Tenant() context: TenantContext,
+    @Query() query: Record<string, string | undefined>,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const report = await this.documents.missingReport(context, readMissingFilters(query), true);
+    const body = await missingReportXlsx(report);
+    response
+      .status(200)
+      .type(XLSX_CONTENT_TYPE)
+      .setHeader('content-disposition', 'attachment; filename="missing-documents.xlsx"')
+      .setHeader('x-content-type-options', 'nosniff')
+      .send(body);
+  }
+
+  @Get('missing.pdf')
+  async missingPdf(
+    @Tenant() context: TenantContext,
+    @Query() query: Record<string, string | undefined>,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const report = await this.documents.missingReport(context, readMissingFilters(query), true);
+    const body = await missingReportPdf(report);
+    response
+      .status(200)
+      .type(PDF_CONTENT_TYPE)
+      .setHeader('content-disposition', 'attachment; filename="missing-documents.pdf"')
+      .setHeader('x-content-type-options', 'nosniff')
+      .send(body);
   }
 
   /** Every document of the tenant. */

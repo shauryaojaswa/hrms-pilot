@@ -25,6 +25,12 @@
 import type pg from 'pg';
 import { isSpreadsheetFormula } from '../common/spreadsheet.js';
 import { appliesToEmployee } from './document-types.js';
+import {
+  renderTableCsv,
+  renderTablePdf,
+  renderTableXlsx,
+  type TabularModel,
+} from '@hrms/tabular-export';
 
 export interface MissingReportFilters {
   documentType?: string;
@@ -371,6 +377,69 @@ export function missingReportCsv(report: MissingReport): string {
     }
   }
   return `${lines.join('\r\n')}\r\n`;
+}
+
+/** The count-card summary as text lines, carried into every format. */
+export function missingReportCountLines(report: MissingReport): string[] {
+  return report.counts.map(
+    (c) =>
+      `${c.label} (${c.documentType}): missing ${c.missing}, not verified ${c.notVerified}, ` +
+      `rejected ${c.rejected}, expired ${c.expired}, withdrawn ${c.withdrawn}, ` +
+      `number without scan ${c.numberWithoutScan}, scan without number ${c.scanWithoutNumber}` +
+      (c.required ? ' [required]' : ' [optional]'),
+  );
+}
+
+function missingReportModel(report: MissingReport): TabularModel {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const row of report.rows) {
+    for (const problem of row.problems) {
+      rows.push({
+        employeeCode: row.employeeCode,
+        fullName: row.fullName,
+        dateOfJoining: row.dateOfJoining ?? '',
+        locationName: row.locationName ?? '',
+        departmentName: row.departmentName ?? '',
+        mobileMasked: row.mobileMasked ?? '',
+        documentType: problem.documentType,
+        required: problem.required ? 'Yes' : 'No',
+        reason: problem.reason,
+      });
+    }
+  }
+  return {
+    title: 'Missing documents report',
+    subtitle: `${report.employeeCount} employees checked; ${report.rows.length} have a gap (${rows.length} gap rows)`,
+    metaLines: [
+      `filters: ${describeFilters(report.filters)}`,
+      ...missingReportCountLines(report),
+      ...(report.truncated ? [`TRUNCATED at ${MISSING_REPORT_LIMIT} employees`] : []),
+    ],
+    columns: [
+      { key: 'employeeCode', header: 'Employee code' },
+      { key: 'fullName', header: 'Employee name' },
+      { key: 'dateOfJoining', header: 'Joining date' },
+      { key: 'locationName', header: 'Location' },
+      { key: 'departmentName', header: 'Department' },
+      { key: 'mobileMasked', header: 'Mobile' },
+      { key: 'documentType', header: 'Document' },
+      { key: 'required', header: 'Required' },
+      { key: 'reason', header: 'Reason' },
+    ],
+    rows,
+  };
+}
+
+export function missingReportTabularCsv(report: MissingReport): string {
+  return renderTableCsv(missingReportModel(report));
+}
+
+export function missingReportXlsx(report: MissingReport): Promise<Buffer> {
+  return renderTableXlsx(missingReportModel(report), 'Missing documents');
+}
+
+export function missingReportPdf(report: MissingReport): Promise<Buffer> {
+  return renderTablePdf(missingReportModel(report));
 }
 
 function describeFilters(filters: MissingReportFilters): string {
