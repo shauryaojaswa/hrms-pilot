@@ -1189,8 +1189,8 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
         code: 'NOTICE_PAY_DATA_MISSING',
         severity: 'WARNING',
         message:
-          'Settlement run: notice-period days not supplied - notice pay was not computed. ' +
-          'Supply noticePayDays on the snapshot before approving.',
+          'Settlement run: notice pay days not recorded for this employee - notice pay was not computed. ' +
+          'Record notice pay days on the settlement run (0 if notice was served) before approving.',
       });
     }
   }

@@ -53,6 +53,8 @@ export interface PayrollResult {
 export interface RunSummary {
   runId: string;
   status: string;
+  /** REGULAR, OFF_CYCLE, ARREARS, SUPPLEMENTARY, settlement kinds, BONUS. */
+  runKind?: string;
   /**
    * Why the run failed, when it failed. A FAILED run with no reason is a
    * screen saying "broken" and nothing to act on.

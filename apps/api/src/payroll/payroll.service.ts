@@ -23,7 +23,14 @@ import {
   type RunResult,
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
-import { assembleSnapshots, createRunRow, persistRunOutput, recordStep } from '@hrms/payroll-runner';
+import {
+  assembleSnapshots,
+  createRunRow,
+  isSettlementRunKind,
+  persistRunOutput,
+  recordStep,
+  type SettlementInput,
+} from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
 import { notifyPayrollReadyForApproval } from '../notifications/notification-producers.js';
@@ -50,8 +57,39 @@ export interface PayrollRequest {
   entityId?: string;
   /** Run kind. Drives engine terminal-dues logic. */
   runKind?: 'REGULAR' | 'OFF_CYCLE' | 'ARREARS' | 'SUPPLEMENTARY' | 'SETTLEMENT' | 'FINAL_SETTLEMENT' | 'FULL_AND_FINAL' | 'FNF' | 'BONUS';
+  /**
+   * Per-employee decisions for a full-and-final settlement run.
+   *
+   * `noticePayDays` is explicit (0 = notice was served, null = not recorded
+   * and the engine warns); `leaveEncashmentDays` overrides the balance the
+   * assembler derives from encashable leave ledger rows when omitted.
+   */
+  settlementInputs?: SettlementInput[];
   /** When true, compute and persist synchronously (legacy path). Default: false (enqueue). */
   sync?: boolean;
+}
+
+const RUN_KINDS = new Set([
+  'REGULAR',
+  'OFF_CYCLE',
+  'ARREARS',
+  'SUPPLEMENTARY',
+  'SETTLEMENT',
+  'FINAL_SETTLEMENT',
+  'FULL_AND_FINAL',
+  'FNF',
+  'BONUS',
+]);
+
+/** A day quantity: finite, non-negative, at most two decimals and a sane cap. */
+function isDayQuantity(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1000 &&
+    Math.abs(value * 100 - Math.round(value * 100)) < 1e-6
+  );
 }
 
 /**
@@ -73,6 +111,8 @@ const DEFAULT_POLICY: PayrollPolicy = {
 export interface RunSummary {
   runId: string;
   status: string;
+  /** REGULAR, OFF_CYCLE, ARREARS, SUPPLEMENTARY, settlement kinds, BONUS. */
+  runKind?: string;
   /**
    * Why the run failed, when it failed.
    *
@@ -221,6 +261,8 @@ export class PayrollService {
         policy: request.policy ?? null,
         rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
         engineVersion: '0.2.0',
+        runKind: request.runKind ?? 'REGULAR',
+        settlementInputs: request.settlementInputs ?? [],
         inputHash: result.runHash,
         resultHash: result.runHash,
       };
@@ -274,6 +316,7 @@ export class PayrollService {
       return {
         runId,
         status: 'COMPUTED',
+        runKind: request.runKind ?? 'REGULAR',
         engineVersion: '0.2.0',
         runHash: result.runHash,
         totalGrossPaise: result.totalGrossPaise.toString(),
@@ -335,6 +378,7 @@ export class PayrollService {
     // The employee list is CANONICALISED before it is hashed: the same
     // employees in a different order are the same request.
     const canonicalIds = [...employeeIds].sort();
+    this.assertSettlementInputsInRun(request, canonicalIds);
     const requestHash = this.runRequestHash(context, request, canonicalIds, entityId, packs);
 
     const chunkSize = 25;
@@ -392,6 +436,8 @@ export class PayrollService {
             entityId,
             userId: context.userId,
             chunkSize,
+            runKind: request.runKind ?? 'REGULAR',
+            settlementInputs: request.settlementInputs ?? [],
           }),
         ],
       );
@@ -399,6 +445,7 @@ export class PayrollService {
       return {
         runId,
         status: 'COMPUTING',
+        runKind: request.runKind ?? 'REGULAR',
         engineVersion: '0.2.0',
         runHash: '',
         totalGrossPaise: '0',
@@ -718,6 +765,7 @@ export class PayrollService {
       const { rows } = await client.query<{
         id: string;
         status: string;
+        run_kind: string;
         failure_reason: string | null;
         engine_version: string;
         snapshot_hash: string | null;
@@ -732,7 +780,7 @@ export class PayrollService {
         pf_admin_top_up_paisa: string;
         lwf_employer_min_top_up_paisa: string;
       }>(
-        `SELECT r.id, r.status, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at,
+        `SELECT r.id, r.status, r.run_kind, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at,
                 p.year, p.month,
                 coalesce(sum(s.gross_paisa), 0) AS gross,
                 coalesce(sum(s.deductions_paisa), 0) AS deductions,
@@ -745,7 +793,7 @@ export class PayrollService {
            JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
            LEFT JOIN payroll_statements s ON s.tenant_id = r.tenant_id AND s.run_id = r.id
           WHERE ${conditions.join(' AND ')}
-          GROUP BY r.id, r.status, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at, p.year, p.month
+          GROUP BY r.id, r.status, r.run_kind, r.failure_reason, r.engine_version, r.snapshot_hash, r.created_at, p.year, p.month
           ORDER BY r.created_at DESC
           LIMIT 200`,
         params,
@@ -756,6 +804,7 @@ export class PayrollService {
         return {
           runId: row.id,
           status: row.status,
+          runKind: row.run_kind,
           /**
            * WHY it failed, and WHEN it started.
            *
@@ -802,6 +851,7 @@ export class PayrollService {
       const run = await client.query<{
         id: string;
         status: string;
+        run_kind: string;
         engine_version: string;
         snapshot_hash: string | null;
         created_by: string | null;
@@ -815,7 +865,7 @@ export class PayrollService {
         period_start: string;
         period_end: string;
       }>(
-        `SELECT r.id, r.status, r.engine_version, r.snapshot_hash, r.created_by, r.created_at,
+        `SELECT r.id, r.status, r.run_kind, r.engine_version, r.snapshot_hash, r.created_by, r.created_at,
                 r.failure_reason,
                 r.total_employee_count, r.computed_employee_count, r.entity_id,
                 coalesce(r.pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
@@ -923,6 +973,7 @@ export class PayrollService {
       const summary: RunSummary = {
         runId: run.rows[0]!.id,
         status: run.rows[0]!.status,
+        runKind: run.rows[0]!.run_kind,
         // Why it failed, and when it started. The LIST already returned both;
         // the DETAIL did not, so the run page said "The API returned no reason"
         // while the dashboard - reading the same database - showed the reason
@@ -1280,7 +1331,7 @@ export class PayrollService {
     entityId: string,
     packs: readonly RulePack[],
   ): string {
-    const canonical = {
+    const canonical: Record<string, unknown> = {
       tenantId: context.tenantId,
       period: {
         periodStart: request.period.periodStart,
@@ -1293,6 +1344,17 @@ export class PayrollService {
       packs: packs.map((pack) => `${pack.code}@${pack.version}`).sort(),
       runKind: request.runKind ?? 'REGULAR',
     };
+    // Only present when a settlement decision is supplied, so the request
+    // hash of an ordinary monthly run is byte-for-byte what it was before.
+    if (request.settlementInputs && request.settlementInputs.length > 0) {
+      canonical['settlementInputs'] = request.settlementInputs
+        .map((entry) => ({
+          employeeId: entry.employeeId,
+          noticePayDays: entry.noticePayDays ?? null,
+          leaveEncashmentDays: entry.leaveEncashmentDays ?? null,
+        }))
+        .sort((a, b) => a.employeeId.localeCompare(b.employeeId));
+    }
     return createHash('sha256').update(canonicalize(canonical)).digest('hex');
   }
 
@@ -1430,8 +1492,68 @@ export class PayrollService {
       if (request.entityId !== undefined && !isUuid(request.entityId)) {
         throw new ValidationError('entityId must be a uuid');
       }
+      if (request.runKind !== undefined && !RUN_KINDS.has(String(request.runKind))) {
+        throw new ValidationError(
+          'runKind must be one of REGULAR, OFF_CYCLE, ARREARS, SUPPLEMENTARY, SETTLEMENT, FINAL_SETTLEMENT, FULL_AND_FINAL, FNF, BONUS',
+        );
+      }
       if (request.employeeIds !== undefined) {
         requireUuidArray(request.employeeIds, 'employeeIds');
+      }
+      const settlementRun = isSettlementRunKind(request.runKind);
+      if (
+        settlementRun &&
+        mode === 'run' &&
+        (request.employeeIds === undefined || request.employeeIds.length === 0) &&
+        (request.snapshots === undefined || request.snapshots.length === 0)
+      ) {
+        throw new ValidationError(
+          'a settlement run must name the employees being settled (employeeIds); it never defaults to everyone on the payroll',
+        );
+      }
+      if (request.settlementInputs !== undefined) {
+        if (!settlementRun) {
+          throw new ValidationError('settlementInputs is only valid for a settlement run kind');
+        }
+        if (request.snapshots !== undefined && request.snapshots.length > 0) {
+          throw new ValidationError('settlementInputs cannot be combined with inline snapshots');
+        }
+        if (!Array.isArray(request.settlementInputs)) {
+          throw new ValidationError('settlementInputs must be an array');
+        }
+        if (request.settlementInputs.length > 5000) {
+          throw new ValidationError('settlementInputs is limited to 5000 entries per request');
+        }
+        const seen = new Set<string>();
+        for (const entry of request.settlementInputs) {
+          if (
+            entry === null ||
+            typeof entry !== 'object' ||
+            Array.isArray(entry) ||
+            !isUuid((entry as SettlementInput).employeeId)
+          ) {
+            throw new ValidationError('every settlementInputs entry needs a uuid employeeId');
+          }
+          const item = entry as SettlementInput;
+          if (seen.has(item.employeeId)) {
+            throw new ValidationError('settlementInputs names an employee more than once');
+          }
+          seen.add(item.employeeId);
+          if (item.noticePayDays !== undefined && item.noticePayDays !== null && !isDayQuantity(item.noticePayDays)) {
+            throw new ValidationError(
+              'settlementInputs.noticePayDays must be a number from 0 to 1000 with at most two decimals, or null',
+            );
+          }
+          if (
+            item.leaveEncashmentDays !== undefined &&
+            item.leaveEncashmentDays !== null &&
+            !isDayQuantity(item.leaveEncashmentDays)
+          ) {
+            throw new ValidationError(
+              'settlementInputs.leaveEncashmentDays must be a number from 0 to 1000 with at most two decimals, or null',
+            );
+          }
+        }
       }
       if (request.snapshots !== undefined) {
         if (!Array.isArray(request.snapshots)) {
@@ -1474,6 +1596,23 @@ export class PayrollService {
       throw error;
     }
     void context;
+  }
+
+  /**
+   * A settlement decision must belong to somebody in THIS run. An entry for an
+   * employee outside the run would otherwise be silently ignored, and a
+   * manager who recorded notice pay days for the wrong person would see a run
+   * that looked complete with a warning on somebody else's payslip.
+   */
+  private assertSettlementInputsInRun(request: PayrollRequest, ids: readonly string[]): void {
+    if (!request.settlementInputs || request.settlementInputs.length === 0) return;
+    const inRun = new Set(ids);
+    const unknown = request.settlementInputs.filter((entry) => !inRun.has(entry.employeeId));
+    if (unknown.length > 0) {
+      throw new BadRequestException(
+        'settlementInputs names an employee who is not in this run',
+      );
+    }
   }
 
   /**
@@ -1524,9 +1663,15 @@ export class PayrollService {
           'no employees to pay — add employees for this tenant first',
         );
       }
+      this.assertSettlementInputsInRun(request, ids);
       snapshots.push(
         ...(await this.db.withTenant(context.tenantId, (client) =>
-          assembleSnapshots(client, ids, request.period, { runKind: request.runKind, settlement: /settle|final|fnf/i.test(request.runKind ?? '') }),        )),
+          assembleSnapshots(client, ids, request.period, {
+            runKind: request.runKind,
+            settlement: isSettlementRunKind(request.runKind),
+            settlementInputs: request.settlementInputs,
+          }),
+        )),
       );
     }
 

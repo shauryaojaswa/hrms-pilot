@@ -122,6 +122,7 @@ export class EmployeesService {
       gender: row.gender,
       dateOfJoining: row.date_of_joining,
       dateOfExit: row.date_of_exit ?? undefined,
+      noticePeriodDays: row.notice_period_days ?? undefined,
       status: row.status,
       locationId: row.location_id,
       departmentId: row.department_id ?? undefined,
@@ -140,8 +141,8 @@ export class EmployeesService {
     this.validateEmployee(body, true);
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
-        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, date_of_exit, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb) RETURNING *`,
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb) RETURNING *`,
         [
           tenantId,
           body.employeeCode,
@@ -150,6 +151,7 @@ export class EmployeesService {
           body.gender,
           body.dateOfJoining,
           body.dateOfExit ?? null,
+          body.noticePeriodDays ?? null,
           body.status ?? 'DRAFT',
           body.locationId,
           body.departmentId ?? null,
@@ -213,6 +215,7 @@ export class EmployeesService {
       if (body.gender !== undefined) set('gender', body.gender);
       if (body.dateOfJoining !== undefined) set('date_of_joining', body.dateOfJoining);
       if (body.dateOfExit !== undefined) set('date_of_exit', body.dateOfExit);
+      if (body.noticePeriodDays !== undefined) set('notice_period_days', body.noticePeriodDays);
       if (body.status !== undefined) set('status', body.status);
       if (body.locationId !== undefined) set('location_id', body.locationId);
       if (body.departmentId !== undefined) set('department_id', body.departmentId);
@@ -344,6 +347,16 @@ export class EmployeesService {
       if (body.dateOfExit !== undefined && body.dateOfExit !== null && !isDateString(body.dateOfExit)) throw new ValidationError('dateOfExit invalid');
       if (body.status !== undefined && !['DRAFT','ACTIVE','NOTICE','EXITED'].includes(body.status)) throw new ValidationError('status invalid');
     }
+    if (body.noticePeriodDays !== undefined && body.noticePeriodDays !== null) {
+      if (
+        typeof body.noticePeriodDays !== 'number' ||
+        !Number.isInteger(body.noticePeriodDays) ||
+        body.noticePeriodDays < 0 ||
+        body.noticePeriodDays > 365
+      ) {
+        throw new ValidationError('noticePeriodDays must be a whole number of days between 0 and 365');
+      }
+    }
     if (body.statutoryFlags !== undefined) filterStatutoryFlags(body.statutoryFlags);
     if (body.bankAccounts !== undefined && !Array.isArray(body.bankAccounts)) throw new ValidationError('bankAccounts must be an array');
     // A name that a spreadsheet would read as a FORMULA must never enter the
@@ -379,6 +392,7 @@ export class EmployeesService {
       gender: r.gender,
       dateOfJoining: r.date_of_joining,
       dateOfExit: r.date_of_exit ?? undefined,
+      noticePeriodDays: r.notice_period_days ?? undefined,
       status: r.status,
       locationId: r.location_id,
       departmentId: r.department_id ?? undefined,

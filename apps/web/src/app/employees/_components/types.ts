@@ -40,6 +40,9 @@ export interface Employee {
   gender: Gender;
   dateOfJoining: string;
   dateOfExit?: string;
+  /** Contractual notice period in days. Master data only: notice pay at
+   *  settlement is a per-run decision and never assumed from this. */
+  noticePeriodDays?: number;
   status: EmployeeStatus;
   locationId: string;
   departmentId?: string;
@@ -179,6 +182,8 @@ export interface EmployeeFormValues {
   gender: Gender;
   dateOfJoining: string;
   dateOfExit: string;
+  /** Days, as typed. Empty means "not recorded". */
+  noticePeriodDays: string;
   status: EmployeeStatus;
   locationId: string;
   departmentId: string;

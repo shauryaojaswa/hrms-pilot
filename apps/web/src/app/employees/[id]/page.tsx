@@ -162,7 +162,12 @@ export default function EmployeeDetailPage() {
               <KeyValue label="Date of birth">{formatDate(current.dateOfBirth)}</KeyValue>
               <KeyValue label="Date of joining">{formatDate(current.dateOfJoining)}</KeyValue>
               <KeyValue label="Date of exit">
-                {current.dateOfExit ? formatDate(current.dateOfExit) : '—'}
+                {current.dateOfExit ? formatDate(current.dateOfExit) : '-'}
+              </KeyValue>
+              <KeyValue label="Notice period">
+                {current.noticePeriodDays === undefined || current.noticePeriodDays === null
+                  ? '-'
+                  : `${current.noticePeriodDays} days`}
               </KeyValue>
               <KeyValue label="Location">{locationName ?? current.locationId}</KeyValue>
               <KeyValue label="Department">{departmentName ?? current.departmentId ?? '—'}</KeyValue>

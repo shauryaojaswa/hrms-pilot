@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Modal } from '@/components/ui/Modal';
 import { Field } from '@/components/ui/Field';
+import { Select } from '@/components/ui/Select';
 import { StatusBadge, statusLabel } from '@/components/ui/StatusBadge';
 import { Table, THead, TBody } from '@/components/ui/Table';
 import { MonthPicker } from '@/components/ui/MonthPicker';
@@ -20,6 +21,33 @@ import { Lock } from 'lucide-react';
 import type { RunSummary } from './_components/types';
 import { periodLabel } from './_components/period';
 import { RUN_STATUSES } from './_components/run-status';
+import { RUN_KIND_OPTIONS, isSettlementRunKind, runKindLabel } from './_components/run-kind';
+import {
+  SettlementPicker,
+  type Leaver,
+  type SettlementRow,
+} from './_components/SettlementPicker';
+
+/** Days as typed by a manager: empty, or 0..1000 with at most two decimals. */
+function parseDays(raw: string): number | null | 'invalid' {
+  const text = raw.trim();
+  if (text === '') return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return 'invalid';
+  const value = Number(text);
+  if (!Number.isFinite(value) || value < 0 || value > 1000) return 'invalid';
+  return value;
+}
+
+function uniqueLeavers(items: Leaver[]): Leaver[] {
+  const seen = new Set<string>();
+  const out: Leaver[] = [];
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
 
 const MONTHS = ['Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec','Jan','Feb','Mar'];
 
@@ -32,8 +60,53 @@ export default function PayrollRunsPage() {
   const [status, setStatus] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ periodStart: '', periodEnd: '', financialYear: '', entityId: '' });
+  const [form, setForm] = useState({
+    periodStart: '',
+    periodEnd: '',
+    financialYear: '',
+    entityId: '',
+    runKind: 'REGULAR',
+  });
   const [wizardStep, setWizardStep] = useState(0);
+  const [wizardError, setWizardError] = useState<string | null>(null);
+
+  // Settlement-run inputs. Leavers are read only when a settlement kind is
+  // chosen, so an ordinary monthly run makes no extra request.
+  const [leavers, setLeavers] = useState<Leaver[]>([]);
+  const [leaversLoaded, setLeaversLoaded] = useState(false);
+  const [leaversLoading, setLeaversLoading] = useState(false);
+  const [leaversError, setLeaversError] = useState<string | null>(null);
+  const [selectedLeavers, setSelectedLeavers] = useState<Set<string>>(new Set());
+  const [settlementRows, setSettlementRows] = useState<Record<string, SettlementRow>>({});
+
+  const loadLeavers = async () => {
+    setLeaversLoading(true);
+    setLeaversError(null);
+    try {
+      const [notice, exited]: any[] = await Promise.all([
+        api.get('/v1/employees?status=NOTICE&pageSize=200'),
+        api.get('/v1/employees?status=EXITED&pageSize=200'),
+      ]);
+      const items = [
+        ...(Array.isArray(notice?.items) ? notice.items : []),
+        ...(Array.isArray(exited?.items) ? exited.items : []),
+      ] as Leaver[];
+      setLeavers(uniqueLeavers(items));
+      setLeaversLoaded(true);
+    } catch (e: any) {
+      setLeaversError(e?.message ?? 'Could not load employees who are leaving');
+    } finally {
+      setLeaversLoading(false);
+    }
+  };
+
+  const settlementMode = isSettlementRunKind(form.runKind);
+  useEffect(() => {
+    if (newOpen && settlementMode && !leaversLoaded && !leaversLoading) {
+      void loadLeavers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newOpen, settlementMode, leaversLoaded]);
 
   const loadAll = async () => {
     setLoading(true);
@@ -113,17 +186,52 @@ export default function PayrollRunsPage() {
   }, [allRuns, period.year, period.month, status]);
 
   const createRun = async () => {
+    setWizardError(null);
+    const body: any = {
+      period: { periodStart: form.periodStart, periodEnd: form.periodEnd, financialYear: form.financialYear },
+      runKind: form.runKind,
+    };
+    if (form.entityId) body.entityId = form.entityId;
+
+    if (settlementMode) {
+      const chosen = leavers.filter((l) => selectedLeavers.has(l.id));
+      if (chosen.length === 0) {
+        setWizardError('Choose at least one employee to settle. A settlement run never pays the whole payroll by default.');
+        return;
+      }
+      const settlementInputs: { employeeId: string; noticePayDays?: number; leaveEncashmentDays?: number }[] = [];
+      for (const employee of chosen) {
+        const row = settlementRows[employee.id] ?? { noticePayDays: '', leaveEncashmentDays: '' };
+        const notice = parseDays(row.noticePayDays);
+        if (notice === 'invalid') {
+          setWizardError(`Notice pay days for ${employee.employeeCode} must be 0 to 1000 with at most two decimals, or blank.`);
+          return;
+        }
+        const leave = parseDays(row.leaveEncashmentDays);
+        if (leave === 'invalid') {
+          setWizardError(`Leave encashment days for ${employee.employeeCode} must be 0 to 1000 with at most two decimals, or blank.`);
+          return;
+        }
+        const entry: { employeeId: string; noticePayDays?: number; leaveEncashmentDays?: number } = {
+          employeeId: employee.id,
+        };
+        if (notice !== null) entry.noticePayDays = notice;
+        if (leave !== null) entry.leaveEncashmentDays = leave;
+        settlementInputs.push(entry);
+      }
+      body.employeeIds = chosen.map((e) => e.id);
+      body.settlementInputs = settlementInputs;
+    }
+
     setCreating(true);
     try {
-      const body: any = { period: { periodStart: form.periodStart, periodEnd: form.periodEnd, financialYear: form.financialYear } };
-      if (form.entityId) body.entityId = form.entityId;
       const res: any = await api.post('/v1/payroll/runs', body);
       setNewOpen(false);
       const id = res?.runId ?? res?.id ?? res?.run?.runId;
       if (id) router.push(`/payroll/runs/${id}`);
       else loadAll();
     } catch (e: any) {
-      setError(e?.message ?? 'Create failed');
+      setWizardError(e?.message ?? 'Create failed');
     } finally {
       setCreating(false);
     }
@@ -136,7 +244,11 @@ export default function PayrollRunsPage() {
       periodEnd: period.periodEnd,
       financialYear: period.financialYear,
       entityId: form.entityId,
+      runKind: 'REGULAR',
     });
+    setSelectedLeavers(new Set());
+    setSettlementRows({});
+    setWizardError(null);
     setWizardStep(0);
     setNewOpen(true);
   };
@@ -274,6 +386,9 @@ export default function PayrollRunsPage() {
                         {periodLabel(r) || 'Period unknown'}{' '}
                         <span className="mono text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)}</span>
                       </Link>
+                      {runKindLabel(r.runKind) && (
+                        <div className="text-xs text-[var(--muted)]">{runKindLabel(r.runKind)}</div>
+                      )}
                       {r.status === 'FAILED' && r.failureReason && (
                         <div className="text-xs text-[var(--danger-text)]">{r.failureReason}</div>
                       )}
@@ -306,6 +421,9 @@ export default function PayrollRunsPage() {
                   </Link>
                   <StatusBadge status={r.status} />
                 </div>
+                {runKindLabel(r.runKind) && (
+                  <div className="text-xs text-[var(--muted)]">{runKindLabel(r.runKind)}</div>
+                )}
                 <div className="mt-1 text-sm">Net: <span className="mono font-semibold">{rupees(r.totalNetPaise)}</span></div>
                 <div className="text-xs text-[var(--muted)]">run {r.runId.slice(0, 8)} · {r.employeeCount} employees</div>
                 {r.status === 'FAILED' && r.failureReason && (
@@ -378,6 +496,54 @@ export default function PayrollRunsPage() {
             <Field label="Period end"><input className="input" value={form.periodEnd} onChange={(e) => setForm({ ...form, periodEnd: e.target.value })} placeholder="2026-04-30" /></Field>
             <Field label="Financial year"><input className="input" value={form.financialYear} onChange={(e) => setForm({ ...form, financialYear: e.target.value })} placeholder="2026-27" /></Field>
             <Field label="Entity id (optional)"><input className="input" value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} /></Field>
+            <Select
+              id="runKind"
+              label="Run type"
+              options={RUN_KIND_OPTIONS}
+              value={form.runKind}
+              onChange={(e) => {
+                setWizardError(null);
+                setForm({ ...form, runKind: e.target.value });
+              }}
+            />
+            {settlementMode && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold">Employees to settle</h3>
+                <SettlementPicker
+                  leavers={leavers}
+                  loading={leaversLoading}
+                  error={leaversError}
+                  onRetry={() => void loadLeavers()}
+                  selected={selectedLeavers}
+                  onToggle={(employeeId, checked) => {
+                    setWizardError(null);
+                    setSelectedLeavers((prev) => {
+                      const next = new Set(prev);
+                      if (checked) next.add(employeeId);
+                      else next.delete(employeeId);
+                      return next;
+                    });
+                    setSettlementRows((prev) =>
+                      prev[employeeId]
+                        ? prev
+                        : { ...prev, [employeeId]: { noticePayDays: '', leaveEncashmentDays: '' } },
+                    );
+                  }}
+                  rows={settlementRows}
+                  onRowChange={(employeeId, patch) =>
+                    setSettlementRows((prev) => ({
+                      ...prev,
+                      [employeeId]: {
+                        noticePayDays: prev[employeeId]?.noticePayDays ?? '',
+                        leaveEncashmentDays: prev[employeeId]?.leaveEncashmentDays ?? '',
+                        ...patch,
+                      },
+                    }))
+                  }
+                />
+              </div>
+            )}
+            {wizardError && <ErrorBanner message={wizardError} />}
             <div className="row justify-end">
               <Button onClick={() => setWizardStep(0)}>Back</Button>
               <Button variant="primary" onClick={createRun} disabled={creating}>{creating ? 'Creating…' : 'Create'}</Button>

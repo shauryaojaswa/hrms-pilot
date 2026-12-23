@@ -1112,6 +1112,42 @@ existing imports keep their path.
   and no FVU validation has been run - both renderings say so. SME sign-off and a real statutory
   template remain.
 
+## 7h. Full-and-final settlement: notice period master + recorded terminal dues (23 Dec 2026)
+
+The engine could already pay leave encashment and notice pay on a settlement run, but nothing
+supplied the days, so every FULL_AND_FINAL run warned `LEAVE_ENCASHMENT_DATA_MISSING` /
+`NOTICE_PAY_DATA_MISSING` and paid neither. Migration `0073_employee_notice_period.sql` adds a
+nullable `employees.notice_period_days` (whole days 0–365; check `>= 0`) as master data - it is
+**never** used to auto-pay notice; the payout is a recorded decision on the run.
+
+- **Settlement requests** (`POST /v1/payroll/runs`): settlement kinds (`/settle|final|fnf/i`) must
+  carry explicit `employeeIds` (never the whole payroll). `settlementInputs` is only accepted on
+  a settlement run, rejects duplicates, unknown/out-of-run employees, non-uuid ids and day
+  quantities that are non-finite, outside 0–1000 or have more than 2 decimals. The request hash
+  includes the normalised decisions + `runKind`, so a replay returns the same run and a changed
+  decision computes a different run. Manifest and queue payload carry `runKind` + `settlementInputs`.
+- **Leave encashment**: derived from the append-only `leave_ledger` for encashable `leave_types`:
+  rows on/before `LEAST(periodEnd, COALESCE(date_of_exit, periodEnd))` plus post-exit
+  `ENCASHMENT` rows on/before `periodEnd` (already-paid days are not paid twice); negative/zero
+  balance pays 0; an explicit `leaveEncashmentDays` override wins.
+- **Notice pay**: paid only from `settlementInputs[].noticePayDays` (numeric). `0` suppresses the
+  warning and pays nothing; omitted/null leaves the engine warning in place.
+- **Worker**: reads `run_kind` from the run and threads `runKind` + `settlementInputs` through
+  assemble/ComputeInput/manifest, so async and sync runs agree.
+- **UI**: employee form/detail show and edit the contractual notice period; the payroll page has a
+  settlement picker (kind, named employees, notice-pay / encashment days) and the run page shows
+  the settlement decisions beside the computed lines.
+- **Verification**: `apps/api/test/fnf-settlement.integration.test.ts` (11 tests over HTTP +
+  worker + Postgres: master field validation and read/list, named-employee + settlementInputs
+  guards, ledger-derived encashment with non-encashable and post-exit rows, override precedence,
+  notice 0 vs missing, request-hash replay/change, worker snapshot/payslips). The test raises the
+  tenant's `payroll_run` rate-limit bucket in `beforeAll` (the production default of 10 POSTs/min
+  would otherwise mask the behaviour). `npm run typecheck`, `typecheck:web`, `typecheck:e2e`,
+  `db:lint` (0 new findings; the int column finding is baselined), `lint:tenancy` clean.
+  Migration 0073 applied locally; next free number is 0074.
+- **Still open**: migration 0073 (and 0070–0072) need applying to prod with the next deploy;
+  settlement decisions are operator-entered per run; no exit-workflow automation.
+
 ## 8. Files worth knowing
 
 | Path | What it is |

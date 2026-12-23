@@ -43,6 +43,7 @@ function emptyValues(): EmployeeFormValues {
     gender: 'MALE',
     dateOfJoining: '',
     dateOfExit: '',
+    noticePeriodDays: '',
     status: 'DRAFT',
     locationId: '',
     departmentId: '',
@@ -71,6 +72,7 @@ function fromEmployee(employee: Employee): EmployeeFormValues {
     gender: employee.gender,
     dateOfJoining: employee.dateOfJoining?.slice(0, 10) ?? '',
     dateOfExit: employee.dateOfExit?.slice(0, 10) ?? '',
+    noticePeriodDays: employee.noticePeriodDays === undefined ? '' : String(employee.noticePeriodDays),
     status: employee.status,
     locationId: employee.locationId,
     departmentId: employee.departmentId ?? '',
@@ -125,6 +127,7 @@ function toPayload(values: EmployeeFormValues) {
     gender: values.gender,
     dateOfJoining: values.dateOfJoining,
     dateOfExit: values.dateOfExit || null,
+    noticePeriodDays: values.noticePeriodDays.trim() === '' ? null : Number(values.noticePeriodDays.trim()),
     status: values.status,
     locationId: values.locationId,
     departmentId: values.departmentId || null,
@@ -266,6 +269,18 @@ export function EmployeeForm({
             onChange={(e) => update('dateOfExit', e.target.value)}
             error={errors.dateOfExit}
             hint="Leave blank while employed."
+          />
+          <Field
+            id="noticePeriodDays"
+            label="Notice period (days)"
+            type="number"
+            min={0}
+            max={365}
+            step={1}
+            value={values.noticePeriodDays}
+            onChange={(e) => update('noticePeriodDays', e.target.value)}
+            error={errors.noticePeriodDays}
+            hint="Contractual notice. Used as a reference at full-and-final settlement; notice pay is recorded on the run."
           />
           <Select
             id="status"

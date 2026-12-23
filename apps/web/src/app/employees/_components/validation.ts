@@ -46,6 +46,12 @@ export function validateEmployeeForm(values: EmployeeFormValues): FormErrors {
   else if (values.dateOfExit && isDateString(values.dateOfJoining) && values.dateOfExit < values.dateOfJoining)
     errors.dateOfExit = 'Exit date cannot be before the joining date.';
 
+  const notice = values.noticePeriodDays.trim();
+  if (notice) {
+    if (!/^\d+$/.test(notice) || Number(notice) > 365)
+      errors.noticePeriodDays = 'Enter whole days between 0 and 365.';
+  }
+
   if (!STATUSES.includes(values.status)) errors.status = 'Choose a status.';
 
   if (!values.locationId) errors.locationId = 'Choose a work location.';

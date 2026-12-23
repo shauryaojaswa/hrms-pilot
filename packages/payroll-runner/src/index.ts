@@ -15,7 +15,9 @@ export {
   assembleSnapshots,
   ageInYears,
   summariseAttendance,
+  isSettlementRunKind,
   type PeriodWindow,
+  type SettlementInput,
 } from './assembler.js';
 
 export {

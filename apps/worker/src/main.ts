@@ -10,6 +10,7 @@ import {
   assembleSnapshots,
   configurePgDateParsers,
   createRunRow,
+  isSettlementRunKind,
   loadEffectivePacks,
   recordStep,
   writeTdsLedgerForResult,
@@ -63,6 +64,23 @@ const DEFAULT_POLICY: PayrollPolicy = {
   minimumNetPaise: null,
 };
 
+type JobRunKind =
+  | 'REGULAR'
+  | 'OFF_CYCLE'
+  | 'ARREARS'
+  | 'SUPPLEMENTARY'
+  | 'SETTLEMENT'
+  | 'FINAL_SETTLEMENT'
+  | 'FULL_AND_FINAL'
+  | 'FNF'
+  | 'BONUS';
+
+interface JobSettlementInput {
+  employeeId: string;
+  noticePayDays?: number | null;
+  leaveEncashmentDays?: number | null;
+}
+
 interface JobPayload {
   runId: string;
   employeeIds?: string[];
@@ -71,6 +89,8 @@ interface JobPayload {
   userId?: string;
   requestId?: string;
   chunkSize?: number;
+  runKind?: JobRunKind;
+  settlementInputs?: JobSettlementInput[];
 }
 
 class WorkerDatabase {
@@ -282,6 +302,8 @@ async function runPayrollJob(
     let status: string | undefined;
     let createdBy: string | null = payload.userId ?? null;
     let chunkSize = payload.chunkSize ?? config.chunkSize;
+    let runKind: JobRunKind | undefined = payload.runKind;
+    const settlementInputs: JobSettlementInput[] = payload.settlementInputs ?? [];
 
     if (runId) {
       const run = await client.query<{
@@ -290,12 +312,13 @@ async function runPayrollJob(
         entity_id: string;
         engine_version: string;
         status: string;
+        run_kind: JobRunKind;
         total_employee_count: number;
         computed_employee_count: number;
         chunk_size: number | null;
         created_by: string | null;
       }>(
-        `SELECT id, period_id, entity_id, engine_version, status, total_employee_count, computed_employee_count, chunk_size, created_by
+        `SELECT id, period_id, entity_id, engine_version, status, run_kind, total_employee_count, computed_employee_count, chunk_size, created_by
            FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
         [tenantId, runId],
       );
@@ -304,6 +327,7 @@ async function runPayrollJob(
         periodId = row.period_id;
         entityId = row.entity_id;
         status = row.status;
+        runKind = row.run_kind ?? runKind;
         chunkSize = row.chunk_size ?? chunkSize;
         createdBy = row.created_by ?? createdBy;
         const period = await client.query<{ start_date: string; end_date: string }>(
@@ -320,6 +344,11 @@ async function runPayrollJob(
 
     if (!periodStart || !periodEnd) {
       throw new Error('job payload has no period and no run to read one from');
+    }
+
+    const settlementRun = isSettlementRunKind(runKind);
+    if (settlementRun && employeeIds.length === 0) {
+      throw new Error('a settlement run must name the employees being settled');
     }
 
     if (employeeIds.length === 0) {
@@ -364,6 +393,7 @@ async function runPayrollJob(
         entityId,
         userId: createdBy,
         engineVersion: '0.2.0',
+        runKind: runKind ?? 'REGULAR',
       });
       status = 'COMPUTING';
     }
@@ -407,13 +437,19 @@ async function runPayrollJob(
 
     if (remaining.length === 0) {
       // Finalize: compute the full result hash and mark the run COMPUTED.
-      const snapshots = await assembleSnapshots(client, employeeIds, { periodStart, periodEnd });
+      const snapshots = await assembleSnapshots(
+        client,
+        employeeIds,
+        { periodStart, periodEnd },
+        { runKind, settlement: settlementRun, settlementInputs },
+      );
       const packs = await loadEffectivePacks(client);
       const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
         snapshot,
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
         policy: DEFAULT_POLICY,
         rulePacks: packs,
+        runKind,
       }));
       const result = computePayrollRun(inputs, packs);
 
@@ -433,6 +469,8 @@ async function runPayrollJob(
         policy: null,
         rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
         engineVersion: '0.2.0',
+        runKind: runKind ?? 'REGULAR',
+        settlementInputs,
         inputHash: result.runHash,
         resultHash: result.runHash,
       };
@@ -506,13 +544,19 @@ async function runPayrollJob(
 
     // Process one bounded chunk.
     const chunkIds = remaining.slice(0, chunkSize);
-    const snapshots = await assembleSnapshots(client, chunkIds, { periodStart, periodEnd });
+    const snapshots = await assembleSnapshots(
+      client,
+      chunkIds,
+      { periodStart, periodEnd },
+      { runKind, settlement: settlementRun, settlementInputs },
+    );
     const packs = await loadEffectivePacks(client);
     const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
       snapshot,
       period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
       policy: DEFAULT_POLICY,
       rulePacks: packs,
+      runKind,
     }));
     const result = computePayrollRun(inputs, packs);
 
@@ -612,13 +656,19 @@ async function runPayrollJob(
 
     if (isLastChunk) {
       // Finalize: compute the full result hash and mark the run COMPUTED.
-      const allSnapshots = await assembleSnapshots(client, employeeIds, { periodStart, periodEnd });
+      const allSnapshots = await assembleSnapshots(
+        client,
+        employeeIds,
+        { periodStart, periodEnd },
+        { runKind, settlement: settlementRun, settlementInputs },
+      );
       const allPacks = await loadEffectivePacks(client);
       const allInputs: ComputeInput[] = allSnapshots.map((snapshot) => ({
         snapshot,
         period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
         policy: DEFAULT_POLICY,
         rulePacks: allPacks,
+        runKind,
       }));
       const finalResult = computePayrollRun(allInputs, allPacks);
 
@@ -628,6 +678,8 @@ async function runPayrollJob(
         policy: null,
         rulePacks: allPacks.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
         engineVersion: '0.2.0',
+        runKind: runKind ?? 'REGULAR',
+        settlementInputs,
         inputHash: finalResult.runHash,
         resultHash: finalResult.runHash,
       };

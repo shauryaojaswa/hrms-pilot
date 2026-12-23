@@ -22,6 +22,7 @@ import { ApproveDialog } from '../../_components/ApproveDialog';
 import { openPayslip } from '../../_components/payslip';
 import type { PayrollResult, RunSummary, RunDetail, ExceptionItem } from '../../_components/types';
 import { approveGate, lockGate, periodLabel } from '../../_components/period';
+import { runKindLabel } from '../../_components/run-kind';
 
 /**
  * A sortable column header, styled to look like the header it replaces.
@@ -341,6 +342,9 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
             <StatusBadge status={run.status} />
             {run.financialYear ? (
               <span className="text-xs text-[var(--muted)]">FY {run.financialYear}</span>
+            ) : null}
+            {runKindLabel(run.runKind) ? (
+              <span className="text-xs text-[var(--muted)]">{runKindLabel(run.runKind)}</span>
             ) : null}
             <span className="mono text-xs text-[var(--muted)]">run {run.runId.slice(0, 8)} · engine {run.engineVersion}</span>
             {run.runHash ? <span className="mono text-xs text-[var(--muted)]">hash {run.runHash.slice(0, 16)}</span> : null}

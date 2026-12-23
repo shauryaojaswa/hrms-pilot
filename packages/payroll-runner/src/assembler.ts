@@ -36,6 +36,32 @@ export interface PeriodWindow {
   periodEnd: string;
 }
 
+/**
+ * A per-employee decision for a full-and-final settlement run.
+ *
+ * `leaveEncashmentDays` is optional: when omitted (or null) the assembler
+ * derives the encashable leave balance from the append-only leave ledger as
+ * of the employee's exit date (or the period end). `noticePayDays` is a
+ * DECISION, never derived from the contractual notice period: null/omitted
+ * means "not recorded" and the engine warns; 0 means notice was served and
+ * nothing is payable.
+ */
+export interface SettlementInput {
+  employeeId: string;
+  noticePayDays?: number | null;
+  leaveEncashmentDays?: number | null;
+}
+
+/** The same rule the engine uses: these run kinds carry terminal dues. */
+export function isSettlementRunKind(runKind?: string | null): boolean {
+  return /settle|final|fnf/i.test(runKind ?? '');
+}
+
+interface LeaveBalanceRow {
+  employee_id: string;
+  days: string;
+}
+
 interface EmployeeRow {
   id: string;
   employee_code: string;
@@ -210,9 +236,14 @@ export async function assembleSnapshots(
   client: pg.PoolClient,
   employeeIds: readonly string[],
   period: PeriodWindow,
-  options?: { runKind?: string; settlement?: boolean },
+  options?: {
+    runKind?: string;
+    settlement?: boolean;
+    settlementInputs?: readonly SettlementInput[];
+  },
 ): Promise<EmployeeSnapshot[]> {
   if (employeeIds.length === 0) return [];
+  const settlement = options?.settlement === true || isSettlementRunKind(options?.runKind);
 
   const employees = await client.query<EmployeeRow>(
     `SELECT e.id, e.employee_code, e.date_of_birth, e.gender, e.date_of_joining,
@@ -323,6 +354,34 @@ export async function assembleSnapshots(
     [ids, period.periodStart],
   );
 
+  // Leave encashment at settlement is derived from the append-only leave
+  // ledger, not guessed: only encashable leave types count, and only rows up
+  // to the earlier of the employee's exit date and the period end. A manual
+  // ENCASHMENT row posted after the exit date (LeaveService.encash dates it
+  // "today") is still counted up to the period end, because that leave was
+  // already paid and must not be paid a second time by the settlement run.
+  // Without this query the engine warned LEAVE_ENCASHMENT_DATA_MISSING on
+  // every full-and-final run.
+  const leaveBalances = settlement
+    ? await client.query<LeaveBalanceRow>(
+        `SELECT ll.employee_id, COALESCE(SUM(ll.qty), 0) AS days
+           FROM leave_ledger ll
+           JOIN leave_types lt
+             ON lt.tenant_id = ll.tenant_id AND lt.id = ll.leave_type_id
+           JOIN employees e
+             ON e.tenant_id = ll.tenant_id AND e.id = ll.employee_id
+          WHERE ll.tenant_id = $2
+            AND ll.employee_id = ANY($1::uuid[])
+            AND lt.encashable = true
+            AND (
+              ll.day_date <= LEAST($3::date, COALESCE(e.date_of_exit, $3::date))
+              OR (ll.reference_type = 'ENCASHMENT' AND ll.day_date <= $3::date)
+            )
+          GROUP BY ll.employee_id`,
+        [ids, employees.rows[0]!.tenant_id, period.periodEnd],
+      )
+    : { rows: [] as LeaveBalanceRow[] };
+
   const versionsByEmployee = new Map<string, SalaryVersionRow[]>();
   for (const row of salaryVersions.rows) {
     const list = versionsByEmployee.get(row.employee_id) ?? [];
@@ -393,6 +452,22 @@ export async function assembleSnapshots(
     const list = loanInstalmentsByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     loanInstalmentsByEmployee.set(row.employee_id, list);
+  }
+
+  const leaveBalanceByEmployee = new Map<string, number>();
+  for (const row of leaveBalances.rows) {
+    const days = Number(row.days);
+    // A negative encashable balance cannot be encashed; treat it as zero.
+    leaveBalanceByEmployee.set(row.employee_id, Number.isFinite(days) && days > 0 ? days : 0);
+  }
+
+  const settlementInputByEmployee = new Map<string, SettlementInput>();
+  if (settlement) {
+    for (const input of options?.settlementInputs ?? []) {
+      if (input && typeof input.employeeId === 'string') {
+        settlementInputByEmployee.set(input.employeeId, input);
+      }
+    }
   }
 
   const assembled: EmployeeSnapshot[] = [];
@@ -527,6 +602,17 @@ export async function assembleSnapshots(
       };
     }).filter((s) => s.from <= s.to);
 
+    const settlementInput = settlementInputByEmployee.get(employee.id);
+    const leaveEncashmentDays = settlement
+      ? settlementInput?.leaveEncashmentDays !== undefined &&
+        settlementInput?.leaveEncashmentDays !== null
+        ? settlementInput.leaveEncashmentDays
+        : (leaveBalanceByEmployee.get(employee.id) ?? 0)
+      : undefined;
+    const noticePayDays = settlement
+      ? (settlementInput?.noticePayDays ?? null)
+      : undefined;
+
     assembled.push({
       employeeId: employee.id,
       employeeCode: employee.employee_code,
@@ -602,8 +688,9 @@ export async function assembleSnapshots(
         daysWorkedInYear:
           typeof flags.bonusDaysWorkedInYear === 'number' ? flags.bonusDaysWorkedInYear : null,
       },
-      settlement: options?.settlement === true || /settle|final|fnf/i.test(options?.runKind ?? ''),
+      settlement,
       runKind: options?.runKind,
+      ...(settlement ? { leaveEncashmentDays, noticePayDays } : {}),
       tds: (() => {
         const decl = tdsByEmployee.get(employee.id);
         if (!decl) return null;
