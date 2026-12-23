@@ -33,22 +33,30 @@ switch between companies and onboard employees from the owner's own Excel files 
 | `90b6e15` | The switch proved with a real session cookie in `AUTH_MODE=jwt`: replaying the previous cookie after a switch is a 401. |
 | `4187c3b` | Import parsing primitives in `packages/importers`: dates (eight shapes, day-first with an explicit ambiguity status and a per-company order), identifiers read as text (an 11-digit Aadhaar is reported, never padded), whole-workbook reading with cell classification, header normalisation + fingerprint, credential-looking header detection, repeated-header detection, exact rupee-to-paise cells. 189 tests, all synthetic. |
 | `d30d384` | The governing brief itself. |
+| `e5ba461` | Payroll/leave/validation defects: the worker receives the policy the API resolved; a stored payroll period is never rewritten under an existing run (409 naming both ranges); leave accrual/carry-forward/approval are idempotent and refuse locked days naming the regularisation path; the validation summary reports `attendanceLocked`. |
+| `af63caf` | The onboarding workbook parser: sheets classified by header (EMPLOYEE / APPRENTICE / ATTENDANCE / OTHER), header-row repair, credential columns never mapped, duplicate UAN/PF/ESIC warnings that never quote a cell. |
+| `cae60f7` | **O2a - per-company field sets.** `employee_field_definitions` (16 system fields per company), custom values validated against the definitions, required-to-save vs required-for-payroll, inactive values preserved and hidden, `?customField=key:value`, apprentice flags derived, PF account encrypted and returned masked. Migrations 0077/0078. |
+| `fe9d827` | Draft employees: 0079 makes date of birth, gender and work location nullable; the engine refuses a PT variant it cannot choose (`PT_INPUT_MISSING`) and no longer computes NaN ages; the assembler refuses a run naming an employee with no work location. |
+| `03645cb` | **O4 - the onboarding import API.** Preview stages every row with an outcome, commit writes them once (savepoint per row, Idempotency-Key and state), rows/rejected XLSX exports are formula-safe and audited, identifiers encrypted, Aadhaar reduced to last4 + keyed HMAC. Migrations 0080-0082. |
+| `123940e` | **O7 (API side) - the company's payroll cycle applied.** `tenants.payroll_calendar` was written and read by nothing; a new period must now match the company's cycle (calendar month or anchor day) and start date. |
+| `f356e05` | The untyped `employees.personal` bag retired: no writers, readers moved to the named columns (Form 16 now prints `address`), and a request that still sends it is refused. |
+| `d339f46` | 0083: a DRAFT may be saved with no date of joining; the assembler refuses it by name, and preflight/validation/leave report or refuse it instead of comparing against `'null'`/1970. |
+| `74b0858` | Import safety on real shapes: attendance workbooks refused by name of the attendance endpoint, duplicate UAN/PF/ESIC and PAN/UAN/near-match are NEEDS_DECISION, and a committed test reads the owner's real register from `REAL_DATA_DIR` (7 sheets, 311 rows, 110 without Aadhaar). |
+| `9274378` | The web company switcher, `/companies`, the sign-in company picker, and the 401 body-drain fix the accessibility run found. |
 
 **CI:** run `51297808905` (`4187c3b`) - 13 gates green, only `Deploy (OIDC)` red
-(the OIDC trust / IAM role is still not configured).
+(the OIDC trust / IAM role is still not configured). Later runs were not read
+back one by one; `Deploy (OIDC)` remains the only known red gate.
 
-**In flight (not yet committed, do not treat as landed):** the web company switcher and
-`/companies` screen; per-company field definitions with the owner's typed columns
-(`father_name`, `mobile`, `employment_type`, `pf_account_number`, `address`,
-`custom_fields`); the employee-sheet parser; the payroll/leave defect fixes (job policy,
-period immutability, leave accrual idempotency, attendance-lock state).
+**In flight (not yet committed, do not treat as landed):** O3 - the manual
+onboarding form rendered from the company's field set.
 
-**Next, in order:** O4 (employee Excel import v2: preview, commit, rejected-rows download)
-on top of the field set and the parser; O6 (per-company document checklist, bulk upload,
-the missing-document report with Excel/PDF/CSV download); O5 (component catalogue, salary
-import, one-time entries); O7 (payroll cycles); O8 (attendance summary shape, leave upload,
-per-day salary); O9 (the owner's conventions as configuration); O10 (finalize + XLSX/PDF);
-O11 (reports).
+**Next, in order:** O5 (component catalogue, per-employee salary import,
+one-time entries); O6 (per-company document checklist, bulk upload, the
+missing-document report with Excel/PDF/CSV download); O8 (attendance summary
+shape, leave upload, per-day salary); O9 (the owner's conventions as
+configuration); O10 (finalize + XLSX/PDF); O11 (reports); O7's web side and the
+payroll page's attendance-lock checklist.
 
 **Still open (unchanged unless noted):** alarm subscriber, SMTP vs S3 delivery, recovery
 window, SME sign-off on the statutory rules and on the owner's PF/ESIC conventions (now
