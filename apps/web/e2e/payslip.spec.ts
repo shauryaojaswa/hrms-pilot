@@ -22,7 +22,7 @@ test('payslip opens in new tab with employee code', async ({ page, context }) =>
 
   const [newPage] = await Promise.all([
     context.waitForEvent('page'),
-    page.getByRole('button', { name: 'Payslip' }).first().click(),
+    page.getByRole('button', { name: 'Payslip', exact: true }).first().click(),
   ]);
   await newPage.waitForLoadState('domcontentloaded');
   const html = await newPage.content();

@@ -345,7 +345,7 @@ export class SalaryImportsService {
                 : undefined;
               const monthlyForCheck =
                 (result.row.data.components as { monthly?: Record<string, string> } | undefined)?.monthly ?? {};
-              const defs = (result.row.data.components as { components?: import('@hrms/payroll-engine').ComponentDef[] } | undefined)?.components ?? [];
+              const defs = (result.row.data.components as { components?: ComponentDef[] } | undefined)?.components ?? [];
               let check: FixedInhandCheckResult | null = null;
               if (parsedFi.status === 'INVALID' || parsedFi.paise === null) {
                 check = {
