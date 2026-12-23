@@ -38,6 +38,31 @@ function parseDays(raw: string): number | null | 'invalid' {
   return value;
 }
 
+/** A stored payroll period, as GET /v1/payroll/periods returns it. */
+type StoredPeriod = {
+  id: string;
+  periodKey: string | null;
+  label: string | null;
+  startDate: string;
+  endDate: string;
+  status: string;
+  year: number;
+  month: number;
+};
+
+/** The period's identity: its period_key, or the dates when it has none yet. */
+function storedPeriodValue(period: StoredPeriod): string {
+  return period.periodKey ?? `${period.startDate}/${period.endDate}`;
+}
+
+/** The Indian financial year (April-March) a date belongs to: 2026-11-21 -> 2026-27. */
+function financialYearOf(date: string): string {
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const start = month >= 4 ? year : year - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
 function uniqueLeavers(items: Leaver[]): Leaver[] {
   const seen = new Set<string>();
   const out: Leaver[] = [];
@@ -69,6 +94,55 @@ export default function PayrollRunsPage() {
   });
   const [wizardStep, setWizardStep] = useState(0);
   const [wizardError, setWizardError] = useState<string | null>(null);
+
+  // The optional stored-period picker on the dates step. It is a shortcut
+  // ABOVE the manual inputs, never a replacement: a period that is not stored
+  // yet is still typed exactly as before, and a failed load only hides the
+  // shortcut (it never blocks the wizard).
+  const [storedPeriods, setStoredPeriods] = useState<StoredPeriod[]>([]);
+  const [storedPeriodsError, setStoredPeriodsError] = useState(false);
+  const [storedPeriodKey, setStoredPeriodKey] = useState('');
+
+  useEffect(() => {
+    if (!newOpen || wizardStep !== 1) return;
+    let cancelled = false;
+    setStoredPeriodsError(false);
+    api
+      .get<{ items: StoredPeriod[] }>('/v1/payroll/periods')
+      .then((res) => {
+        if (cancelled) return;
+        setStoredPeriods(Array.isArray(res?.items) ? res.items : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStoredPeriods([]);
+        setStoredPeriodsError(true);
+      });
+    // A late answer for a closed wizard (or another step) is never applied.
+    return () => {
+      cancelled = true;
+    };
+  }, [newOpen, wizardStep]);
+
+  /**
+   * Choosing a stored period fills the SAME form state the manual inputs and
+   * the Create payload read, so the run is created for exactly that range's
+   * period_key (`resolvePeriod` finds the stored row by start/end and never a
+   * sibling period). The financial year follows the chosen start date; the
+   * user can still overwrite it afterwards.
+   */
+  const chooseStoredPeriod = (value: string) => {
+    setStoredPeriodKey(value);
+    if (!value) return;
+    const picked = storedPeriods.find((candidate) => storedPeriodValue(candidate) === value);
+    if (!picked) return;
+    setForm((prev) => ({
+      ...prev,
+      periodStart: picked.startDate,
+      periodEnd: picked.endDate,
+      financialYear: financialYearOf(picked.startDate),
+    }));
+  };
 
   // Settlement-run inputs. Leavers are read only when a settlement kind is
   // chosen, so an ordinary monthly run makes no extra request.
@@ -282,6 +356,7 @@ export default function PayrollRunsPage() {
     setSelectedLeavers(new Set());
     setSettlementRows({});
     setWizardError(null);
+    setStoredPeriodKey('');
     setWizardStep(0);
     setNewOpen(true);
   };
@@ -528,8 +603,28 @@ export default function PayrollRunsPage() {
         )}
         {wizardStep === 1 && (
           <div className="space-y-3">
-            <Field label="Period start"><input className="input" value={form.periodStart} onChange={(e) => setForm({ ...form, periodStart: e.target.value })} placeholder="2026-04-01" /></Field>
-            <Field label="Period end"><input className="input" value={form.periodEnd} onChange={(e) => setForm({ ...form, periodEnd: e.target.value })} placeholder="2026-04-30" /></Field>
+            <Select
+              id="storedPeriod"
+              label="Stored period (optional)"
+              aria-label="Stored period (optional)"
+              options={[
+                { value: '', label: 'Choose a stored period (optional)' },
+                ...storedPeriods.map((p) => ({
+                  value: storedPeriodValue(p),
+                  label: `${p.label ?? (p.periodKey ?? `${p.startDate}/${p.endDate}`)} (${p.startDate} to ${p.endDate})`,
+                })),
+              ]}
+              value={storedPeriodKey}
+              onChange={(e) => chooseStoredPeriod(e.target.value)}
+            />
+            {storedPeriodsError && (
+              <p className="text-xs text-[var(--muted)]">Stored periods could not be loaded — enter dates below</p>
+            )}
+            {storedPeriodKey && (
+              <p className="text-xs text-[var(--muted)]">Selected period key: {storedPeriodKey}</p>
+            )}
+            <Field label="Period start"><input className="input" value={form.periodStart} onChange={(e) => { setStoredPeriodKey(''); setForm({ ...form, periodStart: e.target.value }); }} placeholder="2026-04-01" /></Field>
+            <Field label="Period end"><input className="input" value={form.periodEnd} onChange={(e) => { setStoredPeriodKey(''); setForm({ ...form, periodEnd: e.target.value }); }} placeholder="2026-04-30" /></Field>
             <Field label="Financial year"><input className="input" value={form.financialYear} onChange={(e) => setForm({ ...form, financialYear: e.target.value })} placeholder="2026-27" /></Field>
             <Field label="Entity id (optional)"><input className="input" value={form.entityId} onChange={(e) => setForm({ ...form, entityId: e.target.value })} /></Field>
             <Select
