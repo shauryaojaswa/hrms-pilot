@@ -29,6 +29,7 @@ COPY packages/payroll-engine/package.json ./packages/payroll-engine/package.json
 COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
 COPY packages/letters/package.json ./packages/letters/package.json
+COPY packages/form16/package.json ./packages/form16/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
@@ -41,7 +42,7 @@ RUN npm ci --no-audit --no-fund --prefer-offline --fetch-retries=5 --fetch-retry
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
     --workspace=@hrms/importers --workspace=@hrms/payslip \
-    --workspace=@hrms/letters
+    --workspace=@hrms/letters --workspace=@hrms/form16
 
 COPY packages ./packages
 COPY apps/api ./apps/api
@@ -78,6 +79,7 @@ RUN npx esbuild "apps/api/src/main.ts" \
   --alias:@hrms/importers=./packages/importers/src/index.ts \
   --alias:@hrms/payslip=./packages/payslip/src/index.ts \
   --alias:@hrms/letters=./packages/letters/src/index.ts \
+  --alias:@hrms/form16=./packages/form16/src/index.ts \
   --log-level=warning \
   && npx esbuild "apps/worker/src/main.ts" \
   --bundle \
@@ -93,6 +95,7 @@ RUN npx esbuild "apps/api/src/main.ts" \
   --alias:@hrms/importers=./packages/importers/src/index.ts \
   --alias:@hrms/payslip=./packages/payslip/src/index.ts \
   --alias:@hrms/letters=./packages/letters/src/index.ts \
+  --alias:@hrms/form16=./packages/form16/src/index.ts \
   --log-level=warning \
   && node -e "const fs=require('fs');for(const a of ['api','worker']){const p='dist/'+a+'.js';if(!fs.existsSync(p)){console.error('bundle missing: '+p);process.exit(1)}const src=fs.readFileSync(p,'utf8');if(/from\s*[\"']@hrms\//.test(src)){console.error('the '+a+' bundle still imports a workspace package at runtime');process.exit(1)}console.log('bundle ok: '+p+' ('+fs.statSync(p).size+' bytes)')}"
 
@@ -111,6 +114,7 @@ COPY packages/payroll-engine/package.json ./packages/payroll-engine/package.json
 COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
 COPY packages/letters/package.json ./packages/letters/package.json
+COPY packages/form16/package.json ./packages/form16/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
@@ -121,7 +125,7 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
     --workspace=@hrms/importers --workspace=@hrms/payslip \
-    --workspace=@hrms/letters
+    --workspace=@hrms/letters --workspace=@hrms/form16
 
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
@@ -163,6 +167,10 @@ COPY --from=build /app/packages/payslip/assets ./assets
 # (the design allows either package to own them); they are copied here so the
 # image does not depend on which package happens to be installed.
 COPY --from=build /app/packages/letters/assets ./assets
+
+# The tax certificate embeds the same font and resolves it next to the bundle
+# (./assets from dist/api.js); its copies are byte-identical to the others.
+COPY --from=build /app/packages/form16/assets ./assets
 
 # The Amazon RDS root CA for this region.
 #

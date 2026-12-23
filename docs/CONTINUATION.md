@@ -1069,6 +1069,49 @@ CRLF/checksum drift is closed (`48fb505`, `.gitattributes`; a clean clone matche
 byte-for-byte and CI DB verify + fresh-migrate pass). The three notification product decisions are
 settled and wired (`9153202`).
 
+## 7g. The tax certificate as a deterministic PDF (23 Dec 2026)
+
+The certificate (Form 16 before 1 April 2026, Form 130 after) was HTML-only. It now has a PDF
+twin rendered from the same model by the new `@hrms/form16` package, a sibling of `@hrms/payslip`
+and `@hrms/letters` (`packages/form16`: `model.ts` holds the model and `renderForm16Html`, `pdf.ts`
+holds `renderForm16Pdf`). `apps/api/src/tds/form16.model.ts` re-exports the package so the API's
+existing imports keep their path.
+
+- **Byte-deterministic**: PDFKit, pinned creation date (`2020-01-01T00:00:00Z`), uncompressed
+  streams, embedded Noto Sans (copied into `packages/form16/assets`, byte-identical to the
+  payslip/letter copies). The same model renders the same bytes; the integration test downloads
+  twice and compares.
+- **Says what it is**: the first thing on the first page is the amber
+  `UNVERIFIED - not a validated statutory document` banner with the model's note; the signature
+  block prints the placeholder and the model's "NOT a digital signature" disclaimer; the footer
+  repeats UNVERIFIED, the generated date and the tamper-evident digest when present. Every
+  section, field row, claim row, quarterly row and the signature block asks for room and starts a
+  new page when there is none, so a long declaration cannot lose its totals or signature.
+- **No new arithmetic**: every figure is the model's (same paise formatting through
+  `@hrms/money`); the renderer computes no rupee and invents no section.
+- **Routes**: `GET /v1/self/tds-form16/download` and
+  `GET /v1/employees/:employeeId/tds-form16/download` accept `?format=pdf` (`application/pdf`,
+  `form-130_2026-27_<code>.pdf`, same attachment/nosniff/no-store/verification/signature
+  headers); the default stays HTML so existing links are unchanged, and an unknown format is 400.
+- **Screens**: both `Form16Card` (`/self/tax`) and `EmployerForm16Card` (employee TDS) offer
+  `HTML` and `Download PDF`.
+- **Wiring**: `Dockerfile` copies `packages/form16/package.json` in both stages, includes
+  `--workspace=@hrms/form16` in both `npm ci` runs, aliases `@hrms/form16` in both esbuild
+  bundles, and copies the package assets next to the bundle; `package-lock.json` has the new
+  workspace link.
+- **Verification**: `packages/form16/test/form16-pdf.test.ts` (6 tests: same bytes and `%PDF-`,
+  UNVERIFIED first + signature placeholder wording + never "digitally signed", both parts and all
+  figures to the paisa, no-declaration note, 60-claim pagination keeps the last claim/totals/
+  signature, file names + `safeFileName`); `tds-declaration-window.integration.test.ts` gained 2
+  tests (14 total): self PDF 200 with headers, figures and a byte-identical second download;
+  employer PDF 200 and unknown `format` 400 on both routes.
+  `apps/api/test/unit/form16-document.test.ts` (HTML rules) passes through the re-export.
+  `npm run typecheck`, `npm run typecheck:web`, `lint:tenancy` (0 errors, 2 pre-existing warnings),
+  `db:lint` (0 new findings) clean. No migration was added; next free number remains 0073.
+- **Still open**: the PDF layout is our own, not the Income Tax Department's statutory template,
+  and no FVU validation has been run - both renderings say so. SME sign-off and a real statutory
+  template remain.
+
 ## 8. Files worth knowing
 
 | Path | What it is |

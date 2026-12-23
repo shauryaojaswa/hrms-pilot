@@ -7,11 +7,12 @@
  * period, for an employee and a financial year. It is the source of truth for
  * this certificate, and it is read first.
  *
- * The ledger table is written by nothing in this repository yet: the payroll
- * runner persists statements and lines, and the ledger rows are still to be
- * posted by the lane that owns the runner. So a certificate for a year whose
- * ledger is empty would be a blank document, and a blank document that looks
- * official is worse than no document at all.
+ * The payroll runner writes the ledger now (`writeTdsLedgerForResult` in
+ * `@hrms/payroll-runner`, in the same transaction as the run's lines and
+ * statements). A certificate for a year whose ledger is still empty - a year
+ * computed before the writer existed, or a hand-seeded test row - would be a
+ * blank document, and a blank document that looks official is worse than no
+ * document at all.
  *
  * So the certificate falls back to the OTHER record of the same deduction -
  * the `TDS` line of each payroll run - and SAYS which one it used:
@@ -49,7 +50,9 @@ import {
 import {
   form16FileName,
   renderForm16Html,
+  renderForm16Pdf,
   type Form16Claim,
+  type Form16FileFormat,
   type Form16Model,
   type Form16Quarter,
 } from './form16.model.js';
@@ -298,10 +301,18 @@ export class Form16Service {
     context: TenantContext,
     employeeId: string,
     financialYear: string,
-  ): Promise<{ fileName: string; contentType: string; body: string }> {
+    format: Form16FileFormat = 'html',
+  ): Promise<{ fileName: string; contentType: string; body: string | Buffer }> {
     const model = await this.build(context, employeeId, financialYear);
+    if (format === 'pdf') {
+      return {
+        fileName: form16FileName(model, 'pdf'),
+        contentType: 'application/pdf',
+        body: await renderForm16Pdf(model),
+      };
+    }
     return {
-      fileName: form16FileName(model),
+      fileName: form16FileName(model, 'html'),
       contentType: 'text/html; charset=utf-8',
       body: renderForm16Html(model),
     };

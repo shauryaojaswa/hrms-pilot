@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
+import { pdfText } from '@hrms/payslip';
 import { AppModule } from '../src/app.module.js';
 import { encryptIdentifier } from '../src/common/crypto.js';
 import { testUserId } from './test-ids.js';
@@ -51,7 +52,7 @@ async function call(
     body?: unknown;
     headers?: Record<string, string>;
   } = {},
-): Promise<{ status: number; json: any; text: string }> {
+): Promise<{ status: number; json: any; text: string; bytes: Buffer; headers: Headers }> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (tenantId) headers['x-tenant-id'] = tenantId;
   if (opts.userId) headers['x-user-id'] = opts.userId;
@@ -63,15 +64,17 @@ async function call(
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
-  const text = await response.text();
+  // Read the bytes once: a PDF cannot be round-tripped through a UTF-8 string.
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const text = bytes.toString('utf8');
   let json: any = null;
   try {
     json = text ? JSON.parse(text) : null;
   } catch {
-    // A file (the certificate) is not JSON; the body is in `text`.
+    // A file (the certificate) is not JSON; the body is in `text` / `bytes`.
     json = null;
   }
-  return { status: response.status, json, text };
+  return { status: response.status, json, text, bytes, headers: response.headers };
 }
 
 beforeAll(async () => {
@@ -441,6 +444,68 @@ describe('the tax certificate', () => {
     expect(after.status).toBe(200);
     expect(after.text).toContain('<dt>TAN</dt><dd>PNEA12345C</dd>');
     expect(after.text).not.toContain('<dt>TAN</dt><dd>-</dd>');
+  });
+
+  it('downloads the certificate as a deterministic PDF, labelled UNVERIFIED', async () => {
+    const first = await call('/v1/self/tds-form16/download?financialYear=2026-27&format=pdf', {
+      userId: USER_SELF,
+    });
+    expect(first.status).toBe(200);
+    expect(first.headers.get('content-type')).toContain('application/pdf');
+    expect(first.headers.get('content-disposition')).toContain('form-130_2026-27_WA-1.pdf');
+    expect(first.headers.get('x-hrms-verification')).toBe('UNVERIFIED');
+    expect(first.headers.get('x-hrms-signature')).toBe(
+      'signature placeholder - not a digital signature',
+    );
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    expect(first.bytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+
+    const text = pdfText(first.bytes);
+    expect(text).toContain('UNVERIFIED');
+    expect(text).toContain('Form 130');
+    expect(text).toContain("PART A - EMPLOYEE'S DECLARATION");
+    expect(text).toContain("PART B - EMPLOYER'S CERTIFICATE");
+    expect(text).toContain('signature placeholder');
+    expect(text).toContain('NOT a digital signature');
+    expect(text).toContain('Anita Desai');
+    expect(text).toContain('CCCCC3333C');
+    expect(text).toContain('Payroll Officer');
+    expect(text).toContain('PNEA12345C');
+    // The ledger's figures are in the PDF, to the paisa.
+    expect(text).toContain('₹50,000.00');
+    expect(text).toContain('₹250.00');
+
+    const second = await call('/v1/self/tds-form16/download?financialYear=2026-27&format=pdf', {
+      userId: USER_SELF,
+    });
+    expect(second.status).toBe(200);
+    expect(second.bytes.equals(first.bytes)).toBe(true);
+  });
+
+  it('serves the PDF to the employer side too, and refuses an unknown format', async () => {
+    const pdf = await call(
+      `/v1/employees/${employeeA}/tds-form16/download?financialYear=2026-27&format=pdf`,
+      { userId: USER_ADMIN, roles: ['hr.view'] },
+    );
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toContain('application/pdf');
+    expect(pdf.headers.get('content-disposition')).toContain('form-130_2026-27_WA-1.pdf');
+    expect(pdf.headers.get('x-hrms-verification')).toBe('UNVERIFIED');
+    expect(pdf.bytes.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+    const text = pdfText(pdf.bytes);
+    expect(text).toContain('Payroll Officer');
+    expect(text).toContain('₹50,000.00');
+    expect(text).toContain('₹250.00');
+
+    const badSelf = await call('/v1/self/tds-form16/download?financialYear=2026-27&format=docx', {
+      userId: USER_SELF,
+    });
+    expect(badSelf.status).toBe(400);
+    const badAdmin = await call(
+      `/v1/employees/${employeeA}/tds-form16/download?financialYear=2026-27&format=xml`,
+      { userId: USER_ADMIN, roles: ['hr.view'] },
+    );
+    expect(badAdmin.status).toBe(400);
   });
 
   it('refuses a certificate for a year the certificate rule does not know', async () => {

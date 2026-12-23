@@ -53,7 +53,7 @@ export function Form16Card({ financialYears, onError }: Form16CardProps) {
   const [certificate, setCertificate] = useState<Certificate | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<'html' | 'pdf' | null>(null);
 
   const load = useCallback(async () => {
     if (!year) return;
@@ -73,17 +73,19 @@ export function Form16Card({ financialYears, onError }: Form16CardProps) {
     void load();
   }, [load]);
 
-  const download = async () => {
-    setDownloading(true);
+  const download = async (format: 'html' | 'pdf') => {
+    setDownloading(format);
     onError(null);
     try {
-      await downloadFile(`/v1/self/tds-form16/download?financialYear=${year}`);
+      await downloadFile(
+        `/v1/self/tds-form16/download?financialYear=${year}&format=${format}`,
+      );
     } catch (e: any) {
       const message = e?.message ?? 'The certificate could not be downloaded.';
       setError(message);
       onError(message);
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
@@ -92,9 +94,25 @@ export function Form16Card({ financialYears, onError }: Form16CardProps) {
       title="Your tax certificate"
       subtitle="Form 16, or Form 130 from the financial year 2026-27"
       actions={
-        <Button size="sm" onClick={download} loading={downloading} disabled={!year}>
-          Download
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void download('html')}
+            loading={downloading === 'html'}
+            disabled={!year || downloading !== null}
+          >
+            HTML
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void download('pdf')}
+            loading={downloading === 'pdf'}
+            disabled={!year || downloading !== null}
+          >
+            Download PDF
+          </Button>
+        </div>
       }
     >
       <div className="space-y-3">

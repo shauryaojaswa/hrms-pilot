@@ -71,6 +71,7 @@ against a real database).
 | Attendance → payroll bridge | `packages/attendance-sheet` |
 | Run persistence, snapshots, rule packs | `packages/payroll-runner` |
 | Payslip rendering | `packages/payslip` |
+| Tax certificate (Form 16 / 130) HTML + PDF | `packages/form16` |
 | Incumbent exports in | `packages/importers` |
 | API (NestJS) | `apps/api` |
 | Web app (Next.js) | `apps/web` |

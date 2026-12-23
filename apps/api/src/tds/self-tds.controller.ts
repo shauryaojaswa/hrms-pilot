@@ -55,7 +55,7 @@ import type { TenantContext } from '../tenancy/tenant-context.js';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
 import { SelfPrincipalGuard } from '../self/self-principal.guard.js';
 import { Form16Service } from './form16.service.js';
-import { safeFileName } from './form16.model.js';
+import { safeFileName, type Form16FileFormat } from './form16.model.js';
 import { TdsDeclarationsService } from './tds-declaration.service.js';
 import { currentFinancialYear, requireFinancialYear } from './tds-declaration.validation.js';
 import { ValidationError } from '../common/validation.js';
@@ -136,11 +136,12 @@ async certificate(
 async download(
   @Tenant() context: TenantContext,
   @Query('financialYear') financialYear: string | undefined,
+  @Query('format') format: string | undefined,
   @Res() response: Response,
 ): Promise<void> {
   const employeeId = this.employee(context);
   const year = this.year(financialYear);
-  const file = await this.form16.file(context, employeeId, year);
+  const file = await this.form16.file(context, employeeId, year, this.format(format));
   response
     .status(200)
     .type(file.contentType)
@@ -167,5 +168,10 @@ private year(financialYear?: string): string {
     if (error instanceof ValidationError) throw new BadRequestException(error.message);
     throw error;
   }
+}
+private format(format?: string): Form16FileFormat {
+  if (format === undefined || format === '') return 'html';
+  if (format === 'html' || format === 'pdf') return format;
+  throw new BadRequestException('format must be html or pdf');
 }
 }

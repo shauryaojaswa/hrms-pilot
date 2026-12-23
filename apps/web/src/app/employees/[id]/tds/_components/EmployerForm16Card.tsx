@@ -57,7 +57,7 @@ export function EmployerForm16Card({ employeeId, financialYears }: EmployerForm1
   const [certificate, setCertificate] = useState<Certificate | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<'html' | 'pdf' | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -81,15 +81,17 @@ export function EmployerForm16Card({ employeeId, financialYears }: EmployerForm1
     void load();
   }, [load]);
 
-  const download = async () => {
-    setDownloading(true);
+  const download = async (format: 'html' | 'pdf') => {
+    setDownloading(format);
     setError(null);
     try {
-      await downloadFile(`/v1/employees/${employeeId}/tds-form16/download?financialYear=${year}`);
+      await downloadFile(
+        `/v1/employees/${employeeId}/tds-form16/download?financialYear=${year}&format=${format}`,
+      );
     } catch (e: any) {
       setError(e?.message ?? 'The certificate could not be downloaded.');
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
@@ -119,8 +121,22 @@ export function EmployerForm16Card({ employeeId, financialYears }: EmployerForm1
           <Button size="sm" variant="secondary" onClick={() => void issue()} loading={issuing}>
             Issue it
           </Button>
-          <Button size="sm" onClick={() => void download()} loading={downloading} disabled={!year}>
-            Download
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void download('html')}
+            loading={downloading === 'html'}
+            disabled={!year || downloading !== null}
+          >
+            HTML
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void download('pdf')}
+            loading={downloading === 'pdf'}
+            disabled={!year || downloading !== null}
+          >
+            Download PDF
           </Button>
         </div>
       }
