@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { RulePacksModule } from '../rule-packs/rule-packs.module.js';
+import { BrandingModule } from '../branding/branding.module.js';
 import { OneTimeEntriesController } from './one-time-entries.controller.js';
 import { OneTimeEntriesService } from './one-time-entries.service.js';
 import { PayrollController } from './payroll.controller.js';
@@ -14,7 +15,7 @@ import { PerDaySalaryService } from './per-day-salary.service.js';
 @Module({
   // RulePacksService is exported by RulePacksModule; payroll resolves the
   // platform + tenant packs through it on every run.
-  imports: [RulePacksModule, NotificationsModule],
+  imports: [RulePacksModule, NotificationsModule, BrandingModule],
   controllers: [
     PayrollController,
     OneTimeEntriesController,

@@ -60,6 +60,13 @@ export interface TabularModel {
   totals?: Record<string, unknown>;
   /** The company name on the PDF header. */
   companyName?: string;
+  /**
+   * Optional company logo (PNG or JPEG bytes) drawn in the PDF header block
+   * on every page. Embedded at fixed coordinates inside a fixed 96x32 fit
+   * box so the same model and logo bytes render byte-identical PDFs. When
+   * absent (or not a PNG/JPEG), layout is unchanged byte-for-byte.
+   */
+  logo?: { bytes: Uint8Array };
   /** Provenance lines at the bottom of the first page (run id, hash, finalizer). */
   footerLines?: string[];
 }
@@ -399,14 +406,32 @@ export function renderTablePdf(model: TabularModel, maxRows = MAX_EXPORT_ROWS): 
 
   function drawHeader(): number {
     let y = margin;
+    const headerTop = y;
+    let logoW = 0;
+    if (model.logo) {
+      const b = model.logo.bytes;
+      const isPng = b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+      const isJpeg = b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+      if (isPng || isJpeg) {
+        try {
+          doc.image(Buffer.from(b), margin, headerTop, { fit: [96, 32] });
+          logoW = 96;
+        } catch {
+          logoW = 0; // unreadable image bytes: text-only header, never a failed report
+        }
+      }
+    }
+    const tx = logoW ? margin + logoW + 10 : margin;
+    const tw = logoW ? contentWidth - logoW - 10 : contentWidth;
     if (model.companyName) {
-      y = drawText(safeText(model.companyName), margin, y, { width: contentWidth, size: 9, bold: true, color: MUTED }) + 2;
+      y = drawText(safeText(model.companyName), tx, y, { width: tw, size: 9, bold: true, color: MUTED }) + 2;
     }
-    y = drawText(safeText(model.title), margin, y, { width: contentWidth, size: 13, bold: true }) + 2;
-    if (model.subtitle) y = drawText(safeText(model.subtitle), margin, y, { width: contentWidth, size: 8, color: MUTED }) + 2;
+    y = drawText(safeText(model.title), tx, y, { width: tw, size: 13, bold: true }) + 2;
+    if (model.subtitle) y = drawText(safeText(model.subtitle), tx, y, { width: tw, size: 8, color: MUTED }) + 2;
     if (model.watermark) {
-      y = drawText(safeText(model.watermark), margin, y, { width: contentWidth, size: 10, bold: true, color: AMBER }) + 2;
+      y = drawText(safeText(model.watermark), tx, y, { width: tw, size: 10, bold: true, color: AMBER }) + 2;
     }
+    if (logoW) y = Math.max(y, headerTop + 36);
     for (const line of model.metaLines ?? []) {
       y = drawText(safeText(line), margin, y, { width: contentWidth, size: 7.5, color: MUTED }) + 1;
     }

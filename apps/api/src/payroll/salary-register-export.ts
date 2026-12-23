@@ -28,6 +28,7 @@ import {
 import { writeAuditLog } from '../audit/audit-log.js';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
+import { BrandingService } from '../branding/branding.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
 /** The 2,000-employee bound on in-process report files (O10). */
@@ -59,7 +60,10 @@ interface LayoutSetting {
 
 @Injectable()
 export class SalaryRegisterExportService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(BrandingService) private readonly branding: BrandingService,
+  ) {}
 
   async export(
     context: TenantContext,
@@ -68,6 +72,27 @@ export class SalaryRegisterExportService {
   ): Promise<{ filename: string; contentType: string; body: Buffer; sha256: string; locked: boolean }> {
     if (!isUuid(runId)) throw new BadRequestException('run id must be a uuid');
     if (!['csv', 'xlsx', 'pdf'].includes(format)) throw new BadRequestException('format must be csv, xlsx or pdf');
+
+    // The company logo for the PDF, fetched BEFORE opening our own withTenant
+    // transaction (logoBytes opens its own tenant transaction, and withTenant
+    // is not re-entrant). Only PDF uses it (CSV/XLSX stay byte-identical), and
+    // an unavailable/unconfigured object store never fails a money export —
+    // the register then renders its clean text-only header instead.
+    let logo: { bytes: Uint8Array } | undefined;
+    if (format === 'pdf') {
+      try {
+        const found = await this.branding.logoBytes(context);
+        if (
+          found &&
+          (found.contentType === 'image/png' || found.contentType === 'image/jpeg') &&
+          found.body.length > 0
+        ) {
+          logo = { bytes: new Uint8Array(found.body) };
+        }
+      } catch {
+        logo = undefined;
+      }
+    }
 
     return this.db.withTenant(context.tenantId, async (client) => {
       const runRows = await client.query<{
@@ -187,6 +212,7 @@ export class SalaryRegisterExportService {
       const periodLabel = `${run.start_date} to ${run.end_date}`;
       const runHash = run.result_hash ?? run.snapshot_hash ?? 'not recorded';
       const tabular: TabularModel = {
+        ...(logo ? { logo } : {}),
         companyName: run.tenant_name,
         title: `Salary register ${periodLabel}`,
         subtitle: `Run kind: ${run.run_kind}; status: ${run.status}`,
@@ -248,6 +274,7 @@ export class SalaryRegisterExportService {
           locked,
           rows: rows.length,
           totalNetPaise: totalNet.toString(),
+          logoEmbedded: Boolean(logo),
           sha256,
         },
       });
