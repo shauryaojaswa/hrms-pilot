@@ -114,6 +114,11 @@ export async function createEmployee(
   await fillAndCheck(page, page.getByLabel('Employee code'), code, 'Employee code');
   await fillAndCheck(page, page.getByLabel('Full name'), fullName, 'Full name');
   await fillAndCheck(page, page.getByLabel('Date of birth'), '1990-01-01', 'Date of birth');
+  // Gender is chosen EXPLICITLY by this fixture, never defaulted by the
+  // form: Maharashtra (the location below) has a gender-split professional
+  // tax slab, and the engine rightly refuses PT - as a blocker - for an
+  // employee whose gender is unknown.
+  await page.getByLabel('Gender', { exact: true }).selectOption('MALE');
   await fillAndCheck(page, page.getByLabel('Date of joining'), dateOfJoining, 'Date of joining');
   await page.getByLabel('Work location').selectOption({ index: 1 });
   // A new employee starts as DRAFT - deliberately: nobody is paid until

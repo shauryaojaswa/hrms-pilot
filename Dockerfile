@@ -30,6 +30,7 @@ COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
 COPY packages/letters/package.json ./packages/letters/package.json
 COPY packages/form16/package.json ./packages/form16/package.json
+COPY packages/tabular-export/package.json ./packages/tabular-export/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
@@ -42,7 +43,8 @@ RUN npm ci --no-audit --no-fund --prefer-offline --fetch-retries=5 --fetch-retry
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
     --workspace=@hrms/importers --workspace=@hrms/payslip \
-    --workspace=@hrms/letters --workspace=@hrms/form16
+    --workspace=@hrms/letters --workspace=@hrms/form16 \
+    --workspace=@hrms/tabular-export
 
 COPY packages ./packages
 COPY apps/api ./apps/api
@@ -80,6 +82,7 @@ RUN npx esbuild "apps/api/src/main.ts" \
   --alias:@hrms/payslip=./packages/payslip/src/index.ts \
   --alias:@hrms/letters=./packages/letters/src/index.ts \
   --alias:@hrms/form16=./packages/form16/src/index.ts \
+  --alias:@hrms/tabular-export=./packages/tabular-export/src/index.ts \
   --log-level=warning \
   && npx esbuild "apps/worker/src/main.ts" \
   --bundle \
@@ -115,6 +118,7 @@ COPY packages/payroll-runner/package.json ./packages/payroll-runner/package.json
 COPY packages/payslip/package.json ./packages/payslip/package.json
 COPY packages/letters/package.json ./packages/letters/package.json
 COPY packages/form16/package.json ./packages/form16/package.json
+COPY packages/tabular-export/package.json ./packages/tabular-export/package.json
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/worker/package.json ./apps/worker/package.json
@@ -125,7 +129,8 @@ RUN npm ci --omit=dev --no-audit --no-fund --include-workspace-root \
     --workspace=@hrms/payroll-runner --workspace=@hrms/payroll-engine \
     --workspace=@hrms/money --workspace=@hrms/attendance-sheet \
     --workspace=@hrms/importers --workspace=@hrms/payslip \
-    --workspace=@hrms/letters --workspace=@hrms/form16
+    --workspace=@hrms/letters --workspace=@hrms/form16 \
+    --workspace=@hrms/tabular-export
 
 COPY --from=build /app/dist/api.js ./dist/api.js
 COPY --from=build /app/dist/worker.js ./dist/worker.js
