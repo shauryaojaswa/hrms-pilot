@@ -10,6 +10,7 @@ import { isPaiseString } from './employees.validation.js';
 
 import {
   filterStatutoryFlags,
+  isValidEmail,
   maskAccountNumber,
   validateSalaryVersionBody,
 } from './employees.validation.js';
@@ -141,12 +142,14 @@ export class EmployeesService {
     this.validateEmployee(body, true);
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
-        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb) RETURNING *`,
+        `INSERT INTO employees (tenant_id, employee_code, full_name, email, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb) RETURNING *`,
         [
           tenantId,
           body.employeeCode,
           body.fullName,
+          // The employee's address, or nothing at all - see emailColumn().
+          emailColumn(body.email),
           body.dateOfBirth,
           body.gender,
           body.dateOfJoining,
@@ -210,7 +213,7 @@ export class EmployeesService {
       const set = (col: string, val: any) => { fields.push(`${col}=$${i++}`); vals.push(val); };
       if (body.employeeCode !== undefined) set('employee_code', body.employeeCode);
       if (body.fullName !== undefined) set('full_name', body.fullName);
-      if (body.email !== undefined) set('email', body.email);
+      if (body.email !== undefined) set('email', emailColumn(body.email));
       if (body.dateOfBirth !== undefined) set('date_of_birth', body.dateOfBirth);
       if (body.gender !== undefined) set('gender', body.gender);
       if (body.dateOfJoining !== undefined) set('date_of_joining', body.dateOfJoining);
@@ -357,6 +360,16 @@ export class EmployeesService {
         throw new ValidationError('noticePeriodDays must be a whole number of days between 0 and 365');
       }
     }
+    // The employee's address, checked in BOTH directions: create and patch
+    // share this validator, and an address that enters the master data
+    // unparsed is an address the payslip will never reach.
+    //
+    // An address that was never given - absent, null, or an empty string -
+    // is not an error: an employee may have no address yet. Everything else
+    // has to be an address, or it is refused.
+    if (body.email !== undefined && body.email !== null && body.email !== '') {
+      if (!isValidEmail(body.email)) throw new ValidationError('email is not a valid address');
+    }
     if (body.statutoryFlags !== undefined) filterStatutoryFlags(body.statutoryFlags);
     if (body.bankAccounts !== undefined && !Array.isArray(body.bankAccounts)) throw new ValidationError('bankAccounts must be an array');
     // A name that a spreadsheet would read as a FORMULA must never enter the
@@ -388,6 +401,9 @@ export class EmployeesService {
       id: r.id,
       employeeCode: r.employee_code,
       fullName: r.full_name,
+      // The address the employee gave, or nothing: an employee without one
+      // has no address, and the response must not invent a placeholder.
+      email: r.email ?? undefined,
       dateOfBirth: r.date_of_birth,
       gender: r.gender,
       dateOfJoining: r.date_of_joining,
@@ -732,6 +748,19 @@ export class EmployeesService {
       return maskBankRow(updated.rows[0]);
     });
   }
+}
+
+/**
+ * The address as it goes into the database.
+ *
+ * An address that was never given - absent, null, or an empty string - is
+ * SQL NULL and nothing else: the column holds an address or it holds
+ * nothing, never a blank string that reads back as an address.
+ */
+function emailColumn(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  return text.length === 0 ? null : text;
 }
 
 /** A bank account as the API may show it: the number is NEVER returned in full. */

@@ -168,7 +168,6 @@ export class RulePacksService {
       notes: pack.notes ?? [],
       payload: normalizePayload(pack.payload),
     } as unknown as RulePack;
-    console.error('DEBUG-PAYLOAD', JSON.stringify(pack.payload).slice(0, 300));
     const problems = validateRulePack(candidate);
     if (problems.length > 0) {
       throw new BadRequestException(`rule-pack is not valid: ${problems.join('; ')}`);

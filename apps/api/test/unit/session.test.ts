@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SessionService,
   sessionSecret,
@@ -175,11 +175,23 @@ describe('SessionService', () => {
     it('agrees with the raw-header form, which is in seconds', () => {
       // Two spellings of one cookie: if they ever disagree about the unit
       // again, this fails before a person has to notice it in a browser.
-      const s = service();
-      const attrs = s.cookieAttributes(true);
-      const headerSeconds = Number(/Max-Age=(\d+)/.exec(attrs)![1]);
-      const opts = s.sessionCookieOptions(Date.now() + SESSION_TTL_MS, true);
-      expect(Math.round(opts.maxAge / 1000)).toBe(headerSeconds);
+      //
+      // The clock is FROZEN for this test. Both spellings read "now" on their
+      // own, and two reads of a MOVING clock can land on opposite sides of a
+      // half-second boundary - 28800 against 28799 - so the test failed at
+      // random on CI. That race was in the TEST, never in the cookie: the
+      // production code is right, and the assertion below stays strict.
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-01-15T10:00:00.000Z'));
+        const s = service();
+        const attrs = s.cookieAttributes(true);
+        const headerSeconds = Number(/Max-Age=(\d+)/.exec(attrs)![1]);
+        const opts = s.sessionCookieOptions(Date.now() + SESSION_TTL_MS, true);
+        expect(Math.round(opts.maxAge / 1000)).toBe(headerSeconds);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

@@ -34,6 +34,19 @@ describe('employees validation', () => {
     expect(() => validateComponentDef({ code: 'B', name: 'Basic', kind: 'EARNING', source: 'FORMULA', rounding: 'PAISE_HALF_UP', prorate: true, balancing: false, character: 'BASIC', exemptUnder: 'NONE' })).toThrow(ValidationError);
   });
 
+  it('validateComponentDef accepts LEAVE_ENCASHMENT as a wage character', () => {
+    // Encashment of leave is not wages (Payment of Wages Act, s.2(y)), so the
+    // engine knows the character and the API must accept it too.
+    const out = validateComponentDef({ code: 'LEAVE_ENCASHMENT', name: 'Leave Encashment', kind: 'EARNING', source: 'FORMULA', formula: 'LEAVE_ENCASHMENT', rounding: 'PAISE_HALF_UP', prorate: false, balancing: false, character: 'LEAVE_ENCASHMENT', exemptUnder: 'NONE' });
+    expect(out.character).toBe('LEAVE_ENCASHMENT');
+  });
+
+  it('validateComponentDef still refuses a character it does not know', () => {
+    // The guard is the whole point: a character the law does not define must
+    // never be accepted, however plausible it looks.
+    expect(() => validateComponentDef({ code: 'X', name: 'X', kind: 'EARNING', source: 'FIXED', rounding: 'PAISE_HALF_UP', prorate: true, balancing: false, character: 'NOT_A_CHARACTER', exemptUnder: 'NONE' })).toThrow(ValidationError);
+  });
+
   it('validateSalaryVersionBody rejects missing monthly for FIXED', () => {
     expect(() => validateSalaryVersionBody({
       ctcPaise: '100',

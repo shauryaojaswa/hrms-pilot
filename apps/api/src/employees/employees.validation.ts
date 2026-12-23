@@ -6,6 +6,9 @@ const WAGE_CHARACTERS = new Set([
   'STATUTORY_BONUS','HOUSE_ACCOMMODATION','AMENITY_VALUE','CONVEYANCE','SPECIAL_EXPENSE',
   'HRA','AWARD_SETTLEMENT','OVERTIME','COMMISSION','GRATUITY','RETRENCHMENT',
   'VARIABLE_PAY','ESOP','REIMBURSEMENT',
+  // Encashment of leave is not wages (Payment of Wages Act, s.2(y)): the
+  // engine knows the character, so the API must know it too.
+  'LEAVE_ENCASHMENT',
 ]);
 const EXEMPT_UNDER = new Set(['NONE','HRA','LTA','CHILDREN_EDUCATION','HOSTEL','TRANSPORT_DISABLED','UNIFORM','FOOD','GIFT','MEDICAL_REIMBURSEMENT']);
 const ROUNDING = new Set(['PAISE_HALF_UP','PAISE_HALF_EVEN','RUPEE_HALF_UP','RUPEE_CEIL','RUPEE_FLOOR']);
@@ -16,6 +19,25 @@ const STATUTORY_FLAG_KEYS = new Set([
 
 export function isPaiseString(value: unknown): value is string {
   return typeof value === 'string' && /^-?\d+$/.test(value);
+}
+
+/**
+ * A work email address, and nothing more.
+ *
+ * The shape is deliberately strict: no whitespace anywhere, exactly one '@',
+ * a dot in the domain, and no longer than the 254 characters RFC 5321 allows.
+ * An address that only LOOKS like one is worse than no address at all - the
+ * payslip would be delivered to nowhere, and the employee would never know
+ * that the address on file is the reason.
+ *
+ * The database cannot check this for itself: the column holds addresses that
+ * were given before the rule existed, and a constraint would refuse to store
+ * them.
+ */
+const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
+
+export function isValidEmail(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 254 && EMAIL.test(value);
 }
 
 export function maskAccountNumber(num: string): string {
