@@ -220,33 +220,36 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 
 ---
 
-## 8. Multi-company onboarding (23 Dec 2026)
+## 8. Multi-company onboarding (updated 24 Dec 2026)
 
 Governing brief: `docs/MASTER-PROMPT-MULTI-COMPANY-ONBOARDING-2026-12-23.md`. One tenant per
-company; the owner has N client companies, not three. Statuses below are what the commands in
-`docs/VERIFICATION-LAST-RUN.md` printed on 23 Dec 2026.
+company; the owner has N client companies, not three. Statuses below reflect committed code on
+`main` and the tests cited. Nothing is marked `DONE` on a schema or stub alone.
 
-| Capability | DB | API | Web | Tests | Status | Next action |
-|---|---|---|---|---|---|---|
-| Platform operator (one identity, many companies) | 0074-0076 | `GET /v1/auth/tenants`, `POST /v1/auth/switch-tenant`, `GET`/`POST /v1/platform/tenants` | - | 10 (dev) + 5 (jwt session) | **DONE (API)** | the web switcher |
-| The registry is door-only | 0074 (RLS forced, no policy, no app privilege), 0076 (trigger on `users.operator_id`) | `apps/api/src/operator` | - | `db:verify` 265 checks, 0 failures | **DONE** | - |
-| Create a company: provision, bind, starter kit, document checklist, payroll cycle | 0074 | `POST /v1/platform/tenants` | - | 10 | **DONE (API)** | the create-company screen |
-| Company switcher in the top bar, company picker at sign-in, `/companies` | - | - | in flight | - | **MISSING** | land the web lane |
-| Per-company field sets (`employee_field_definitions`, `custom_fields`, typed columns for the owner's own fields) | in flight | in flight | - | - | **MISSING** | land the field lane, then the manual form renders from it |
-| Admin manual onboarding: sections, save as draft, duplicate detection, employee-code pattern | - | - | - | - | **MISSING** | after the field set |
-| Employee Excel import v2 (every sheet, mapping, preview, commit, rejected-rows download, idempotent re-import) | - | - | - | primitives only | **PARTIAL** | parsing primitives are DONE (189 tests); the import endpoints are next |
-| Import parsing primitives (dates, identifiers, workbook reading, header fingerprint, credential columns, money) | n/a | `packages/importers` | n/a | 189 | **DONE** | - |
-| Aadhaar in an import: last 4 + keyed hash + scan, never the full number | - | - | - | - | **MISSING** | owner decision 8 is taken; implement with the import |
-| Missing-document report with Excel / PDF / CSV download | - | - | - | - | **MISSING** | the first thing the owner will use |
-| Open document vocabulary (a company adds its own type), real `applies_to` | - | - | - | - | **MISSING** | - |
-| Bulk document upload (`<employee_code>__<document_type>.<ext>`) | - | - | - | - | **MISSING** | - |
-| Salary component catalogue, per-employee salary import, one-time entries | - | - | - | - | **MISSING** | - |
-| Per-company payroll cycle and start date (periods generated from a cycle) | cycle recorded on the tenant | - | - | - | **PARTIAL** | the cycle is captured at creation; generation is O7 |
-| Attendance summary shape, leave upload, per-day salary report | - | - | - | - | **MISSING** | - |
-| The owner's payroll conventions as configuration (PF/ESIC base, 30-day divisor, component rounding) | - | - | - | - | **MISSING** | owner decision 6 is "match my current payroll now", shown as a RULE difference |
-| Finalize and download: salary register XLSX/PDF, payslip archive, void/supersede | - | - | - | - | **MISSING** | - |
-| Reports catalogue on a generic tabular export | - | - | - | - | **MISSING** | - |
-| Apprentices (NAPS/NATS) with every statutory flag off and a loud warning | - | in flight (flags derived on write) | - | - | **PARTIAL** | the run-time warning is still to come |
+| Capability | Evidence | Tests | Status | Next action |
+|---|---|---|---|---|
+| Platform operator, registry door-only, company switch | Migrations 0074–0076; `/v1/auth/tenants`, `/v1/auth/switch-tenant`, `/v1/platform/tenants`; top-bar switcher, `/companies`, sign-in picker | 10 dev + 5 jwt switch tests; `company-switcher.spec.ts` (4) green in CI; `db:verify` 270 checks | **DONE** | End-to-end Playwright switch of an operator holding 2 companies (needs operator backend fixture) |
+| Per-company field sets (`employee_field_definitions`, `custom_fields`, owner columns) | Migration 0077–0078; `/v1/employee-fields`; validated `customFields`; manual form + detail card; `/setup/employee-fields` admin screen | 12 API integration tests; `field-definitions.spec.ts` and `employee-fields(-form).spec.ts` green | **DONE** | - |
+| Admin manual onboarding: sections, save as draft, duplicate dialog | `EmployeeForm` on field set; draft DRAFT with null DOB/gender/location/DOJ; nullable columns 0079/0083; assembler/validation/leave refuse missing inputs | `employee-draft` (5), `employee-fields` (2) and `employee-fields-form` (6) specs green | **PARTIAL** | Per-company employee-code pattern rule (not yet configurable) |
+| Import parsing & onboarding workbook parser | `packages/importers/src/onboarding/**`; header detection, repair, credential guard | 301 importer tests including real-register aggregate check (`REAL_DATA_DIR`) | **DONE** | - |
+| Employee Excel import v2 (preview, commit, rejected download, idempotency) | `/v1/employee-imports` (preview, get, commit, `rows.xlsx`, `rejected.xlsx`); `/employees/import-v2` wizard screen | `employee-imports.integration` (9), `employee-import-v2.spec.ts` (1) green | **PARTIAL** | Saved per-company header mappings (`employee_import_mappings`), NEEDS_DECISION resolution action in UI |
+| Aadhaar in an import: last 4 + keyed HMAC, never full number | Staged row stores `aadhaarLast4` + keyed `aadhaarHmac` only; `employees.aadhaar_ref` gets encrypted HMAC; full number never stored or logged | `employee-imports` asserts full Aadhaar absent from `data::text` | **PARTIAL** | Scan linkage on import (scans currently uploaded separately); counsel view still open |
+| Missing-document report with Excel / PDF / CSV download | `/v1/documents/missing[.csv|.xlsx|.pdf]`; `/reports/documents` screen | `documents-missing-report` (6), `reports-documents.spec.ts` (2) green | **DONE** | Run against real imported register once S3 bucket is available |
+| Open document vocabulary, real `applies_to`, `/setup/documents` | Migration 0084 `document_types`; FKs replace nine-value CHECKs; `applies_to` in preflight + missing report; admin screen | `document-types` (4); `document-types-setup.spec.ts` green | **DONE** | - |
+| Virus-scan seam (refusing default) | `virus-scan.ts` (`RefusingVirusScanner` default, `ClamdTcpScanner` INSTREAM); 0085 `virus_scan_status` | 4 protocol unit tests against local TCP daemon | **DONE (code)** | Run a ClamAV daemon in deployment (external infra) |
+| Bulk document upload (`<code>__<type>.<ext>`) | `POST /v1/documents/bulk-upload` (zip + multi-file); `/documents/bulk-upload` screen | 7 API tests; Playwright spec green (asserts store-refusal when S3 unset) | **DONE (code)** | S3 bucket in deployment for real file storage |
+| One-time entries API | `/v1/payroll/one-time-entries` GET/POST/DELETE | 8 integration tests | **DONE (API)** | One-time entries upload + UI |
+| Salary component catalogue | Migration 0086 `salary_components`; `/v1/salary-components` with DAG check; `/setup/salary-components` UI | 13 unit + 9 integration tests; Playwright spec green | **DONE** | - |
+| Per-employee salary import | - | - | **IN FLIGHT** | In progress this cycle |
+| Per-company payroll cycle and start date | Cycle/start date enforced on new periods; short first period & clamping; straddling statutory exports refused | `payroll-calendar` (6), `straddling-export` (2) | **PARTIAL** | `payroll_cycles` + `period_key` transition periods (two periods starting in same month), period picker, web setup |
+| Per-day salary report + attendance register export | `/v1/payroll/runs/:id/per-day`; `/v1/attendance/register` | `per-day-salary` (5), `attendance-register` (3) | **DONE (report)** | Day view on run page UI |
+| Attendance lock on checklist and approval gate | Validation `summary.attendanceLocked`; payroll checklist reads it; opt-in `requireLockedAttendance` policy gate on approve | `attendance-lock-gate` (2) | **DONE (opt-in gate)** | Owner decision on whether gate should be default ON |
+| Leave upload / opening balances import | - | - | **PARTIAL** | Leave upload matching (code, name+DOJ, confirm fuzzy), LWP overdraw conversion, half-day |
+| Attendance summary shape (`Payable Days` as check) | - | - | **IN FLIGHT** | Parser module in progress this cycle; wire preview endpoint |
+| The owner's payroll conventions as configuration | Engine `esiWageComponents` + `roundingReconciliation` (`COMPONENT_SUM`/`BALANCE`); effective-dated `tenant_settings` `payroll_policy` via `/v1/payroll/policy` | `conventions.test.ts` (7), `payroll-policy` (5) | **PARTIAL** | Remaining conventions (PF base, gratuity base, incentive gross-up) + reconciliation run vs real workbook to zero unexplained differences |
+| Finalize and download | Generic `@hrms/tabular-export` (byte-identical CSV/XLSX/PDF); salary register files; run files card; ADR-021 corrections = supplementary runs only | 6 unit + 4 register integration tests; `run-exports.spec.ts` green | **PARTIAL** | Payslip PDF archive in one zip; company logo on register PDF |
+| Reports catalogue on generic export | `/v1/reports` (employee-master, headcount, joiners-leavers, leave-balances, saved views) + `/reports` UI; salary register & per-day on run; attendance register | `reports` (12 API), `reports.spec.ts` green | **PARTIAL** | Variance report and leave summary shape if needed; O11 reports already linked in nav |
+| Apprentices all statutory flags off + loud warning | Derived on create and patch (`APPRENTICE_STATUTORY_FLAGS`); `employmentType` column | `employee-fields` (apprentice derivation test) | **PARTIAL** | Loud warning on the run when an apprentice is paid with flags off (engine warning) |
 
 ### Owner decisions recorded on 23 Dec 2026
 
