@@ -8,3 +8,7 @@ export * from './dates.js';
 export * from './identifiers.js';
 export * from './workbook.js';
 export { parseMoneyCell, type ParsedMoney } from './money.js';
+export * from './onboarding/types.js';
+export * from './onboarding/headers.js';
+export * from './onboarding/detect.js';
+export * from './onboarding/parse.js';
