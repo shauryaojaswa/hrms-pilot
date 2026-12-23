@@ -144,7 +144,14 @@ export default function AttendanceImportPage() {
       // operator would not see that the import happened at all.
       requestAnimationFrame(() => {
         resultRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        resultRef.current?.focus();
+        // Bring the result into view, but NEVER steal focus from someone who
+        // has already moved on to a control in it (for example a keyboard user
+        // who is on "Download row errors"): only claim focus when nothing else
+        // holds it, as happens when the Import button disables itself.
+        const active = document.activeElement;
+        if (!active || active === document.body) {
+          resultRef.current?.focus({ preventScroll: true });
+        }
       });
     } catch (reason: unknown) {
       setUploadError(errorMessage(reason));
