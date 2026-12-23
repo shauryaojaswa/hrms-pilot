@@ -2,11 +2,63 @@
 
 Everything needed to resume in one place: what is built, what is verified, how to run it,
 what is left before the pilot, and what is deliberately unfinished. Written 17 Dec 2026,
-updated 23 Dec 2026.
+updated 24 Dec 2026.
 
 ---
 
-## Latest state (23 Dec 2026, the multi-company onboarding programme)
+## Latest state (24 Dec 2026, additions on top of the 23 Dec table)
+
+All commits below are on `origin/main`. Subagents ran on `opencode-go/subq-savant-1.4-free` only,
+with strict file ownership; the lead re-ran their typechecks and tests before every commit.
+
+| Commit(s) | What landed |
+|---|---|
+| `6695cec`, `4ab95e7` | Missing-document report XLSX/PDF; `/setup/employee-fields` admin screen for field definitions. |
+| `8e36725` | Straddling-period statutory export refusal: ECR, ESI, PT and LWF refuse a period crossing two wage months with a message naming both months (2 integration tests). |
+| `ef0f1ce` / `c33e455` | **O11 reports API and web hub.** Four report kinds (employee master, headcount, joiners-leavers, leave balances) + saved views (`/v1/reports`, 12 integration tests) and `/reports` UI screens (`reports.spec.ts` green in CI). |
+| `c784c22` / `aa85775` / `f1e8011` | **O6 open document types.** Migration `0084` `document_types` (AADHAAR/PAN-only CHECK on `verifiable`), `applies_to` honoured in checklist and missing report, `/setup/documents` UI; virus-scan seam `virus-scan.ts` (`RefusingVirusScanner` default `scanned:false` / `NOT_SCANNED`, `ClamdTcpScanner` `zINSTREAM` over `node:net`, migration `0085` `virus_scan_status`, 4 TCP protocol unit tests). |
+| `87863e8` / `ac41629` | Bulk document upload `POST /v1/documents/bulk-upload` (zip + multi-file `<code>__<type>.<ext>`, 7 API tests) and `/documents/bulk-upload` UI. Note: with `S3_BUCKET` unset and the refusing scanner default, uploads are honestly refused, never faked. |
+| `2f9c6d2` / `1e70465` / `67d243c` | **O5 salary component catalogue.** Migration `0086` `salary_components` (effective-dated versions closed via `valid_to`, DAG check via `orderComponents`, 19-component owner starter set), `/v1/salary-components` (13 unit + 9 integration tests), `/setup/salary-components` UI (Playwright spec green locally). |
+| `8a1b04f` / `574916d` | `/employees/import-v2` import wizard UI (`employee-import-v2.spec.ts` green); `ensure-web.mjs` dead build-lock PID handling. |
+| `3354d46` | Sidebar link renamed `Component catalogue` and `helper.ts` Salary link made `exact: true`: `'Salary components'` had made non-exact `{ name: 'Salary' }` match 2 links, breaking 14 journeys in CI. CI on `3354d46` went fully green on all non-Deploy gates. |
+| `b971c68` | Attendance register export `GET /v1/attendance/register?period=YYYY-MM[&locationId=][&format=json\|xlsx\|csv]` with day marks and coverage (`markedDays`, `expectedDays` join/exit-bounded, `unmarkedDays` — never defaulted to present). 3 integration tests. |
+| `545eeb8` | Attendance-lock approval gate as opt-in company policy `requireLockedAttendance` (`PUT /v1/payroll/policy`). Default off (proven unchanged); on -> approve returns 400 naming `POST /v1/attendance/lock` and unlocked day count until every in-service day is locked (2 integration tests). |
+| `880734e` | Owner decision 7 loud warning: assembler puts `employmentType` on `EmployeeSnapshot` ONLY for `APPRENTICE_NAPS`/`APPRENTICE_NATS` (non-apprentice input hashes unchanged), engine emits `APPRENTICE_STATUTORY_OFF` WARNING (acknowledgeable at approval). 151 engine+runner tests + new tests green. |
+| `673fbc9` / `fde90bc` | **O8 summary attendance shape.** Parser (`Worked Days`, `Weekend`, `Holidays`, `Paid Off`, `Leaves`, `LEAVE ADJUSTMENT FROM BALANCE`, `Payable Days`, `P_Days`, `M_Days`, `LOP`): stated `payableDays` and `computedPayableDays` both returned, `PAYABLE_DAYS_MISMATCH` error sets `usableAsInput: false`, never overwrites, `COUNT_NOT_NUMERIC` never coerced to 0 (19 unit tests). Wired to read-only `POST /v1/attendance/summary-preview` reconciling stated counts against stored `attendance_days` (never writes days or creates employees; 2 integration tests). |
+| `082c662` | **O5 per-employee salary import API.** `/v1/salary-imports?validFrom=YYYY-MM-DD` + `/:id` + `/:id/commit` (`source='SALARY_REGISTER'` in `employee_import_batches`). Exact BigInt paise, blank cells omitted, code match only, `createSalaryVersion` per CREATE/UPDATE row. Re-import gives all `UNCHANGED` and 0 new versions (10 integration tests). |
+| `ec0b1d2` | Payslip ZIP archive `GET /v1/payroll/payslips/archive?runId=` (`payroll.export`): each PDF inside still protected by its own employee password, `-DRAFT` on unlocked runs/entries, `renderStoredZip` deterministic zip helper in `@hrms/tabular-export` (fixed timestamps, STORE, zip-slip-safe names). Note: encrypted PDF bytes are NOT compared across renders because AES-CBC uses a fresh IV per stream by design — decrypted text and entry names repeat identically. 31 tests pass. |
+| `1ee26d0` | **`Fixed Inhand` check only (O5).** Empirically on the five owner workbooks (aggregate counts only) `Fixed Inhand` tracks full-month net pay (`Net Salary × M_Days/P_Days`), and sits LEFT of the `Fixed_Gross` group. `checkFixedInhand` runs engine net at LOP=0 for mapped fixed components and employee statutory flags, reporting stated/computed/exact difference and MATCH (±₹1) / DIFFERS / UNVERIFIED. Never added to `monthly`, never blocks CREATE, re-import stays `UNCHANGED` (2 unit + 1 integration tests). Also recognises `Update Emp code`. |
+| `b387c1e` | One-time entries Excel upload `POST /v1/payroll/one-time-entries/import` (preview default; `?commit=true` requires `payroll.run`). Wide one-time columns (`Incentive`, `Travel Reim`, `Advance`, `Other deduction`) or long sheet. Stateless server re-parse on commit, content-idempotent (`ALREADY_EXISTS`, re-import creates 0), `DUPLICATE_IN_FILE` protection consistent before/after import, uploaded incentive proven in computed run `lines` with character in `trace` (9 tests with existing one-time suite). |
+| `b96166e` | Semgrep parser fix (no inline `import('...')` type syntax) and `payslip.spec.ts` `exact: true` locator + button renamed `Download all salary slips (ZIP)`. `Tenancy + secret gates` green on CI `b96166e`; `payslip.spec.ts` + `run-exports.spec.ts` 2/2 pass locally. |
+| `f07d0b4` | `/reports/attendance` report screen + hub link + `pages`/`ui-axe` route lists; 3 unit tests for one-time parser. |
+
+**Verified locally on this state:** `npx tsc -b` exit 0, `typecheck:web` exit 0, `typecheck:e2e` exit 0.
+Playwright passed locally for all new UI specs (`employee-import-v2`, `reports`, `field-definitions`,
+`document-types-setup`, `bulk-documents-upload`, `salary-components`, `run-exports`, `payslip`, `employee-fields`,
+and `pages` + `ui-axe` + `ui-overflow` on the earlier new routes). Latest CI runs after `b96166e` were still
+finishing at time of writing — check `gh run list` for `f07d0b4` before claiming CI green; `Deploy (OIDC)` still
+fails on expired AWS credentials (expected until owner runs `aws login`).
+
+**In flight under free subagents (do NOT treat as landed until re-run and committed):**
+1. O7 Model A: `payroll_cycles` + `period_key` migrations `0087`/`0088` (already applied to local DB by that lane),
+   transition-period generation, `periodCredit` policy, `resolvePeriod` + worker parity, `verify-rls.mjs` 78 tables.
+   Until O7 is committed and `db:verify`/`db:lint` re-run by the lead, do NOT create or apply other migration files.
+2. `apps/web/e2e/multi-company-gate.spec.ts`: O-A/O-B Playwright gate spec (operator with 3 companies, switcher,
+   manual + Excel onboarding, 3 cycles each preview → 2nd-user approve → lock → XLSX/PDF) — spec authoring only;
+   the lead still has to run it with Playwright and fix any real failures.
+3. O8 leave upload on existing tables (`leave-upload.ts`, `leave.service.ts`, `leave.controller.ts`): matching
+   precedence, fuzzy confirmation, overdraw → LWP, no attendance overwrite, idempotent per-date upload.
+
+**Next free migration number after O7 lands:** `0089` (if O7 creates only `0087` and `0088` — verify `ls db/migrations` first).
+**Remaining open build items:** saved per-company header mappings (`employee_import_mappings`) + contract migration
+dropping `(tenant_id, year, month)` on `payroll_periods` after nothing uses it for identity; leave opening balances
+with maker-checker + company monthly credit rule (1.25 PL / 1 CL) persisted; O9 ESI auto-applicability on salary version
+creation + PT/LWF manual override with reason + incentive gross-up option; run-page per-employee payable-days derivation
+line (`divisor − effective LOP`); remaining payroll-cycle UI period picker and cycle setup screen.
+
+---
+
+## Earlier state (23 Dec 2026, the multi-company onboarding programme)
 
 Governing brief: `docs/MASTER-PROMPT-MULTI-COMPANY-ONBOARDING-2026-12-23.md`.
 The owner is putting **N client companies** on the product (three was an example, not a
