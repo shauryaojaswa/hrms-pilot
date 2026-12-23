@@ -320,6 +320,12 @@ export interface PayrollPolicy {
    * component lines. Σ lines = statement holds in both modes.
    */
   roundingReconciliation?: 'BALANCE' | 'COMPONENT_SUM';
+  /**
+   * API-level approval gate (read by PayrollService.approve; the engine
+   * itself ignores it). When true, approving a run is refused unless every
+   * in-service employee-day of its period carries an attendance lock.
+   */
+  requireLockedAttendance?: boolean;
 }
 
 export interface PeriodContext {

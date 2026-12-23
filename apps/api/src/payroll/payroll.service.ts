@@ -637,14 +637,15 @@ export class PayrollService {
       // The employees in this run, and the month it pays: the loan instalments
       // due in that month are the ones it deducted.
       const employeeIds = [...new Set(stmts.rows.map((row) => row.employee_id))];
-      const period = await client.query<{ month: string }>(
-        `SELECT to_char(p.start_date, 'YYYY-MM') AS month
+      const period = await client.query<{ month: string; start_date: string }>(
+        `SELECT to_char(p.start_date, 'YYYY-MM') AS month, p.start_date::text AS start_date
            FROM payroll_periods p
            JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.period_id = p.id
           WHERE r.tenant_id = $1 AND r.id = $2`,
         [context.tenantId, runId],
       );
       const periodMonth = period.rows[0]?.month ?? '';
+      const periodStart = period.rows[0]?.start_date ?? null;
       let totalNet = 0n;
       const blockers: { employeeCode: string; code: string; message: string }[] = [];
       const warnings: { employeeCode: string; code: string; message: string }[] = [];
@@ -668,6 +669,43 @@ export class PayrollService {
         throw new BadRequestException(
           `run has ${blockers.length} blocker exception(s); resolve before approval`,
         );
+      }
+
+      // O8 attendance lock gate — a company opt-in policy
+      // (`requireLockedAttendance` in the payroll policy). Off by default so
+      // tenants that do not lock attendance are unaffected. When on, every
+      // in-service employee-day of this run's employees in its period must
+      // carry a locked attendance row.
+      if (periodStart) {
+        const policy = await loadTenantPolicyForDate(client, context.tenantId, periodStart);
+        if (policy.requireLockedAttendance === true && employeeIds.length > 0) {
+          const unlocked = await client.query<{ c: number }>(
+            `SELECT count(*)::int AS c
+               FROM employees e
+               JOIN payroll_periods p
+                 ON p.tenant_id = $1
+                AND p.id = (SELECT period_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2)
+               CROSS JOIN LATERAL generate_series(
+                 GREATEST(p.start_date, COALESCE(e.date_of_joining, p.start_date)),
+                 LEAST(p.end_date, COALESCE(e.date_of_exit, p.end_date)),
+                 '1 day'::interval
+               ) AS gs(d)
+              WHERE e.tenant_id = $1 AND e.id = ANY($3::uuid[])
+                AND NOT EXISTS (
+                  SELECT 1 FROM attendance_days a
+                   WHERE a.tenant_id = e.tenant_id AND a.employee_id = e.id
+                     AND a.day_date = gs.d::date AND a.locked_at IS NOT NULL
+                )`,
+            [context.tenantId, runId, employeeIds],
+          );
+          const unlockedDays = unlocked.rows[0]?.c ?? 0;
+          if (unlockedDays > 0) {
+            throw new BadRequestException(
+              `attendance is not locked for this period: ${unlockedDays} in-service employee-day(s) are not locked; ` +
+                `lock attendance (POST /v1/attendance/lock) before approving payroll`,
+            );
+          }
+        }
       }
       // A warning does not stop the payroll, but the approver has to have SEEN
       // it: the acknowledgement is what the audit log keeps.

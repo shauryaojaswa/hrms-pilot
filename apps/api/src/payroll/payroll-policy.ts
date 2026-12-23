@@ -32,6 +32,7 @@ const KNOWN_KEYS = new Set([
   'minimumNetPaise',
   'esiWageComponents',
   'roundingReconciliation',
+  'requireLockedAttendance',
 ]);
 
 /**
@@ -81,11 +82,13 @@ export function readPolicyPatch(input: unknown): Partial<PayrollPolicy> {
       out[field] = s;
     }
   }
-  if (raw.wageFloorEnabled !== undefined) {
-    if (typeof raw.wageFloorEnabled !== 'boolean') {
-      throw new BadRequestException('wageFloorEnabled must be a boolean');
+  for (const flag of ['wageFloorEnabled', 'requireLockedAttendance'] as const) {
+    if (raw[flag] !== undefined) {
+      if (typeof raw[flag] !== 'boolean') {
+        throw new BadRequestException(`${flag} must be a boolean`);
+      }
+      out[flag] = raw[flag];
     }
-    out.wageFloorEnabled = raw.wageFloorEnabled;
   }
   if (raw.minimumNetPaise !== undefined) {
     if (raw.minimumNetPaise === null) out.minimumNetPaise = null;
