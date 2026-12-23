@@ -1480,5 +1480,11 @@
     "line": 20,
     "rule_name": "ban-drop-constraint",
     "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db/migrations/0083_employee_nullable_date_of_joining.sql",
+    "line": 20,
+    "rule_name": "ban-drop-not-null",
+    "message": "dropping a `not null` constraint may break existing clients"
   }
 ]

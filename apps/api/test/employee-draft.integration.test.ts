@@ -120,13 +120,25 @@ describe('an employee saved as a draft', () => {
     expect(cleared.json.gender).toBeNull();
   });
 
-  it('still requires the joining date, and refuses to clear it', async () => {
+  it('may have no joining date as a DRAFT, but a non-draft must have one, and it cannot be cleared', async () => {
+    // The owner's register carries name-only rows: a draft is saved without
+    // a joining date, and the date stays NULL.
     const missing = await call('/v1/employees', {
       method: 'POST',
       body: { employeeCode: 'DRAFT-3', fullName: 'No Joining Date' },
     });
-    expect(missing.status).toBe(400);
+    expect(missing.status, JSON.stringify(missing.json)).toBe(201);
+    expect(missing.json.dateOfJoining).toBeNull();
 
+    // A person who is ACTIVE is not a draft: the date is required.
+    const active = await call('/v1/employees', {
+      method: 'POST',
+      body: { employeeCode: 'DRAFT-3B', fullName: 'Active Person', status: 'ACTIVE' },
+    });
+    expect(active.status).toBe(400);
+    expect(String(active.json?.message ?? active.json?.error ?? '')).toMatch(/dateOfJoining/);
+
+    // A date that exists cannot be cleared by a patch.
     const created = await call('/v1/employees', {
       method: 'POST',
       body: { employeeCode: 'DRAFT-4', fullName: 'Keeps Joining', dateOfJoining: '2026-01-05' },
@@ -163,5 +175,35 @@ describe('an employee saved as a draft', () => {
     expect(preview.status, text).toBeGreaterThanOrEqual(400);
     expect(preview.status, text).toBeLessThan(500);
     expect(text).toMatch(/location/i);
+  });
+
+  it('is refused by payroll when it has no joining date, rather than counting days from 1970', async () => {
+    const entityId = (
+      await owner.query(`SELECT id FROM legal_entities WHERE tenant_id = $1 LIMIT 1`, [tenantId])
+    ).rows[0].id;
+    const locationId = (
+      await owner.query(
+        `INSERT INTO work_locations (tenant_id, entity_id, name, state_code)
+         VALUES ($1, $2, 'Pune', 'MH') RETURNING id`,
+        [tenantId, entityId],
+      )
+    ).rows[0].id;
+    const created = await call('/v1/employees', {
+      method: 'POST',
+      body: { employeeCode: 'DRAFT-6', fullName: 'No Joining', locationId },
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    expect(created.json.dateOfJoining).toBeNull();
+    const preview = await call('/v1/payroll/preview', {
+      method: 'POST',
+      body: {
+        period: { periodStart: '2026-08-01', periodEnd: '2026-08-31', financialYear: '2026-27' },
+        employeeIds: [created.json.id],
+      },
+    });
+    const text = JSON.stringify(preview.json);
+    expect(preview.status, text).toBeGreaterThanOrEqual(400);
+    expect(preview.status, text).toBeLessThan(500);
+    expect(text).toMatch(/date of joining/i);
   });
 });

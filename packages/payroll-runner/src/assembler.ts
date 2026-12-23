@@ -68,7 +68,8 @@ interface EmployeeRow {
   /** Null once the master allows a draft employee without a date of birth. */
   date_of_birth: string | null;
   gender: 'MALE' | 'FEMALE' | 'OTHER' | null;
-  date_of_joining: string;
+  /** Null while the employee is a DRAFT: the assembler refuses such a run. */
+  date_of_joining: string | null;
   date_of_exit: string | null;
   statutory_flags: Record<string, unknown>;
   state_code: string | null;
@@ -274,7 +275,13 @@ export async function assembleSnapshots(
   const withoutLocation = employees.rows.filter(
     (row) => row.location_id === null || row.state_code === null,
   );
-  if (unknown.length > 0 || withoutLocation.length > 0) {
+  // A DRAFT may be saved with no date of joining (migration 0083); payroll
+  // cannot count the days of a person whose employment never started. The
+  // string 'null' used to flow into the date comparisons, where it compared
+  // as a date later than every real one - so the run is refused here, by
+  // name, instead.
+  const withoutJoining = employees.rows.filter((row) => row.date_of_joining === null);
+  if (unknown.length > 0 || withoutLocation.length > 0 || withoutJoining.length > 0) {
     const parts: string[] = [];
     if (unknown.length > 0) {
       parts.push(`${unknown.length} employee id(s) match no employee of this tenant`);
@@ -286,14 +293,23 @@ export async function assembleSnapshots(
           .join(', ')}`,
       );
     }
+    if (withoutJoining.length > 0) {
+      parts.push(
+        `these employees have no date of joining, so their payroll days cannot be counted: ${withoutJoining
+          .map((row) => row.employee_code)
+          .join(', ')}`,
+      );
+    }
     throw new PayrollInputError(
-      `the run cannot be assembled: ${parts.join('; ')}. Give every employee a work location before running payroll.`,
+      `the run cannot be assembled: ${parts.join('; ')}. Give every employee a work location and a date of joining before running payroll.`,
     );
   }
 
-  // Every row from here on has a work location: the check above refused the
-  // run otherwise, and the type says so.
-  const rows = employees.rows as Array<EmployeeRow & { location_id: string; state_code: string }>;
+  // Every row from here on has a work location and a joining date: the check
+  // above refused the run otherwise, and the type says so.
+  const rows = employees.rows as Array<
+    EmployeeRow & { location_id: string; state_code: string; date_of_joining: string }
+  >;
 
   const ids = rows.map((row) => row.id);
   const salaryVersions = await client.query<SalaryVersionRow>(

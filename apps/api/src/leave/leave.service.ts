@@ -163,6 +163,12 @@ export class LeaveService {
       const emp = await client.query<{ date_of_joining: string }>(
         `SELECT date_of_joining FROM employees WHERE tenant_id=$1 AND id=$2`, [context.tenantId, body.employeeId]);
       if (!emp.rows[0]!) throw new NotFoundException('employee not found');
+      // A DRAFT may have no date of joining (0083). Leave service and the
+      // join date cannot be judged from a date that does not exist, and
+      // `new Date(null)` is 1970 - a wrong answer that looks like one.
+      if (emp.rows[0]!.date_of_joining === null) {
+        throw new BadRequestException('employee has no date of joining, so leave cannot be judged: record it first');
+      }
       const lt = await client.query<any>(`SELECT * FROM leave_types WHERE tenant_id=$1 AND id=$2`, [context.tenantId, body.leaveTypeId]);
       if (!lt.rows[0]!) throw new NotFoundException('leave type not found');
       const type = lt.rows[0]!;
@@ -467,6 +473,9 @@ export class LeaveService {
           `SELECT id FROM employees WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
           [context.tenantId, emp.id],
         );
+        // A DRAFT with no date of joining accrues nothing: its service days
+        // are unknown, and 1970 is not an answer.
+        if (emp.date_of_joining === null) continue;
         for (const t of types.rows) {
           if (freqFilter && t.accrual_frequency !== freqFilter) continue;
           if (!t.annual_quota) continue;

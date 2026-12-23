@@ -119,7 +119,7 @@ export class OnboardingPreflightService {
         employee_code: string;
         full_name: string;
         status: string;
-        date_of_joining: string;
+        date_of_joining: string | null;
         date_of_exit: string | null;
       }>(employeeSql, params);
 
@@ -191,6 +191,25 @@ export class OnboardingPreflightService {
       let overriddenCount = 0;
 
       for (const employee of employees.rows) {
+        // A DRAFT may have no date of joining (0083). It is reported, not
+        // filtered: `String(null)` is 'null', which compares as a date later
+        // than every real one and would silently drop the employee from a
+        // period-filtered preflight.
+        if (employee.date_of_joining === null) {
+          blockedCount += 1;
+          findings.push({
+            employeeId: employee.id,
+            employeeCode: employee.employee_code,
+            employeeName: employee.full_name,
+            severity: 'BLOCKER',
+            code: 'MISSING_JOINING_DATE',
+            missing: [],
+            overrideId: null,
+            message: `${employee.employee_code} has no date of joining, so its payroll days cannot be counted.`,
+            action: 'Record the date of joining before running payroll.',
+          });
+          continue;
+        }
         if (bounds) {
           const join = String(employee.date_of_joining);
           const exit = employee.date_of_exit === null ? null : String(employee.date_of_exit);

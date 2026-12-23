@@ -67,9 +67,9 @@ export class ValidationService {
         id: string;
         employee_code: string;
         status: string;
-        date_of_joining: string;
+        date_of_joining: string | null;
         date_of_exit: string | null;
-        location_id: string;
+        location_id: string | null;
       }>(
         `SELECT id, employee_code, status, date_of_joining, date_of_exit, location_id
            FROM employees WHERE tenant_id = $1 ORDER BY employee_code`,
@@ -234,10 +234,25 @@ export class ValidationService {
         }
 
         // attendance coverage
-        const join = String(emp.date_of_joining);
+        //
+        // A DRAFT may have no date of joining (0083): it is a BLOCKER and it
+        // has no service days. `String(null)` is 'null', which is later than
+        // every real date - the old code would have said the employee was in
+        // service for the whole period.
+        const join = emp.date_of_joining === null ? null : String(emp.date_of_joining);
+        if (join === null) {
+          findings.push({
+            employeeId: emp.id,
+            employeeCode: emp.employee_code,
+            severity: 'BLOCKER',
+            code: 'MISSING_JOINING_DATE',
+            message: `Employee ${emp.employee_code}: no date of joining, so payroll days cannot be counted.`,
+            action: 'Record the date of joining before running payroll.',
+          });
+        }
         const exit = emp.date_of_exit === null ? null : String(emp.date_of_exit);
-        const serviceDays = calendarDays(start, end).filter((d) => {
-          if (d < join) return false;
+        const serviceDays = (join === null ? [] : calendarDays(start, end)).filter((d) => {
+          if (join !== null && d < join) return false;
           if (exit !== null && d > exit) return false;
           return true;
         });
@@ -332,6 +347,9 @@ export class ValidationService {
       // roster mismatch findings (second pass, avoid duplicates)
       const rosterFindingKeys = new Set<string>();
       for (const emp of employees.rows) {
+        // The missing date of joining was reported by the first pass; this
+        // pass has no roster to compare against for that employee.
+        if (emp.date_of_joining === null) continue;
         const join = String(emp.date_of_joining);
         const exit = emp.date_of_exit === null ? null : String(emp.date_of_exit);
         const serviceDays = calendarDays(start, end).filter((d) => {

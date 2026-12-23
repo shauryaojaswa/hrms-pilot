@@ -462,10 +462,16 @@ export class EmployeesService {
       // optional and nullable, and is only validated when it is actually given.
       if (body.dateOfBirth !== undefined && body.dateOfBirth !== null && !isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth must be a YYYY-MM-DD date');
       if (body.gender !== undefined && body.gender !== null && !['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
-      // dateOfJoining stays required: payroll needs it, and the column is NOT
-      // NULL. A draft may omit the date of birth, gender or location, never the
-      // date the employment began.
-      if (!isDateString(body.dateOfJoining)) throw new ValidationError('dateOfJoining must be a YYYY-MM-DD date');
+      // A DRAFT may omit the date of joining too (the owner's register has
+      // name-only rows); payroll refuses such an employee by name. Any other
+      // status must say when the employment began.
+      const draft = body.status === undefined || body.status === null || body.status === 'DRAFT';
+      if (body.dateOfJoining !== undefined && body.dateOfJoining !== null && !isDateString(body.dateOfJoining)) {
+        throw new ValidationError('dateOfJoining must be a YYYY-MM-DD date');
+      }
+      if (!draft && !isDateString(body.dateOfJoining)) {
+        throw new ValidationError('dateOfJoining is required unless the employee is a DRAFT');
+      }
       if (body.locationId !== undefined && body.locationId !== null && !isUuid(body.locationId)) throw new ValidationError('locationId must be a uuid');
     } else {
       if (body.employeeCode !== undefined && (typeof body.employeeCode !== 'string' || body.employeeCode.trim().length === 0)) throw new ValidationError('employeeCode invalid');
