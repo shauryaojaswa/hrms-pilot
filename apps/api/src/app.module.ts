@@ -43,6 +43,7 @@ import { PayslipsModule } from './payslips/payslips.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
 import { RulePacksModule } from './rule-packs/rule-packs.module.js';
 import { SalaryComponentsModule } from './salary-components/salary-components.module.js';
+import { SalaryImportsModule } from './salary-imports/salary-imports.module.js';
 import { SelfModule } from './self/self.module.js';
 import { TdsModule } from './tds/tds.module.js';
 import { ValidationModule } from './validation/validation.module.js';
@@ -71,6 +72,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     EmployeeImportsModule,
     SelfModule,
     SalaryComponentsModule,
+    SalaryImportsModule,
     InvitesModule,
     TdsModule,
     ExportsModule,
