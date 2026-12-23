@@ -36,7 +36,56 @@ const WEB = join(HERE, '..'); // apps/web
 const ROOT = join(WEB, '..', '..'); // repository root
 const BUILD_ID = join(WEB, '.next', 'BUILD_ID');
 const LOCK = join(HERE, '.build.lock');
-const WAIT_MS = Number(process.env.E2E_BUILD_WAIT_MS ?? 15 * 60 * 1000);
+const WAIT_MS = Number(process.env.E2E_BUILD_WAIT_MS ?? 5 * 60 * 1000);
+
+/** True when a process with this pid exists on this machine. */
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return error?.code === 'EPERM';
+  }
+}
+
+/**
+ * A lock left by a killed or crashed run (taskkill, Ctrl+C mid-build) used to
+ * block every later run for 15 minutes while spawning a node process every
+ * second to sleep. If the PID that wrote the lock is no longer running, the
+ * lock is garbage and can be removed.
+ */
+function removeStaleLock() {
+  try {
+    const text = readFileSync(LOCK, 'utf8').trim();
+    const pid = Number(text);
+    if (!isPidAlive(pid)) {
+      unlinkSync(LOCK);
+      console.log(`[ensure-web] removed stale build lock (pid ${text} is not running)`);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Try to take the lock, cleaning a dead owner's lock if one is in the way. */
+function tryAcquireLock() {
+  try {
+    lockHandle = openSync(LOCK, 'wx');
+    writeFileSync(lockHandle, String(process.pid));
+    return true;
+  } catch {
+    removeStaleLock();
+    return false;
+  }
+}
 
 /**
  * The auth mode the journeys sign in through.
@@ -95,31 +144,46 @@ function waitForTheOtherBuild() {
   const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
     if (!existsSync(LOCK) && isFresh()) return true;
-    // The lock is gone but the build is still stale: that build failed.
     if (!existsSync(LOCK) && buildMtime() < sources) return false;
-    spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 1000)'], { stdio: 'ignore' });
+    sleepSync(1000);
   }
   return false;
 }
+
+let lockHandle;
 
 if (isFresh()) {
   console.log('[ensure-web] the build is already current');
   process.exit(0);
 }
 
-let lockHandle;
-try {
-  lockHandle = openSync(LOCK, 'wx');
-  writeFileSync(lockHandle, String(process.pid));
-} catch {
-  console.log('[ensure-web] another suite is building - waiting for it');
-  if (!waitForTheOtherBuild()) {
-    console.error('[ensure-web] the other build did not produce a current build');
-    process.exit(1);
+for (let attempt = 0; attempt < 2; attempt++) {
+  if (tryAcquireLock()) break;
+  if (attempt === 1) {
+    console.log('[ensure-web] another suite is building - waiting for it');
+    if (!waitForTheOtherBuild()) {
+      console.error('[ensure-web] the other build did not produce a current build');
+      process.exit(1);
+    }
+    if (isFresh()) {
+      console.log('[ensure-web] the build the other suite made is current');
+      process.exit(0);
+    }
+    // The other build finished without producing a current build; try again once.
   }
-  console.log('[ensure-web] the build the other suite made is current');
-  process.exit(0);
 }
+if (!lockHandle) {
+  console.error('[ensure-web] could not acquire the build lock');
+  process.exit(1);
+}
+process.on('SIGINT', () => {
+  try { unlinkSync(LOCK); } catch {}
+  process.exit(130);
+});
+process.on('SIGTERM', () => {
+  try { unlinkSync(LOCK); } catch {}
+  process.exit(143);
+});
 
 try {
   console.log(`[ensure-web] building the web app for NEXT_PUBLIC_AUTH_MODE=${AUTH_MODE}`);
