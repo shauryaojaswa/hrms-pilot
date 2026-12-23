@@ -181,9 +181,17 @@ export class EmployeesService {
     }));
   }
 
-  async create(tenantId: string, body: any) {
+  /**
+   * Create one employee.
+   *
+   * `existing` lets a caller that already holds a tenant transaction (the
+   * onboarding import commits many rows at once) run this write on its own
+   * client, so the rows and the batch that records them land together or not
+   * at all. Without it the service opens its own transaction, as before.
+   */
+  async create(tenantId: string, body: any, existing?: pg.PoolClient) {
     this.validateEmployee(body, true);
-    return this.db.withTenant(tenantId, async (c) => {
+    const run = async (c: pg.PoolClient) => {
       // The company's own fields: what they are called and which of them this
       // tenant may still see. One query, and the values are checked against
       // it before anything is written.
@@ -249,7 +257,8 @@ export class EmployeesService {
         }
       }
       return this.mapEmployee(c, tenantId, emp, definitions, false);
-    });
+    };
+    return existing ? run(existing) : this.db.withTenant(tenantId, run);
   }
 
   async get(tenantId: string, id: string, options: { includeInactiveFields?: boolean } = {}) {
@@ -262,10 +271,11 @@ export class EmployeesService {
     });
   }
 
-  async patch(tenantId: string, id: string, body: any) {
+  /** Update one employee; `existing` as in create(). */
+  async patch(tenantId: string, id: string, body: any, existing?: pg.PoolClient) {
     if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
     this.validateEmployee(body, false);
-    return this.db.withTenant(tenantId, async (c) => {
+    const run = async (c: pg.PoolClient) => {
       const existing = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       if (existing.rows.length === 0) throw new NotFoundException('employee not found');
       const old = existing.rows[0];
@@ -350,7 +360,8 @@ export class EmployeesService {
       // bank accounts update not supported beyond create
       const r = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       return this.mapEmployee(c, tenantId, r.rows[0], definitions, false);
-    });
+    };
+    return existing ? run(existing) : this.db.withTenant(tenantId, run);
   }
 
   async listSalaryVersions(tenantId: string, employeeId: string) {

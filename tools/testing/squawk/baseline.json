@@ -1438,5 +1438,47 @@
     "line": 35,
     "rule_name": "ban-drop-not-null",
     "message": "dropping a `not null` constraint may break existing clients"
+  },
+  {
+    "file": "db/migrations/0080_employee_import_batches.sql",
+    "line": 64,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db/migrations/0080_employee_import_batches.sql",
+    "line": 71,
+    "rule_name": "prefer-bigint-over-int",
+    "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db/migrations/0080_employee_import_batches.sql",
+    "line": 91,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
+  },
+  {
+    "file": "db/migrations/0081_employee_import_actor_columns.sql",
+    "line": 17,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db/migrations/0081_employee_import_actor_columns.sql",
+    "line": 19,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db/migrations/0082_employee_import_actor_columns_composite.sql",
+    "line": 18,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db/migrations/0082_employee_import_actor_columns_composite.sql",
+    "line": 20,
+    "rule_name": "ban-drop-constraint",
+    "message": "dropping a constraint may remove a guarantee that existing clients assume"
   }
 ]

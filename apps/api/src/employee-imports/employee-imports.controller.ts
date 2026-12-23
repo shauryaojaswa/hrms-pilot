@@ -1,0 +1,159 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { toJsonSafe } from '../common/serialize.js';
+import { IdempotencyService } from '../idempotency/idempotency.service.js';
+import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
+import { Tenant } from '../tenancy/tenant.decorator.js';
+import type { TenantContext } from '../tenancy/tenant-context.js';
+import { EmployeeImportsService, IMPORT_XLSX_CONTENT_TYPE } from './employee-imports.service.js';
+
+/**
+ * The onboarding workbook, in two steps.
+ *
+ *   POST /v1/employee-imports                  preview (hr.write)
+ *   GET  /v1/employee-imports/:id              read it back (hr.view)
+ *   POST /v1/employee-imports/:id/commit       write it (hr.write, idempotent)
+ *   GET  /v1/employee-imports/:id/rows.xlsx    every row and its outcome
+ *   GET  /v1/employee-imports/:id/rejected.xlsx the rows a person must look at
+ *
+ * The workbook is the raw `.xlsx` body (the same 20 MB raw parser the flat
+ * importer uses). The per-sheet choices travel in the query:
+ *   ?locationId=<uuid>&employmentType=REGULAR&mappings=<url-encoded JSON>
+ * `mappings` is the full object - { locationId?, employmentType?, bySheet? } -
+ * and wins over the flat parameters when both are given.
+ */
+@Controller('v1/employee-imports')
+@UseGuards(TenantGuard)
+export class EmployeeImportsController {
+  constructor(
+    @Inject(EmployeeImportsService) private readonly imports: EmployeeImportsService,
+    @Inject(IdempotencyService) private readonly idem: IdempotencyService,
+  ) {}
+
+  @Post()
+  async preview(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+    @Query() query: Record<string, string | undefined>,
+    @Headers('x-file-name') fileName?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    requireUnrestricted(context);
+    const workbook = workbookFrom(body);
+    const mappings = mappingsFrom(query);
+    return toJsonSafe(
+      await this.imports.preview(context, workbook, {
+        fileName: fileName ? fileName.slice(0, 200) : undefined,
+        mappings,
+      }),
+    );
+  }
+
+  @Get(':id')
+  async get(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.imports.get(context, id));
+  }
+
+  @Post(':id/commit')
+  async commit(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    requireUnrestricted(context);
+    if (!key) return toJsonSafe(await this.imports.commit(context, id));
+    const result = await this.idem.run(
+      context.tenantId,
+      key,
+      IdempotencyService.hashRequest('POST', `/v1/employee-imports/${id}/commit`, {}),
+      async () => ({ status: 201, body: await this.imports.commit(context, id) }),
+      { route: 'POST /v1/employee-imports/:id/commit', actorId: context.userId },
+    );
+    return toJsonSafe(result.body);
+  }
+
+  @Get(':id/rows.xlsx')
+  async rows(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const file = await this.imports.exportRows(context, id);
+    sendWorkbook(res, file);
+  }
+
+  @Get(':id/rejected.xlsx')
+  async rejected(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const file = await this.imports.exportRejected(context, id);
+    sendWorkbook(res, file);
+  }
+}
+
+/** An import writes many employees at once: a narrowed scope cannot do it. */
+function requireUnrestricted(context: TenantContext): void {
+  if (context.employeeId || (Array.isArray(context.entityIds) && context.entityIds.length > 0)) {
+    throw new ForbiddenException('the employee import requires an unrestricted scope');
+  }
+}
+
+function sendWorkbook(res: Response, file: { filename: string; content: Buffer }): void {
+  res
+    .status(200)
+    .setHeader('content-type', IMPORT_XLSX_CONTENT_TYPE)
+    .setHeader('content-disposition', `attachment; filename="${file.filename}"`)
+    .send(file.content);
+}
+
+/** The workbook: the raw body, or JSON with a base64 `workbook` field. */
+function workbookFrom(body: unknown): Buffer {
+  if (Buffer.isBuffer(body)) return body;
+  if (body !== null && typeof body === 'object') {
+    const value = (body as { workbook?: unknown; workbookBase64?: unknown }).workbook ??
+      (body as { workbookBase64?: unknown }).workbookBase64;
+    if (typeof value === 'string' && value.length > 0) {
+      try {
+        return Buffer.from(value, 'base64');
+      } catch {
+        throw new BadRequestException('workbook is not valid base64');
+      }
+    }
+  }
+  throw new BadRequestException(
+    'send the .xlsx workbook as the request body, or JSON with a base64 "workbook" field',
+  );
+}
+
+function mappingsFrom(query: Record<string, string | undefined>): unknown {
+  if (query.mappings) {
+    try {
+      return JSON.parse(query.mappings);
+    } catch {
+      throw new BadRequestException('mappings must be url-encoded JSON');
+    }
+  }
+  const mappings: Record<string, unknown> = {};
+  if (query.locationId) mappings.locationId = query.locationId;
+  if (query.employmentType) mappings.employmentType = query.employmentType;
+  return mappings;
+}
