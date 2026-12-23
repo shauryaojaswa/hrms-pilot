@@ -24,16 +24,23 @@ import { EmployeeImportsService, IMPORT_XLSX_CONTENT_TYPE } from './employee-imp
  * The onboarding workbook, in two steps.
  *
  *   POST /v1/employee-imports                  preview (hr.write)
+ *   GET  /v1/employee-imports/mappings         saved header mappings (hr.view)
+ *   POST /v1/employee-imports/mappings         save one (hr.write, idempotent)
  *   GET  /v1/employee-imports/:id              read it back (hr.view)
  *   POST /v1/employee-imports/:id/commit       write it (hr.write, idempotent)
  *   GET  /v1/employee-imports/:id/rows.xlsx    every row and its outcome
  *   GET  /v1/employee-imports/:id/rejected.xlsx the rows a person must look at
  *
+ * The literal `mappings` routes are declared BEFORE `:id`, because Nest
+ * matches in declaration order and `mappings` is a valid `:id` otherwise.
+ *
  * The workbook is the raw `.xlsx` body (the same 20 MB raw parser the flat
  * importer uses). The per-sheet choices travel in the query:
  *   ?locationId=<uuid>&employmentType=REGULAR&mappings=<url-encoded JSON>
  * `mappings` is the full object - { locationId?, employmentType?, bySheet? } -
- * and wins over the flat parameters when both are given.
+ * and wins over the flat parameters when both are given. A saved mapping for
+ * the sheet's header fingerprint is applied when the request does not say
+ * otherwise (explicit request > saved mapping > parser default).
  */
 @Controller('v1/employee-imports')
 @UseGuards(TenantGuard)
@@ -60,6 +67,36 @@ export class EmployeeImportsController {
         mappings,
       }),
     );
+  }
+
+  @Get('mappings')
+  async listMappings(@Tenant() context: TenantContext): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.imports.listMappings(context));
+  }
+
+  /**
+   * Save (or replace) the mapping for one sheet layout.
+   *
+   * A saved mapping is configuration, not an employee import, so it needs
+   * hr.write but not the unrestricted scope an import does.
+   */
+  @Post('mappings')
+  async saveMapping(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    if (!key) return toJsonSafe(await this.imports.saveMapping(context, body));
+    const result = await this.idem.run(
+      context.tenantId,
+      key,
+      IdempotencyService.hashRequest('POST', '/v1/employee-imports/mappings', body),
+      async () => ({ status: 201, body: await this.imports.saveMapping(context, body) }),
+      { route: 'POST /v1/employee-imports/mappings', actorId: context.userId },
+    );
+    return toJsonSafe(result.body);
   }
 
   @Get(':id')

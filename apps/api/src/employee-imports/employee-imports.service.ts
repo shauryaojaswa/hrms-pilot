@@ -24,11 +24,16 @@ import { createHash, createHmac } from 'node:crypto';
 import type pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
 import {
+  CANONICAL_HEADER_ALIASES,
+  isRepeatedHeaderRow,
+  looksLikeCredentialHeader,
+  normalizeHeader,
   parseOnboardingWorkbook,
   readWorkbook,
   type OnboardingIssue,
   type ParsedEmployeeRow,
   type ParsedSheet,
+  type WorkbookCell,
   type WorkbookSheet,
 } from '@hrms/importers';
 import { writeAuditLog } from '../audit/audit-log.js';
@@ -59,6 +64,12 @@ type Outcome = 'CREATE' | 'UPDATE' | 'UNCHANGED' | 'NEEDS_DECISION' | 'REJECT';
 interface SheetMapping {
   locationId?: string;
   employmentType?: string;
+  /**
+   * Column key -> canonical parser field. A key is a header as written
+   * (matched case- and punctuation-insensitively) or a 1-based column number
+   * written as digits ("3").
+   */
+  columnFields?: Record<string, string>;
 }
 
 interface Mappings {
@@ -66,6 +77,53 @@ interface Mappings {
   employmentType?: string;
   bySheet?: Record<string, SheetMapping>;
 }
+
+/** A saved header mapping, as `employee_import_mappings` holds it. */
+interface SavedMapping {
+  id: string;
+  sheet_name: string;
+  header_fingerprint: string;
+  label: string;
+  column_fields: Record<string, string>;
+  location_id: string | null;
+  employment_type: string | null;
+}
+
+/** A saved mapping with the columns the API returns. */
+type SavedMappingDb = SavedMapping & {
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+};
+
+/** What POST /v1/employee-imports/mappings accepts, after validation. */
+interface MappingInput {
+  sheetName: string;
+  headerFingerprint: string;
+  label: string;
+  columnFields: Record<string, string>;
+  locationId: string | null;
+  employmentType: string | null;
+}
+
+/**
+ * The fields the parser knows, from the parser's own table: a saved mapping
+ * can only name a field the onboarding reader actually produces.
+ */
+const CANONICAL_FIELDS: ReadonlySet<string> = new Set(Object.values(CANONICAL_HEADER_ALIASES));
+
+/**
+ * Canonical field -> a header text the parser maps it to (the first alias it
+ * declares). A remapped column's header is rewritten to this, so the parser's
+ * own readers extract the value.
+ */
+const HEADER_FOR_FIELD: ReadonlyMap<string, string> = (() => {
+  const map = new Map<string, string>();
+  for (const [alias, field] of Object.entries(CANONICAL_HEADER_ALIASES)) {
+    if (!map.has(field)) map.set(field, alias);
+  }
+  return map;
+})();
 
 interface StagedRow {
   sheetName: string;
@@ -143,18 +201,87 @@ export class EmployeeImportsService {
         `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    // The first read is the layout AS THE FILE HAS IT: its header fingerprints
+    // are what a saved mapping is looked up by.
     const parsed = parseOnboardingWorkbook(sheets);
     const fileSha256 = createHash('sha256').update(workbook).digest('hex');
 
     return this.db.withTenant(context.tenantId, async (client) => {
+      // The saved header mappings of this workbook, in ONE query: a row for
+      // every (sheet name, header fingerprint) that was saved before. The
+      // fingerprint is the layout, so a mapping only ever applies to a sheet
+      // whose headers are exactly the ones it was saved for.
+      const keyed = parsed.sheets.filter((sheet) => sheet.headerFingerprint !== null);
+      const savedRows =
+        keyed.length === 0
+          ? []
+          : (
+              await client.query<SavedMapping>(
+                `SELECT id, sheet_name, header_fingerprint, label, column_fields, location_id, employment_type
+                   FROM employee_import_mappings
+                  WHERE tenant_id = $1
+                    AND (sheet_name, header_fingerprint) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+                [
+                  context.tenantId,
+                  keyed.map((sheet) => sheet.name),
+                  keyed.map((sheet) => sheet.headerFingerprint),
+                ],
+              )
+            ).rows;
+      const savedByLayout = new Map(
+        savedRows.map((row) => [mappingKey(row.sheet_name, row.header_fingerprint), row]),
+      );
+      // The fingerprint belongs to the FIRST read (the file's own headers);
+      // the re-read below renames them.
+      const fingerprintOf = new Map(
+        parsed.sheets.map((sheet) => [sheet.name, sheet.headerFingerprint]),
+      );
+      const savedFor = (sheetName: string): SavedMapping | undefined => {
+        const fingerprint = fingerprintOf.get(sheetName);
+        return fingerprint ? savedByLayout.get(mappingKey(sheetName, fingerprint)) : undefined;
+      };
+
+      // The column overrides of each sheet: the request's own mapping wins
+      // over the saved one, column by column.
+      const columnFieldsBySheet = new Map<string, Record<string, string>>();
+      for (const sheet of parsed.sheets) {
+        const merged = {
+          ...(savedFor(sheet.name)?.column_fields ?? {}),
+          ...(mappings.bySheet?.[sheet.name]?.columnFields ?? {}),
+        };
+        if (Object.keys(merged).length > 0) columnFieldsBySheet.set(sheet.name, merged);
+      }
+
+      // Apply the mappings by RENAMING the header cells to the parser's own
+      // canonical names and reading the workbook again: the values are then
+      // extracted by the same field readers the default layout uses. A
+      // remapped column is genuinely re-read - its values and its
+      // sourceColumns included - and there is no second extractor here to
+      // drift from the first.
+      const effective =
+        columnFieldsBySheet.size === 0
+          ? parsed
+          : parseOnboardingWorkbook(
+              sheets.map((sheet) => {
+                const parsedSheet = parsed.sheets.find((candidate) => candidate.name === sheet.name);
+                const overrides = columnFieldsBySheet.get(sheet.name);
+                if (!parsedSheet || !overrides) return sheet;
+                // A mapping is for a list of employees. An attendance matrix
+                // is never remapped into one: its shape, not its headers, is
+                // what says it is attendance.
+                if (parsedSheet.kind !== 'EMPLOYEE' && parsedSheet.kind !== 'APPRENTICE') return sheet;
+                return remapHeaderRow(sheet, parsedSheet, overrides) ?? sheet;
+              }),
+            );
+
       // An attendance workbook is not an employee workbook. Refusing it here,
       // by name of the endpoint that owns it, is better than staging zero rows
       // and telling the operator the file was fine.
-      const employeeRows = parsed.sheets
+      const employeeRows = effective.sheets
         .filter((sheet) => sheet.kind === 'EMPLOYEE' || sheet.kind === 'APPRENTICE')
         .reduce((total, sheet) => total + sheet.rows.length, 0);
       if (employeeRows === 0) {
-        const hasAttendance = parsed.sheets.some((sheet) => sheet.kind === 'ATTENDANCE');
+        const hasAttendance = effective.sheets.some((sheet) => sheet.kind === 'ATTENDANCE');
         throw new BadRequestException(
           hasAttendance
             ? 'the workbook holds no employee rows: attendance sheets belong to POST /v1/attendance/import/xlsx'
@@ -163,10 +290,11 @@ export class EmployeeImportsService {
       }
 
       // A sheet with data rows must say where its people work: a preview that
-      // could never be committed is a lie.
-      for (const sheet of parsed.sheets) {
+      // could never be committed is a lie. Precedence, everywhere a mapping is
+      // read: explicit request > saved fingerprint mapping > parser default.
+      for (const sheet of effective.sheets) {
         if (sheet.rows.length === 0) continue;
-        const mapping = sheetMapping(mappings, sheet.name);
+        const mapping = sheetMapping(mappings, sheet.name, savedFor(sheet.name));
         if (!mapping.locationId) {
           throw new BadRequestException(
             `mappings.locationId is required for sheet "${sheet.name}" (${sheet.rows.length} rows): the work location decides the statutory state of every employee on it`,
@@ -177,22 +305,22 @@ export class EmployeeImportsService {
       const existing = await this.existingDirectory(client, context.tenantId);
 
       const staged: StagedRow[] = [];
-      const issues: OnboardingIssue[] = [...parsed.issues];
+      const issues: OnboardingIssue[] = [...effective.issues];
       let rowNumber = 0;
       // Cross-row rules: a code that appears more than once in the file is a
       // decision for a person, not a silent "first one wins".
       const codeCounts = new Map<string, number>();
-      for (const sheet of parsed.sheets) {
+      for (const sheet of effective.sheets) {
         for (const row of sheet.rows) {
           if (row.employeeCode) codeCounts.set(row.employeeCode, (codeCounts.get(row.employeeCode) ?? 0) + 1);
         }
       }
       const seen = new Set<string>();
 
-      for (const sheet of parsed.sheets) {
+      for (const sheet of effective.sheets) {
         for (const row of sheet.rows) {
           rowNumber += 1;
-          const mapping = sheetMapping(mappings, sheet.name);
+          const mapping = sheetMapping(mappings, sheet.name, savedFor(sheet.name));
           const result = this.stageRow(
             sheet,
             row,
@@ -206,6 +334,16 @@ export class EmployeeImportsService {
         }
       }
 
+      // What was saved and applied, for the response and for the batch.
+      const savedMappingsApplied = effective.sheets
+        .map((sheet) => ({ sheetName: sheet.name, saved: savedFor(sheet.name) }))
+        .filter((entry): entry is { sheetName: string; saved: SavedMapping } => entry.saved !== undefined)
+        .map((entry) => ({
+          sheetName: entry.sheetName,
+          mappingId: entry.saved.id,
+          label: entry.saved.label,
+        }));
+
       const created = await client.query<{ id: string }>(
         `INSERT INTO employee_import_batches
            (tenant_id, file_name, file_sha256, mappings, sheet_summary, issues, summary, created_by)
@@ -215,15 +353,24 @@ export class EmployeeImportsService {
           context.tenantId,
           options.fileName ?? null,
           fileSha256,
-          JSON.stringify(mappings),
+          // The EFFECTIVE mappings actually applied - saved defaults and column
+          // overrides included - so the batch says what the preview showed.
+          JSON.stringify(effectiveMappings(mappings, effective.sheets, savedFor)),
           JSON.stringify(
-            parsed.sheets.map((sheet) => ({
-              name: sheet.name,
-              kind: sheet.kind,
-              headerRow: sheet.headerRow,
-              columns: sheet.columns.filter((column) => column.field).length,
-              rows: sheet.rows.length,
-            })),
+            effective.sheets.map((sheet) => {
+              const saved = savedFor(sheet.name);
+              return {
+                name: sheet.name,
+                kind: sheet.kind,
+                headerRow: sheet.headerRow,
+                // The layout's identity, as the FILE had it: this is the key
+                // an operator saves a mapping against.
+                headerFingerprint: fingerprintOf.get(sheet.name) ?? null,
+                columns: sheet.columns.filter((column) => column.field).length,
+                rows: sheet.rows.length,
+                savedMappingApplied: saved ? { mappingId: saved.id, label: saved.label } : null,
+              };
+            }),
           ),
           JSON.stringify(issues),
           JSON.stringify(countsOf(staged)),
@@ -259,7 +406,7 @@ export class EmployeeImportsService {
         entityId: importId,
         after: {
           fileSha256,
-          sheets: parsed.sheets.length,
+          sheets: effective.sheets.length,
           rows: staged.length,
           counts: countsOf(staged),
         },
@@ -268,12 +415,14 @@ export class EmployeeImportsService {
       return {
         importId,
         status: 'PREVIEWED',
-        sheets: parsed.sheets.map((sheet) => ({
+        sheets: effective.sheets.map((sheet) => ({
           name: sheet.name,
           kind: sheet.kind,
           headerRow: sheet.headerRow,
+          headerFingerprint: fingerprintOf.get(sheet.name) ?? null,
           rows: sheet.rows.length,
         })),
+        savedMappingsApplied,
         counts: countsOf(staged),
         issues: issuesForResponse(issues),
         rows: staged.slice(0, ROW_PAGE_LIMIT).map(responseRow),
@@ -649,6 +798,88 @@ export class EmployeeImportsService {
   }
 
   // ------------------------------------------------------------------
+  // saved header mappings
+  // ------------------------------------------------------------------
+
+  /** This tenant's saved mappings, most recently saved first (RLS-scoped). */
+  async listMappings(context: TenantContext): Promise<unknown> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const rows = await client.query<SavedMappingDb>(
+        `SELECT id, sheet_name, header_fingerprint, label, column_fields, location_id, employment_type,
+                created_by, created_at, updated_at
+           FROM employee_import_mappings
+          WHERE tenant_id = $1
+          ORDER BY updated_at DESC, sheet_name, header_fingerprint`,
+        [context.tenantId],
+      );
+      return { items: rows.rows.map(shapeMapping) };
+    });
+  }
+
+  /**
+   * Save a mapping for one sheet layout, or replace the one already saved for
+   * it: `(tenant_id, sheet_name, header_fingerprint)` is the identity, so
+   * there is one mapping per layout and no delete.
+   */
+  async saveMapping(context: TenantContext, body: unknown): Promise<unknown> {
+    const input = readMappingInput(body);
+    return this.db.withTenant(context.tenantId, async (client) => {
+      // A location is only accepted when it is THIS tenant's own: the read is
+      // RLS-scoped, so another tenant's location answers "not found".
+      if (input.locationId) {
+        const location = await client.query<{ id: string }>(
+          `SELECT id FROM work_locations WHERE tenant_id = $1 AND id = $2`,
+          [context.tenantId, input.locationId],
+        );
+        if (location.rows.length === 0) throw new NotFoundException('work location not found');
+      }
+
+      const saved = await client.query<SavedMappingDb>(
+        `INSERT INTO employee_import_mappings
+           (tenant_id, header_fingerprint, label, sheet_name, column_fields, location_id, employment_type, created_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
+         ON CONFLICT (tenant_id, sheet_name, header_fingerprint) DO UPDATE
+            SET label = EXCLUDED.label,
+                column_fields = EXCLUDED.column_fields,
+                location_id = EXCLUDED.location_id,
+                employment_type = EXCLUDED.employment_type,
+                updated_at = now()
+         RETURNING id, sheet_name, header_fingerprint, label, column_fields, location_id, employment_type,
+                   created_by, created_at, updated_at`,
+        [
+          context.tenantId,
+          input.headerFingerprint,
+          input.label,
+          input.sheetName,
+          JSON.stringify(input.columnFields),
+          input.locationId,
+          input.employmentType,
+          context.userId,
+        ],
+      );
+      const row = saved.rows[0]!;
+
+      // The audit row names the mapping, the layout and how many columns it
+      // overrides - never a cell value and never an employee name.
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'employee_import_mapping.saved',
+        entity: 'employee_import_mapping',
+        entityId: row.id,
+        after: {
+          mappingId: row.id,
+          sheetName: row.sheet_name,
+          headerFingerprint: row.header_fingerprint,
+          overriddenFields: Object.keys(row.column_fields).length,
+        },
+      });
+
+      return shapeMapping(row);
+    });
+  }
+
+  // ------------------------------------------------------------------
   // exports
   // ------------------------------------------------------------------
 
@@ -767,17 +998,242 @@ function readMappings(input: unknown): Mappings {
         }
         mapped.employmentType = String(entry.employmentType);
       }
+      if (entry.columnFields !== undefined && entry.columnFields !== null) {
+        const fields = readColumnFields(entry.columnFields, `mappings.bySheet["${sheet}"].columnFields`);
+        if (Object.keys(fields).length > 0) mapped.columnFields = fields;
+      }
       out.bySheet[sheet] = mapped;
     }
   }
   return out;
 }
 
-function sheetMapping(mappings: Mappings, sheetName: string): SheetMapping {
+/**
+ * The column override object: column key -> canonical field.
+ *
+ * The key is a header as written (matched through normalizeHeader, so case and
+ * punctuation do not matter) or a 1-based column number as digits. The field
+ * must be one the onboarding parser produces - a typo is refused, never
+ * silently ignored - and a column whose name looks like a secret is refused:
+ * the parser never maps one, and a saved mapping must not be the way around
+ * that rule.
+ */
+function readColumnFields(input: unknown, label: string): Record<string, string> {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new BadRequestException(`${label} must be an object mapping a column to a field`);
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    const columnKey = key.trim();
+    if (columnKey === '' || columnKey.length > 200) {
+      throw new BadRequestException(`${label} has an empty or oversized column key`);
+    }
+    if (looksLikeCredentialHeader(columnKey)) {
+      throw new BadRequestException(
+        `${label}["${columnKey}"]: a column that looks like it carries a secret is never mapped`,
+      );
+    }
+    if (typeof value !== 'string' || !CANONICAL_FIELDS.has(value)) {
+      throw new BadRequestException(`${label}["${columnKey}"] is not a field of an employee row`);
+    }
+    out[columnKey] = value;
+  }
+  return out;
+}
+
+/** The body of POST /v1/employee-imports/mappings, validated. */
+function readMappingInput(body: unknown): MappingInput {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new BadRequestException('the mapping must be an object');
+  }
+  const raw = body as Record<string, unknown>;
+  const sheetName = typeof raw.sheetName === 'string' ? raw.sheetName.trim() : '';
+  if (sheetName === '' || sheetName.length > 200) {
+    throw new BadRequestException('sheetName is required (200 characters at most)');
+  }
+  const headerFingerprint = typeof raw.headerFingerprint === 'string' ? raw.headerFingerprint.trim() : '';
+  if (headerFingerprint.length < 8 || headerFingerprint.length > 128) {
+    throw new BadRequestException('headerFingerprint is required (8 to 128 characters)');
+  }
+  const label = typeof raw.label === 'string' ? raw.label.trim() : '';
+  if (label === '' || label.length > 120) {
+    throw new BadRequestException('label is required (120 characters at most)');
+  }
+  const columnFields =
+    raw.columnFields === undefined || raw.columnFields === null
+      ? {}
+      : readColumnFields(raw.columnFields, 'columnFields');
+  let locationId: string | null = null;
+  if (raw.locationId !== undefined && raw.locationId !== null) {
+    requireUuid(String(raw.locationId), 'locationId');
+    locationId = String(raw.locationId);
+  }
+  let employmentType: string | null = null;
+  if (raw.employmentType !== undefined && raw.employmentType !== null) {
+    if (!isEmploymentType(raw.employmentType)) {
+      throw new BadRequestException('employmentType is not an employment type');
+    }
+    employmentType = String(raw.employmentType);
+  }
+  return { sheetName, headerFingerprint, label, columnFields, locationId, employmentType };
+}
+
+/** A saved mapping as the API returns it. */
+function shapeMapping(row: SavedMappingDb): Record<string, unknown> {
+  return {
+    id: row.id,
+    sheetName: row.sheet_name,
+    headerFingerprint: row.header_fingerprint,
+    label: row.label,
+    columnFields: row.column_fields,
+    locationId: row.location_id,
+    employmentType: row.employment_type,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** The identity of a saved mapping: one per sheet layout. */
+function mappingKey(sheetName: string, headerFingerprint: string): string {
+  return `${sheetName}\u0000${headerFingerprint}`;
+}
+
+/**
+ * The mappings a batch actually used, saved defaults and column overrides
+ * included - so the batch says what the preview showed.
+ */
+function effectiveMappings(
+  mappings: Mappings,
+  sheets: ParsedSheet[],
+  savedFor: (sheetName: string) => SavedMapping | undefined,
+): Mappings {
+  const out: Mappings = {};
+  if (mappings.locationId) out.locationId = mappings.locationId;
+  if (mappings.employmentType) out.employmentType = mappings.employmentType;
+  const bySheet: Record<string, SheetMapping> = {};
+  for (const sheet of sheets) {
+    const explicit = mappings.bySheet?.[sheet.name] ?? {};
+    const saved = savedFor(sheet.name);
+    const entry: SheetMapping = {};
+    const locationId = explicit.locationId ?? mappings.locationId ?? saved?.location_id ?? undefined;
+    const employmentType =
+      explicit.employmentType ?? mappings.employmentType ?? saved?.employment_type ?? undefined;
+    const columnFields = { ...(saved?.column_fields ?? {}), ...(explicit.columnFields ?? {}) };
+    if (locationId) entry.locationId = locationId;
+    if (employmentType) entry.employmentType = employmentType;
+    if (Object.keys(columnFields).length > 0) entry.columnFields = columnFields;
+    if (Object.keys(entry).length > 0) bySheet[sheet.name] = entry;
+  }
+  if (Object.keys(bySheet).length > 0) out.bySheet = bySheet;
+  return out;
+}
+
+/**
+ * Rewrite a sheet's header row so the parser reads the columns a mapping
+ * assigns.
+ *
+ * The parser is the only extractor in this system, so the mapping is applied
+ * BEFORE it, not after: an overridden column's header becomes the parser's own
+ * canonical name for that field, and a column that would otherwise have
+ * claimed the same field is renamed to something the parser does not know
+ * (its data is then reported as unmapped, which is the truth). The row then
+ * comes out of the same readers as a default-mapped row - dates parsed,
+ * identifiers validated, sourceColumns filled in - nothing is re-extracted by
+ * hand.
+ *
+ * Returns null when no column of the sheet matches the mapping.
+ */
+function remapHeaderRow(
+  sheet: WorkbookSheet,
+  parsed: ParsedSheet,
+  columnFields: Record<string, string>,
+): WorkbookSheet | null {
+  if (parsed.headerRow === null) return null;
+
+  const wanted = new Map<number, string>();
+  for (const [key, field] of Object.entries(columnFields)) {
+    const column = matchColumn(parsed.columns, key);
+    if (column) wanted.set(column.index, field);
+  }
+  if (wanted.size === 0) return null;
+
+  const claimed = new Set(wanted.values());
+  const headerIndex = parsed.headerRow - 1;
+  const originalHeader = sheet.rows[headerIndex] ?? [];
+  const originalHeaderRaw = originalHeader.map((cell) => cell.raw);
+
+  const width = Math.max(originalHeader.length, ...wanted.keys());
+  const header: WorkbookCell[] = [];
+  for (let index = 1; index <= width; index += 1) {
+    const cell = originalHeader[index - 1];
+    const override = wanted.get(index);
+    if (override) {
+      header.push(headerCell(HEADER_FOR_FIELD.get(override) ?? override));
+      continue;
+    }
+    const column = parsed.columns.find((candidate) => candidate.index === index);
+    if (cell && column?.field && claimed.has(column.field)) {
+      header.push(headerCell(`${column.header} (superseded by saved mapping)`));
+      continue;
+    }
+    header.push(cell ?? headerCell(''));
+  }
+
+  const rows = sheet.rows.map((cells, rowIndex) => {
+    if (rowIndex === headerIndex) return header;
+    // A sheet pasted twice repeats its header inside the data, and the
+    // parser skips that row. It compares against the header it was given, so
+    // a repeated row carrying the ORIGINAL headings is rewritten to the new
+    // ones - the skip survives the rename.
+    if (
+      rowIndex > headerIndex &&
+      isRepeatedHeaderRow(cells.map((cell) => cell.raw), originalHeaderRaw)
+    ) {
+      return header;
+    }
+    return cells;
+  });
+  return { ...sheet, rows };
+}
+
+/** The column a mapping key names: a 1-based index as digits, or a header. */
+function matchColumn(
+  columns: ParsedSheet['columns'],
+  key: string,
+): ParsedSheet['columns'][number] | undefined {
+  const trimmed = key.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const index = Number(trimmed);
+    return columns.find((column) => column.index === index);
+  }
+  const normalized = normalizeHeader(trimmed);
+  if (normalized === '') return undefined;
+  return columns.find((column) => normalizeHeader(column.header) === normalized);
+}
+
+/** A header cell, as the workbook reader would have made it. */
+function headerCell(text: string): WorkbookCell {
+  return { raw: text, kind: text === '' ? 'EMPTY' : 'TEXT', text };
+}
+
+/**
+ * One sheet's effective mapping.
+ *
+ * Precedence: the request's own per-sheet value, then the request's global
+ * value, then the saved fingerprint mapping's default, then the parser's own.
+ */
+function sheetMapping(
+  mappings: Mappings,
+  sheetName: string,
+  saved?: SavedMapping,
+): SheetMapping {
   const perSheet = mappings.bySheet?.[sheetName] ?? {};
   return {
-    locationId: perSheet.locationId ?? mappings.locationId,
-    employmentType: perSheet.employmentType ?? mappings.employmentType,
+    locationId: perSheet.locationId ?? mappings.locationId ?? saved?.location_id ?? undefined,
+    employmentType:
+      perSheet.employmentType ?? mappings.employmentType ?? saved?.employment_type ?? undefined,
+    columnFields: { ...(saved?.column_fields ?? {}), ...(perSheet.columnFields ?? {}) },
   };
 }
 
