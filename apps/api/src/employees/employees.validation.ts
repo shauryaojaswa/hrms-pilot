@@ -1,7 +1,7 @@
 import { ValidationError } from '../common/validation.js';
 import type { ComponentDef } from '@hrms/payroll-engine';
 
-const WAGE_CHARACTERS = new Set([
+export const WAGE_CHARACTERS = new Set([
   'BASIC','DEARNESS_ALLOWANCE','RETAINING_ALLOWANCE','SPECIAL_ALLOWANCE',
   'STATUTORY_BONUS','HOUSE_ACCOMMODATION','AMENITY_VALUE','CONVEYANCE','SPECIAL_EXPENSE',
   'HRA','AWARD_SETTLEMENT','OVERTIME','COMMISSION','GRATUITY','RETRENCHMENT',
