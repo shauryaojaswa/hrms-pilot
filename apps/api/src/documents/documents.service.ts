@@ -40,6 +40,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type pg from 'pg';
 import { writeAuditLog } from '../audit/audit-log.js';
@@ -64,6 +65,12 @@ import {
 } from './document-types.js';
 import { EMPLOYMENT_TYPES } from '../employees/employees.validation.js';
 import { isUuid } from '../common/validation.js';
+import {
+  VIRUS_SCANNER,
+  RefusingVirusScanner,
+  assertUploadAllowedByVirusScan,
+  type VirusScanner,
+} from './virus-scan.js';
 import {
   checkIdentifierFormat,
   identifierMatchKey as computeIdentifierMatchKey,
@@ -174,6 +181,7 @@ export class DocumentsService {
     @Inject(DatabaseService) private readonly db: DatabaseService,
     @Inject(DOCUMENT_OBJECT_STORE) private readonly store: DocumentObjectStore,
     @Inject(IDENTITY_VERIFIER) private readonly verifier: IdentityVerifier,
+    @Optional() @Inject(VIRUS_SCANNER) private readonly virusScanner?: VirusScanner,
   ) {}
 
   // ── the requirement catalogue (tenant data, not code) ────────────────────
@@ -561,6 +569,13 @@ export class DocumentsService {
       consentId = await this.requireConsent(context.tenantId, employeeId, input.consentId ?? null);
     }
 
+    // Virus scan BEFORE any row or object is written. The default scanner
+    // refuses to claim a scan (`scanned: false`, status NOT_SCANNED); only a
+    // real `stream: OK` from clamd yields CLEAN. An infected file is refused
+    // here and never stored.
+    const virusScan = await (this.virusScanner ?? new RefusingVirusScanner()).scan(body);
+    assertUploadAllowedByVirusScan(virusScan);
+
     return this.transaction(context.tenantId, employeeId, scope, async (client) => {
       const employee = await client.query(
         `SELECT id FROM employees WHERE tenant_id = $1 AND id = $2`,
@@ -583,8 +598,8 @@ export class DocumentsService {
         `INSERT INTO employee_documents
            (tenant_id, employee_id, document_type, status, verification_status, format_check,
             identifier_kind, identifier_masked, identifier_match_key, file_name, content_type,
-            uploaded_by, consent_id)
-         VALUES ($1, $2, $3, 'PENDING_UPLOAD', 'NOT_VERIFIED', $4, $5, $6, $7, $8, $9, $10, $11)
+            uploaded_by, consent_id, virus_scan_status, virus_scan_engine)
+         VALUES ($1, $2, $3, 'PENDING_UPLOAD', 'NOT_VERIFIED', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING id`,
         [
           context.tenantId,
@@ -598,6 +613,8 @@ export class DocumentsService {
           sniffed,
           context.userId,
           consentId,
+          virusScan.status,
+          virusScan.scanned ? virusScan.engine : null,
         ],
       );
       const documentId = inserted.rows[0].id as string;
@@ -1112,6 +1129,7 @@ export class DocumentsService {
       documentType: row.document_type,
       status: row.status,
       verificationStatus: row.verification_status,
+      virusScanStatus: row.virus_scan_status ?? 'NOT_SCANNED',
       formatCheck: row.format_check,
       providerId: row.provider_id ?? null,
       verifiedAt: row.verified_at ?? null,

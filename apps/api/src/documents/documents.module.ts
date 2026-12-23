@@ -16,6 +16,7 @@ import {
 } from './document-storage.js';
 import { DocumentsController, EmployeeDocumentsController } from './documents.controller.js';
 import { DocumentsService } from './documents.service.js';
+import { VIRUS_SCANNER, scannerFromEnv } from './virus-scan.js';
 
 /** The store options, from the environment. */
 export function documentStoreOptions(): DocumentStoreOptions {
@@ -35,7 +36,8 @@ export function documentStoreOptions(): DocumentStoreOptions {
     DocumentsService,
     { provide: DOCUMENT_STORE_OPTIONS, useFactory: documentStoreOptions },
     { provide: DOCUMENT_OBJECT_STORE, useClass: S3DocumentObjectStore },
+    { provide: VIRUS_SCANNER, useFactory: () => scannerFromEnv() },
   ],
-  exports: [DocumentsService],
+  exports: [DocumentsService, VIRUS_SCANNER],
 })
 export class DocumentsModule {}
