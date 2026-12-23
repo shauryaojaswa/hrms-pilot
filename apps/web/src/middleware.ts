@@ -49,6 +49,7 @@ const ROUTE_SEGMENTS = new Set([
   'onboarding',
   'payroll',
   'privacy',
+  'reports',
   'reconciliation',
   'self',
   'setup',

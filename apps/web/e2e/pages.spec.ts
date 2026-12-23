@@ -28,6 +28,7 @@ const ROUTES = [
   '/payroll/preview',
   '/compliance',
   '/companies',
+  '/reports/documents',
   '/devices',
   '/privacy',
   '/reconciliation',

@@ -150,6 +150,39 @@ export default function PayrollRunsPage() {
     }
   };
 
+  /**
+   * Whether the selected period's attendance is locked.
+   *
+   * The pre-flight report's summary carries `attendanceLocked` (true only
+   * when every in-service day of every in-service employee is locked). It is
+   * loaded on page load and again whenever the period changes, and it is
+   * keyed by period so a slow answer for the previous month can never tick
+   * the new month's checklist. Until the answer arrives - or if the report
+   * cannot be read - the checklist item stays unticked: a green tick is
+   * never shown optimistically.
+   */
+  const [attendanceLock, setAttendanceLock] = useState<{ period: string; locked: boolean } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const requested = period.period;
+    const load = async () => {
+      try {
+        const report = await api.get<{ summary?: { attendanceLocked?: boolean } }>(
+          `/v1/validation/report?period=${requested}`,
+        );
+        if (!cancelled) {
+          setAttendanceLock({ period: requested, locked: report?.summary?.attendanceLocked === true });
+        }
+      } catch {
+        if (!cancelled) setAttendanceLock({ period: requested, locked: false });
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [period.period]);
+
   // month strip for the FY of the selected period
   const fyStartYear = period.month >= 4 ? period.year : period.year - 1;
   const stripMonths = useMemo(() => {
@@ -292,8 +325,11 @@ export default function PayrollRunsPage() {
       {(() => {
         const runs = runsForMonth(period.year, period.month);
         const r = runs[0];
+        // Not answered yet, failed to load, or answered for another month:
+        // all of those are "not locked", never a green tick.
+        const attendanceLocked = attendanceLock?.period === period.period && attendanceLock.locked === true;
         const items = [
-          { label: 'Attendance locked', done: false, href: '/attendance/lock' },
+          { label: 'Attendance locked', done: attendanceLocked, href: '/attendance/lock' },
           { label: 'Run computed', done: !!r && (r.status === 'COMPUTED' || r.status === 'PENDING_APPROVAL' || r.status === 'APPROVED' || r.status === 'LOCKED'), href: r ? `/payroll/runs/${r.runId}` : '#' },
           { label: 'Blockers clear', done: !!r && (r.blockers?.length ?? 0) === 0, href: r ? `/payroll/runs/${r.runId}` : '#' },
           { label: 'Approved by second person', done: !!r && (r.status === 'APPROVED' || r.status === 'LOCKED'), href: r ? `/payroll/runs/${r.runId}` : '#' },

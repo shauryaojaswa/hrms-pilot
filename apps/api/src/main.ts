@@ -68,6 +68,16 @@ async function bootstrap(): Promise<void> {
       'x-request-id',
       'idempotency-key',
     ],
+    // Without this, a browser on another origin cannot read these response
+    // headers (CORS only exposes a fixed safelist), so file downloads lost
+    // their real filenames and sha256 headers to the web client.
+    exposedHeaders: [
+      'content-disposition',
+      'x-hrms-sha256',
+      'x-hrms-run-locked',
+      'x-hrms-verification',
+      'x-hrms-verification-note',
+    ],
   });
   app.enableShutdownHooks();
   await app.listen(config.port, '0.0.0.0');

@@ -23,6 +23,7 @@ const ROUTES = [
   '/self/letters',
   '/self/onboarding',
   '/employees/tds',
+  '/reports/documents',
   '/validation',
   '/reconciliation',
   '/compliance',

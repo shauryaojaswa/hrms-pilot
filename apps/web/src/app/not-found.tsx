@@ -54,6 +54,7 @@ export default function NotFound() {
 ## Signed in
 /                      the tenant dashboard
 /employees             the employee master and salary versions
+/reports/documents     who is missing which document, with downloads
 /payroll               payroll runs, approvals and payslips
 /attendance            daily presence, the input the payroll prorates against
 /leave                 leave requests and balances

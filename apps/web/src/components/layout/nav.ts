@@ -54,6 +54,7 @@ export const NAV: NavItem[] = [
   { href: '/leave', label: 'Leave', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'leave' },
   { href: '/manager', label: 'My team', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'team' },
   { href: '/employees/tds', label: 'TDS desk', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'tax' },
+  { href: '/reports/documents', label: 'Missing documents', roles: ['hr.view', 'hr.write'], group: 'People', shell: 'admin', icon: 'documents' },
   { href: '/setup', label: 'Setup', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'branding' },
   { href: '/admin', label: 'Admin', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'admin' },
