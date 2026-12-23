@@ -333,6 +333,14 @@ export interface PayrollPolicy {
    * in-service employee-day of its period carries an attendance lock.
    */
   requireLockedAttendance?: boolean;
+  /**
+   * Short-period credit (opt-in, default off). When true, prorated earnings
+   * also carry the factor `min(1, daysInPeriod / lopDivisor)`: a 19-day
+   * transition period pays at most 19/30 of a month instead of a full one.
+   * The factor is recorded on every prorated line's trace, so the run
+   * manifest shows exactly what was applied. Absent or false: unchanged.
+   */
+  periodCredit?: boolean;
 }
 
 export interface PeriodContext {

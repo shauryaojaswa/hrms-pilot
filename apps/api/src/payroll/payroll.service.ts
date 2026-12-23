@@ -31,6 +31,7 @@ import {
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
 import { periodProblem, type PayrollCalendar } from './payroll-calendar.js';
+import { generatePeriods, type EffectiveCycle, type GeneratedPeriod } from './period-generator.js';
 import {
   loadTenantPolicyForDate,
   readPolicyPatch,
@@ -1814,72 +1815,175 @@ export class PayrollService {
     }));
   }
 
+  /**
+   * The period row a run belongs to, identified by `period_key` (start/end).
+   *
+   * WHY period_key FIRST
+   *
+   * A company's cycle can put two periods in one calendar month (a transition
+   * period and the anchor period after it), so (year, month) is no longer an
+   * identity. The period is looked up by its key, and a stored period is
+   * IMMUTABLE: the request's dates never rewrite it.
+   *
+   * The legacy UNIQUE (tenant_id, year, month) still exists until a later
+   * CONTRACT migration. When it would collide with a DIFFERENT period, the
+   * request is refused with a 409 that says so - never silently answered with
+   * another date range and never `DO UPDATE`d.
+   *
+   * The SAME rule lives in apps/worker/src/main.ts: two writers, one rule.
+   */
   private async resolvePeriod(
     client: pg.PoolClient,
     tenantId: string,
     request: PayrollRequest,
   ): Promise<string> {
-    const year = Number(request.period.periodStart.slice(0, 4));
-    const month = Number(request.period.periodStart.slice(5, 7));
+    const { periodStart, periodEnd } = request.period;
+    const periodKey = `${periodStart}/${periodEnd}`;
+    const year = Number(periodStart.slice(0, 4));
+    const month = Number(periodStart.slice(5, 7));
+    const monthLabel = `${year}-${String(month).padStart(2, '0')}`;
 
-    // A period that does not exist yet must match the COMPANY's calendar
-    // (its cycle and its payroll start date). A stored period is checked
-    // first and wins: the frame of a month that has already been used is
-    // never re-judged by a calendar set later.
-    const stored = await client.query<{ id: string; start_date: string; end_date: string }>(
-      `SELECT id, start_date, end_date FROM payroll_periods
+    // 1. The identity first: a period is its start/end, not its month.
+    const byKey = await client.query<{ id: string }>(
+      `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
+      [tenantId, periodKey],
+    );
+    if (byKey.rows.length > 0) return byKey.rows[0]!.id;
+
+    // 2. The legacy month unique: only to adopt the row when it IS this range
+    //    (and give it its key), or to refuse clearly when it is another one.
+    const byMonth = await client.query<{
+      id: string;
+      start_date: string;
+      end_date: string;
+      period_key: string | null;
+    }>(
+      `SELECT id, start_date::text AS start_date, end_date::text AS end_date, period_key
+         FROM payroll_periods
         WHERE tenant_id = $1 AND year = $2 AND month = $3`,
       [tenantId, year, month],
     );
-    if (stored.rows.length === 0) {
-      const tenant = await client.query<{ payroll_calendar: PayrollCalendar }>(
-        `SELECT payroll_calendar FROM tenants WHERE id = $1`,
-        [tenantId],
-      );
-      const problem = periodProblem(tenant.rows[0]?.payroll_calendar ?? {}, request.period);
-      if (problem) throw new BadRequestException(problem);
-    }
-
-    // The period row is IMMUTABLE once created.
-    //
-    // WHY: the period is the frame every money row of the month hangs on, and
-    // a run that has already been computed against one range must not find the
-    // frame moved under it. The old clause (`DO UPDATE SET start_date = ...,
-    // end_date = ...`) rewrote the stored dates under a locked run, so the
-    // month's numbers and its frame could disagree - and the worker, which
-    // updated only `start_date`, disagreed with the API about the same month.
-    //
-    // The SAME clause lives in apps/worker/src/main.ts: two writers, one rule.
-    // A test reads both files and compares the text, so they cannot drift
-    // apart again.
-    await client.query(
-      `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (tenant_id, year, month) DO NOTHING`,
-      [tenantId, year, month, request.period.periodStart, request.period.periodEnd],
-    );
-    const { rows } = await client.query<{ id: string; start_date: string; end_date: string }>(
-      `SELECT id, start_date, end_date FROM payroll_periods
-        WHERE tenant_id = $1 AND year = $2 AND month = $3`,
-      [tenantId, year, month],
-    );
-    const period = rows[0]!;
-    // The STORED range wins. A second period in the same month is refused out
-    // loud rather than silently replacing the first one: the request's dates
-    // are never used while the row holds others, and the stored ones are never
-    // rewritten.
-    if (
-      period.start_date !== request.period.periodStart ||
-      period.end_date !== request.period.periodEnd
-    ) {
+    const monthRow = byMonth.rows[0];
+    if (monthRow) {
+      if (monthRow.start_date === periodStart && monthRow.end_date === periodEnd) {
+        // A legacy row for exactly this period: give it its identity.
+        if (monthRow.period_key === null) {
+          await client.query(
+            `UPDATE payroll_periods SET period_key = $3
+              WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
+            [tenantId, monthRow.id, periodKey],
+          );
+        }
+        return monthRow.id;
+      }
       throw new ConflictException(
-        `payroll period ${year}-${String(month).padStart(2, '0')} already exists with ` +
-          `${period.start_date}..${period.end_date}; this request asks for ` +
-          `${request.period.periodStart}..${request.period.periodEnd} - ` +
+        `payroll period ${monthLabel} already exists with ` +
+          `${monthRow.start_date}..${monthRow.end_date}; this request asks for ` +
+          `${periodStart}..${periodEnd} - periods are identified by period_key (start/end) and ` +
+          'the legacy month uniqueness drops in a later contract migration: ' +
           'a second period in the same month is not supported yet',
       );
     }
-    return period.id;
+
+    // 3. A genuinely new period must match the company's frame: the tenant
+    //    calendar, OR an effective-dated payroll_cycles window (a transition
+    //    period is a real window even when it is not a calendar month).
+    const tenant = await client.query<{ payroll_calendar: PayrollCalendar }>(
+      `SELECT payroll_calendar FROM tenants WHERE id = $1`,
+      [tenantId],
+    );
+    const calendar = tenant.rows[0]?.payroll_calendar ?? {};
+    const cycleWindow = await this.periodFromCycles(client, tenantId, request.period);
+    const problem = periodProblem(calendar, request.period);
+    if (problem && !cycleWindow) throw new BadRequestException(problem);
+
+    // 4. Insert with its identity. ON CONFLICT (tenant_id, period_key) needs
+    //    the unique index built in 0088. A race with the legacy month unique
+    //    is answered with the same 409 as above, never with a rewrite.
+    try {
+      await client.query(
+        `INSERT INTO payroll_periods
+           (tenant_id, year, month, start_date, end_date, period_key, label, cycle_id)
+         VALUES ($1, $2, $3, $4::date, $5::date, $6, $7, $8)
+         ON CONFLICT (tenant_id, period_key) DO NOTHING`,
+        [
+          tenantId,
+          year,
+          month,
+          periodStart,
+          periodEnd,
+          periodKey,
+          cycleWindow?.label ?? null,
+          cycleWindow?.cycleId ?? null,
+        ],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') {
+        throw new ConflictException(
+          `payroll period ${monthLabel} already exists with another range; ` +
+            `this request asks for ${periodStart}..${periodEnd} - a second period in the same ` +
+            'month is not supported yet',
+        );
+      }
+      throw error;
+    }
+    const inserted = await client.query<{ id: string }>(
+      `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
+      [tenantId, periodKey],
+    );
+    if (inserted.rows.length === 0) {
+      throw new ConflictException(
+        `payroll period ${monthLabel} could not be stored for ${periodStart}..${periodEnd}`,
+      );
+    }
+    return inserted.rows[0]!.id;
+  }
+
+  /**
+   * The window of the effective-dated payroll_cycles that exactly matches the
+   * requested range, or null when the tenant has no cycle rows (the tenant
+   * calendar is then the frame) or the range is not one of its windows.
+   */
+  private async periodFromCycles(
+    client: pg.PoolClient,
+    tenantId: string,
+    requested: { periodStart: string; periodEnd: string },
+  ): Promise<GeneratedPeriod | null> {
+    const { rows } = await client.query<{
+      id: string;
+      cycle_kind: string;
+      anchor_day: string | null;
+      payroll_start_date: string | null;
+      effective_from: string;
+      effective_to: string | null;
+    }>(
+      `SELECT id, cycle_kind, anchor_day, payroll_start_date::text AS payroll_start_date,
+              effective_from::text AS effective_from, effective_to::text AS effective_to
+         FROM payroll_cycles
+        WHERE tenant_id = $1
+        ORDER BY effective_from`,
+      [tenantId],
+    );
+    if (rows.length === 0) return null;
+    const cycles: EffectiveCycle[] = rows.map((row) => ({
+      id: row.id,
+      cycleKind: row.cycle_kind === 'ANCHOR_DAY' ? 'ANCHOR_DAY' : 'CALENDAR_MONTH',
+      anchorDay: row.anchor_day === null ? null : Number(row.anchor_day),
+      effectiveFrom: row.effective_from,
+      effectiveTo: row.effective_to,
+    }));
+    const payrollStartDate =
+      rows.find((row) => row.payroll_start_date !== null)?.payroll_start_date ?? null;
+    const windows = generatePeriods(cycles, {
+      from: requested.periodStart,
+      to: requested.periodEnd,
+    }, payrollStartDate);
+    return (
+      windows.find(
+        (window) =>
+          window.periodStart === requested.periodStart && window.periodEnd === requested.periodEnd,
+      ) ?? null
+    );
   }
 
   private async auditRefusal(context: TenantContext, action: string, entityId: string): Promise<void> {

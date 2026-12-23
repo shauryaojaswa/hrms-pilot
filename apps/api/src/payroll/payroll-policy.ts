@@ -33,6 +33,7 @@ const KNOWN_KEYS = new Set([
   'esiWageComponents',
   'roundingReconciliation',
   'requireLockedAttendance',
+  'periodCredit',
 ]);
 
 /**
@@ -82,7 +83,7 @@ export function readPolicyPatch(input: unknown): Partial<PayrollPolicy> {
       out[field] = s;
     }
   }
-  for (const flag of ['wageFloorEnabled', 'requireLockedAttendance'] as const) {
+  for (const flag of ['wageFloorEnabled', 'requireLockedAttendance', 'periodCredit'] as const) {
     if (raw[flag] !== undefined) {
       if (typeof raw[flag] !== 'boolean') {
         throw new BadRequestException(`${flag} must be a boolean`);

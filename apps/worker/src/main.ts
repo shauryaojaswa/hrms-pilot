@@ -388,33 +388,77 @@ async function runPayrollJob(
       // under a locked run - and only the start date, so the API and the
       // worker could end up disagreeing about the same month.
       //
-      // The SAME clause lives in apps/api/src/payroll/payroll.service.ts:
+      // The SAME rule lives in apps/api/src/payroll/payroll.service.ts:
       // two writers, one rule. A test reads both files and compares the
       // text, so they cannot drift apart again.
       const periodYear = Number(periodStart.slice(0, 4));
       const periodMonth = Number(periodStart.slice(5, 7));
-      await client.query(
-        `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (tenant_id, year, month) DO NOTHING`,
-        [tenantId, periodYear, periodMonth, periodStart, periodEnd],
+      const periodKey = `${periodStart}/${periodEnd}`;
+      const monthLabel = `${periodYear}-${String(periodMonth).padStart(2, '0')}`;
+
+      // 1. The identity first: a period is its start/end, not its month.
+      const byKey = await client.query<{ id: string }>(
+        `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
+        [tenantId, periodKey],
       );
-      const periodRow = await client.query<{ id: string; start_date: string; end_date: string }>(
-        `SELECT id, start_date, end_date FROM payroll_periods
-          WHERE tenant_id = $1 AND year = $2 AND month = $3`,
-        [tenantId, periodYear, periodMonth],
-      );
-      const storedPeriod = periodRow.rows[0]!;
-      // The STORED range wins. A second period in the same month is refused
-      // out loud rather than silently replacing the first one - the request's
-      // dates are never used while the row holds others, and the stored ones
-      // are never rewritten.
-      if (storedPeriod.start_date !== periodStart || storedPeriod.end_date !== periodEnd) {
-        throw new Error(
-          `payroll period ${periodYear}-${String(periodMonth).padStart(2, '0')} already exists with ` +
-            `${storedPeriod.start_date}..${storedPeriod.end_date}; this request asks for ` +
-            `${periodStart}..${periodEnd} - a second period in the same month is not supported yet`,
+      let storedPeriodId: string | null = byKey.rows[0]?.id ?? null;
+
+      // 2. The legacy month unique: adopt the row when it IS this range (and
+      //    give it its key), or refuse clearly when it is another one.
+      if (!storedPeriodId) {
+        const byMonth = await client.query<{
+          id: string;
+          start_date: string;
+          end_date: string;
+          period_key: string | null;
+        }>(
+          `SELECT id, start_date::text AS start_date, end_date::text AS end_date, period_key
+             FROM payroll_periods
+            WHERE tenant_id = $1 AND year = $2 AND month = $3`,
+          [tenantId, periodYear, periodMonth],
         );
+        const monthRow = byMonth.rows[0];
+        if (monthRow) {
+          if (monthRow.start_date === periodStart && monthRow.end_date === periodEnd) {
+            if (monthRow.period_key === null) {
+              await client.query(
+                `UPDATE payroll_periods SET period_key = $3
+                  WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
+                [tenantId, monthRow.id, periodKey],
+              );
+            }
+            storedPeriodId = monthRow.id;
+          } else {
+            // The STORED range wins. A second period in the same month is
+            // refused out loud rather than silently replacing the first one.
+            throw new Error(
+              `payroll period ${monthLabel} already exists with ` +
+                `${monthRow.start_date}..${monthRow.end_date}; this request asks for ` +
+                `${periodStart}..${periodEnd} - periods are identified by period_key (start/end) ` +
+                'and the legacy month uniqueness drops in a later contract migration: ' +
+                'a second period in the same month is not supported yet',
+            );
+          }
+        }
+      }
+
+      // 3. Insert with its identity. ON CONFLICT (tenant_id, period_key) needs
+      //    the unique index built in 0088.
+      if (!storedPeriodId) {
+        await client.query(
+          `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date, period_key)
+           VALUES ($1, $2, $3, $4::date, $5::date, $6)
+           ON CONFLICT (tenant_id, period_key) DO NOTHING`,
+          [tenantId, periodYear, periodMonth, periodStart, periodEnd, periodKey],
+        );
+        const periodRow = await client.query<{ id: string }>(
+          `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
+          [tenantId, periodKey],
+        );
+        storedPeriodId = periodRow.rows[0]?.id ?? null;
+        if (!storedPeriodId) {
+          throw new Error(`payroll period ${periodKey} could not be stored`);
+        }
       }
       if (!entityId) {
         const entity = await client.query<{ id: string }>(
@@ -424,7 +468,7 @@ async function runPayrollJob(
         entityId = entity.rows[0]?.id;
         if (!entityId) throw new Error('no legal entity configured for this tenant');
       }
-      periodId = storedPeriod.id;
+      periodId = storedPeriodId;
       runId = await createRunRow({
         client,
         tenantId,

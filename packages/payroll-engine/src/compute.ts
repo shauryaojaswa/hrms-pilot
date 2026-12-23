@@ -115,6 +115,32 @@ function applyRounding(value: Decimal, policy: RoundingPolicy): Paise {
 }
 
 /**
+ * The short-period credit factor, `min(1, daysInPeriod / divisor)`.
+ *
+ * WHY: under FIXED_DIVISOR a period with no LOP pays a full month whatever its
+ * length - correct for a real month, wrong for a 19-day transition period or a
+ * first period that starts mid-month. With `policy.periodCredit` the prorated
+ * earnings carry this ADDITIONAL factor on top of the LOP factor, so a short
+ * period pays a short month (`19/30`, not `1`).
+ *
+ * The divisor is `policy.lopDivisor` - the company's payroll divisor - in both
+ * LOP models, because the question is "how much of a month is this period",
+ * not "how many days does it have". A full 30-day month is 1; a 31-day month
+ * is capped at 1. For CALENDAR_DAYS this deliberately goes beyond the model's
+ * own payable/daysInPeriod (which is 1 for a short fully-paid period).
+ *
+ * Off by default: absent or false returns exactly 1 and nothing downstream
+ * changes - every existing golden vector stays byte-identical.
+ */
+function periodCreditFactor(daysInPeriod: number, policy: PayrollPolicy): Decimal {
+  if (policy.periodCredit !== true) return new Decimal(1);
+  const divisor = policy.lopDivisor > 0 ? policy.lopDivisor : daysInPeriod;
+  if (divisor <= 0) return new Decimal(1);
+  const factor = new Decimal(daysInPeriod).div(divisor);
+  return factor.gt(1) ? new Decimal(1) : factor;
+}
+
+/**
  * The statutory period a PT slab is actually tested against.
  *  HALF_YEARLY → Apr–Sep or Oct–Mar (the Indian financial half-years).
  *  ANNUAL      → the financial year, Apr–Mar.
@@ -147,7 +173,9 @@ function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLi
   const snapshot = input.snapshot;
   const math = computePeriodMath(period, snapshot, policy);
 
-  // Per-slice payable days and factor.
+  // Per-slice payable days and factor. The short-period credit (opt-in) is
+  // one factor for the whole period, applied to every slice's factor.
+  const credit = periodCreditFactor(math.daysInPeriod, policy);
   const sliceMeta = slices.map((sl) => {
     const seg = computeSegmentPayableDays({
       days: snapshot.days,
@@ -165,8 +193,10 @@ function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLi
       ? seg.payableDays.div(math.daysInPeriod)
       : calShare.minus(lop.div(policy.lopDivisor));
     const clamped = sliceFactor.lt(0) ? new Decimal(0) : sliceFactor.gt(1) ? new Decimal(1) : sliceFactor;
+    const credited = clamped.mul(credit);
+    const finalFactor = credited.gt(1) ? new Decimal(1) : credited;
     const nonProrateFactor = calShare;
-    return { sl, seg, cal, lop, sliceFactor: clamped, nonProrateFactor, exact: seg.exact };
+    return { sl, seg, cal, lop, sliceFactor: finalFactor, nonProrateFactor, exact: seg.exact };
   });
 
   // Evaluate each slice's structure and accumulate blended monthly amounts per component.
@@ -251,6 +281,9 @@ function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLi
       notes: [
         ...(line.trace?.notes ?? []),
         ...slicesTrace.map((s) => `${s.from}..${s.to}: ${s.amountPaise} paise`),
+        ...(credit.lt(1)
+          ? [`Short-period credit applied to every slice factor: ${credit.toString()}.`]
+          : []),
       ],
       children: slicesTrace.map((s) => ({
         rule: 'EARNING.slice',
@@ -330,6 +363,10 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   // ── 1. Period arithmetic ────────────────────────────────────────────────
   const math = computePeriodMath(period, snapshot, policy);
+  // The LOP factor, plus the opt-in short-period credit. `credit` is exactly
+  // 1 unless policy.periodCredit is true, so the default path is untouched.
+  const credit = periodCreditFactor(math.daysInPeriod, policy);
+  const prorationFactor = credit.eq(1) ? math.factor : math.factor.mul(credit);
   if (!math.attendanceMatches) {
     exceptions.push({
       code: 'ATTENDANCE_DAY_MISMATCH',
@@ -454,7 +491,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     (total, { def }) => total.plus(scope[def.code]!),
     new Decimal(0),
   );
-  const expectedProrated = fromDecimal(monthlyProratableTotal.mul(math.factor), RoundingMode.HALF_UP);
+  const expectedProrated = fromDecimal(monthlyProratableTotal.mul(prorationFactor), RoundingMode.HALF_UP);
 
   const amounts = new Map<string, Paise>();
   const notes = new Map<string, string[]>();
@@ -464,7 +501,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   for (const { def } of earnings) {
     const monthly = scope[def.code]!;
     const amount = def.prorate
-      ? applyRounding(monthly.mul(math.factor), def.rounding)
+      ? applyRounding(monthly.mul(prorationFactor), def.rounding)
       : applyRounding(monthly, def.rounding);
     amounts.set(def.code, amount);
     if (def.prorate) {
@@ -523,15 +560,29 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
         inputs: {
           monthlyPaise: fromDecimal(monthly).toString(),
           prorated: def.prorate,
-          factor: math.factor.toString(),
+          factor: prorationFactor.toString(),
           payableDays: math.payableDays.toString(),
           character: def.character,
           ...(componentSumMode ? { roundingReconciliation: 'COMPONENT_SUM' } : {}),
+          // Only present when the opt-in short-period credit changed the
+          // factor of a PRORATED line - the default trace is byte-identical.
+          ...(credit.lt(1) && def.prorate
+            ? {
+                periodCredit: true,
+                periodCreditFactor: credit.toString(),
+                daysInPeriod: math.daysInPeriod,
+                periodCreditDivisor: policy.lopDivisor,
+              }
+            : {}),
         },
-        notes:
-          componentSumMode && residual !== ZERO && def.prorate
+        notes: [
+          ...(componentSumMode && residual !== ZERO && def.prorate
             ? [...(notes.get(def.code) ?? []), 'Rounding mode COMPONENT_SUM (client convention): each component keeps its rounded amount; no residual is forced.']
-            : notes.get(def.code) ?? [],
+            : notes.get(def.code) ?? []),
+          ...(credit.lt(1) && def.prorate
+            ? [`Short-period credit: min(1, ${math.daysInPeriod}/${policy.lopDivisor}) = ${credit.toString()} applied to prorated earnings.`]
+            : []),
+        ],
       },
     });
   }
