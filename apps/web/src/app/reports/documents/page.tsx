@@ -14,6 +14,7 @@
  * state on the file itself.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -187,6 +188,9 @@ export default function MissingDocumentsReportPage() {
         subtitle="Computed live from your document checklist, employee master and uploaded documents. Counts and rows are never stored flags."
         actions={
           <div className="flex flex-wrap gap-2">
+            <Link href="/documents/bulk-upload" className="text-sm underline self-center mr-2">
+              Bulk upload documents
+            </Link>
             <Button variant="secondary" size="sm" loading={downloading === 'csv'} onClick={() => void download('csv')}>
               Download CSV
             </Button>
