@@ -246,14 +246,11 @@ test.describe('visual baselines', () => {
     await page.evaluate(() => localStorage.clear());
     await page.goto('/login');
     for (const w of [1280, 390]) {
-      await page.setViewportSize({ width: w, height: w === 390 ? 844 : 900 });
-      await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-      await expect(page).toHaveScreenshot(`login-${w}.png`, {
-        mask: maskSelectors(page),
-        fullPage: true,
-        animations: 'disabled',
-        maxDiffPixelRatio: 0.05,
-        threshold: 0.3,
+      // Through snap(), like every other baseline in this file: the pixel
+      // comparison belongs to the platform that took the baseline (`.platform`
+      // says win32), and elsewhere the behavioural assertion is the gate.
+      await snap(page, 'login', w, async () => {
+        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
       });
     }
   });
