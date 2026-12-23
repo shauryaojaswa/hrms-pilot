@@ -21,12 +21,15 @@
  *     would make the record disagree with the money.
  */
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { readWorkbook, type WorkbookSheet } from '@hrms/importers';
 import type pg from 'pg';
 import { writeAuditLog } from '../audit/audit-log.js';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import { WAGE_CHARACTERS } from '../employees/employees.validation.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import { parseOneTimeSheet } from './one-time-import.js';
 
 const CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
 const KINDS = new Set(['EARNING', 'DEDUCTION']);
@@ -250,6 +253,255 @@ export class OneTimeEntriesService {
       return row.rows[0]!.id;
     }
     throw new BadRequestException('periodId or period { periodStart, periodEnd } is required');
+  }
+
+  /**
+   * Upload one-time entries from an `.xlsx` sheet — PREVIEW or COMMIT.
+   *
+   * Stateless by design: the workbook is never stored and preview writes NO
+   * business rows. Commit re-parses the uploaded bytes on the server (never
+   * trusting amounts a browser sent back) and calls `create` per item outside
+   * any batch transaction, so one bad row never rolls back good ones.
+   *
+   * Idempotent by content: an exact existing entry (same employee, period,
+   * code, kind and amount) is reported `ALREADY_EXISTS` and never written a
+   * second time. Two identical entries in ONE file never pay twice: the second
+   * is marked `DUPLICATE_IN_FILE` at planning time and never attempted.
+   */
+  async importEntries(
+    context: TenantContext,
+    workbook: Buffer,
+    opts: {
+      periodId?: string;
+      periodStart?: string;
+      periodEnd?: string;
+      commit: boolean;
+      sheet?: string;
+      defaultKind?: 'EARNING' | 'DEDUCTION';
+      defaultWageCharacter?: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    if (!Buffer.isBuffer(workbook) || workbook.length === 0) {
+      throw new BadRequestException('an .xlsx workbook is required');
+    }
+    if (workbook.length > 5 * 1024 * 1024) {
+      throw new BadRequestException('workbook must be 5 MB or smaller');
+    }
+    const fileSha256 = createHash('sha256').update(workbook).digest('hex');
+    let sheets: WorkbookSheet[];
+    try {
+      sheets = await readWorkbook(workbook);
+    } catch (error) {
+      throw new BadRequestException(
+        `the workbook could not be read: ${error instanceof Error ? error.message : 'invalid xlsx'}`,
+      );
+    }
+
+    const candidates = opts.sheet ? sheets.filter((s) => s.name === opts.sheet) : sheets;
+    if (opts.sheet && candidates.length === 0) {
+      throw new BadRequestException('the named sheet is not in this workbook');
+    }
+    let parsed: ReturnType<typeof parseOneTimeSheet> | null = null;
+    let chosenSheet = '';
+    for (const s of candidates) {
+      const p = parseOneTimeSheet(s, {
+        defaultKind: opts.defaultKind,
+        defaultWageCharacter: opts.defaultWageCharacter,
+      });
+      if (p.headerRow > 0) {
+        parsed = p;
+        chosenSheet = s.name;
+        break;
+      }
+    }
+    if (!parsed) {
+      throw new BadRequestException(
+        'no sheet has a recognised one-time header (employee code plus Incentive/Advance columns, or Entry code and Amount)',
+      );
+    }
+    if (parsed.items.length > 1000) {
+      throw new BadRequestException('an one-time upload is bounded at 1,000 employee rows per file');
+    }
+    const parsedSafe = parsed;
+
+    interface PlannedItem {
+      code: string;
+      label: string;
+      kind: 'EARNING' | 'DEDUCTION';
+      amountPaisa: string;
+      wageCharacter: string | null;
+      note: string | null;
+      outcome: string;
+      entryId?: string | null;
+    }
+    interface PlanRow {
+      row: number;
+      employeeCode: string;
+      employeeId: string | null;
+      outcome: 'READY' | 'REJECT';
+      errors: Array<{ code: string; column: string | null; message: string }>;
+      items: PlannedItem[];
+    }
+
+    const plan = await this.db.withTenant(context.tenantId, async (client) => {
+      const periodId = await this.resolvePeriod(client, context.tenantId, {
+        periodId: opts.periodId ?? null,
+        period: opts.periodStart ? { periodStart: opts.periodStart, periodEnd: opts.periodEnd } : null,
+      });
+      const employees = await client.query<{ id: string; employee_code: string }>(
+        `SELECT id, employee_code FROM employees WHERE tenant_id = $1`,
+        [context.tenantId],
+      );
+      const empByCode = new Map(employees.rows.map((e) => [e.employee_code, e.id]));
+      const existing = await client.query<{
+        employee_id: string;
+        code: string;
+        kind: string;
+        amount_paisa: string;
+      }>(
+        `SELECT employee_id, code, kind, amount_paisa::text FROM one_time_entries
+          WHERE tenant_id = $1 AND period_id = $2`,
+        [context.tenantId, periodId],
+      );
+      const existingKeys = new Set(
+        existing.rows.map((e) => `${e.employee_id}|${e.code}|${e.kind}|${String(e.amount_paisa)}`),
+      );
+
+      const rows: PlanRow[] = [];
+      const seenInFile = new Set<string>();
+      for (const pr of parsedSafe.items) {
+        const employeeId = empByCode.get(pr.employeeCode) ?? null;
+        const errors = [...pr.errors];
+        if (!employeeId && !errors.some((e) => e.code === 'CODE_MISSING')) {
+          errors.push({
+            code: 'EMPLOYEE_NOT_FOUND',
+            column: 'employee code',
+            message: 'No employee in this company carries this code; nothing was created.',
+          });
+        }
+        const items: PlannedItem[] = [];
+        if (employeeId && errors.length === 0) {
+          for (const item of pr.items) {
+            const key = `${employeeId}|${item.code}|${item.kind}|${item.amountPaisa}`;
+            let outcome: string = 'CREATE';
+            if (seenInFile.has(key)) {
+              outcome = 'DUPLICATE_IN_FILE';
+            } else {
+              seenInFile.add(key);
+              if (existingKeys.has(key)) outcome = 'ALREADY_EXISTS';
+            }
+            items.push({ ...item, outcome, entryId: null });
+          }
+        }
+        rows.push({
+          row: pr.row,
+          employeeCode: pr.employeeCode,
+          employeeId,
+          outcome: errors.length > 0 ? 'REJECT' : 'READY',
+          errors,
+          items,
+        });
+      }
+      return { periodId, rows, skippedBlankRows: parsedSafe.skippedBlankRows };
+    });
+
+    const { periodId, rows, skippedBlankRows } = plan;
+    let created = 0;
+    let alreadyExists = 0;
+    let failed = 0;
+
+    const plannedCreate = rows.reduce(
+      (acc, r) => acc + r.items.filter((i) => i.outcome === 'CREATE').length,
+      0,
+    );
+    const duplicateInFileCount = rows.reduce(
+      (acc, r) => acc + r.items.filter((i) => i.outcome === 'DUPLICATE_IN_FILE').length,
+      0,
+    );
+
+    if (opts.commit) {
+      // Outside any batch transaction: create() opens its own withTenant per item.
+      for (const r of rows) {
+        if (r.outcome === 'REJECT' || !r.employeeId) continue;
+        for (const item of r.items) {
+          if (item.outcome === 'ALREADY_EXISTS' || item.outcome === 'DUPLICATE_IN_FILE') {
+            if (item.outcome === 'ALREADY_EXISTS') alreadyExists += 1;
+            continue;
+          }
+          try {
+            const made = (await this.create(context, {
+              employeeId: r.employeeId,
+              periodId,
+              code: item.code,
+              label: item.label,
+              kind: item.kind,
+              amountPaisa: item.amountPaisa,
+              ...(item.wageCharacter ? { wageCharacter: item.wageCharacter } : {}),
+              ...(item.note ? { note: item.note } : {}),
+            })) as { id?: string };
+            item.outcome = 'CREATED';
+            item.entryId = made.id ?? null;
+            created += 1;
+          } catch (error) {
+            if (error instanceof ConflictException) {
+              item.outcome = 'ALREADY_EXISTS';
+              alreadyExists += 1;
+            } else {
+              item.outcome = 'REJECTED';
+              failed += 1;
+            }
+          }
+        }
+      }
+    } else {
+      for (const r of rows) {
+        for (const item of r.items) {
+          if (item.outcome === 'ALREADY_EXISTS') alreadyExists += 1;
+        }
+      }
+    }
+
+    const counts = {
+      rows: rows.length,
+      rowsRejected: rows.filter((r) => r.outcome === 'REJECT').length,
+      plannedCreate,
+      entriesCreated: created,
+      entriesAlreadyExists: alreadyExists,
+      duplicateInFile: duplicateInFileCount,
+      entriesFailed: failed,
+      skippedBlankRows,
+    };
+
+    await this.db.withTenant(context.tenantId, async (client) => {
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: opts.commit ? 'one_time_entries.import_committed' : 'one_time_entries.import_previewed',
+        entity: 'payroll_period',
+        entityId: periodId,
+        after: {
+          periodId,
+          fileSha256,
+          sheet: chosenSheet,
+          rows: rows.length,
+          created: opts.commit ? created : 0,
+          plannedCreate,
+          alreadyExists: counts.entriesAlreadyExists,
+          duplicateInFile: duplicateInFileCount,
+          failed: counts.entriesFailed,
+          skippedBlankRows: counts.skippedBlankRows,
+        },
+      });
+    });
+
+    return {
+      status: opts.commit ? 'COMMITTED' : 'PREVIEWED',
+      periodId,
+      sheet: { name: chosenSheet, headerRow: parsedSafe.headerRow },
+      fileSha256,
+      counts,
+      rows,
+    };
   }
 }
 
