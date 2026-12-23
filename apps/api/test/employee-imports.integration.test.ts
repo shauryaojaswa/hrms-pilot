@@ -337,6 +337,59 @@ describe('the onboarding workbook import', () => {
     expect(commit.status).toBe(403);
   });
 
+  it('refuses an attendance workbook by naming the attendance endpoint', async () => {
+    // A sheet whose header row is a month of dates is attendance, not employees.
+    const dates = ['Emp Code', 'Name', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07'];
+    const attendance = await writeXlsxFile(
+      [dates, ['ATT-1', 'Attendance Person', 'P', 'P', 'P', 'P', 'P', 'P', 'P']],
+      { sheet: 'Attendance Dec' },
+    ).toBuffer();
+    const res = await call('/v1/employee-imports', {
+      method: 'POST',
+      raw: attendance,
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      headers: { 'x-file-name': 'attendance.xlsx' },
+    });
+    expect(res.status, JSON.stringify(res.json)).toBe(400);
+    expect(String(res.json?.message ?? '')).toMatch(/attendance/i);
+    expect(String(res.json?.message ?? '')).toMatch(/\/v1\/attendance\//);
+  });
+
+  it('matches a person by PAN, UAN or name+DOB+father, and never merges', async () => {
+    const file = await workbook([
+      // IMP-1 exists: its PAN, its UAN and its person are already here.
+      row({ code: 'NEW-A', name: 'Different Name', dob: '1980-01-01', doj: '2024-04-01', pan: 'ABCDE1234F' }),
+      row({ code: 'NEW-B', name: 'Another Name', dob: '1980-01-01', doj: '2024-04-01', uan: '123456789012' }),
+      row({ code: 'NEW-C', name: 'Asha Rao', father: 'Rao Sr', dob: '1990-01-01', doj: '2024-04-01' }),
+      // The same UAN on two rows with different names: both are kept and
+      // both are reported, never merged.
+      row({ code: 'NEW-D', name: 'Dup One', dob: '1985-01-01', doj: '2024-04-01', uan: '555666777888' }),
+      row({ code: 'NEW-E', name: 'Dup Two', dob: '1985-01-01', doj: '2024-04-01', uan: '555666777888' }),
+    ]);
+    const res = await call(
+      `/v1/employee-imports?mappings=${encodeURIComponent(JSON.stringify({ locationId: locationA }))}`,
+      {
+        method: 'POST',
+        raw: file,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+    );
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const byCode = new Map<string, any>(res.json.rows.map((r: any) => [r.employeeCode, r]));
+    expect(byCode.get('NEW-A').outcome).toBe('NEEDS_DECISION');
+    expect(byCode.get('NEW-A').reason).toBe('MATCHES_EXISTING_BY_PAN');
+    expect(byCode.get('NEW-B').reason).toBe('MATCHES_EXISTING_BY_UAN');
+    expect(byCode.get('NEW-C').reason).toBe('NEAR_MATCH_NAME_DOB_FATHER');
+    expect(byCode.get('NEW-D').reason).toBe('DUPLICATE_UAN');
+    expect(byCode.get('NEW-E').reason).toBe('DUPLICATE_UAN');
+    // Nothing was created by a preview.
+    const count = await owner.query(
+      `SELECT count(*)::int AS c FROM employees WHERE tenant_id = $1 AND employee_code IN ('NEW-A','NEW-B','NEW-C','NEW-D','NEW-E')`,
+      [tenantA],
+    );
+    expect(count.rows[0].c).toBe(0);
+  });
+
   it('exports a real workbook whose cells cannot run', async () => {
     const rows = await call(`/v1/employee-imports/${importId}/rows.xlsx`, { roles: ['hr.view'] });
     expect(rows.status).toBe(200);

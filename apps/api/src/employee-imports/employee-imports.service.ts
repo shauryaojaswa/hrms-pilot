@@ -95,6 +95,22 @@ interface ExistingEmployee {
   employment_type: string | null;
 }
 
+/**
+ * The tenant's employees, in the shapes an incoming row is matched against.
+ *
+ * Identity is code first; then PAN, then UAN; then the name + date of birth +
+ * father's name. A match on any of the later keys is never a merge - it is a
+ * NEEDS_DECISION, because only a person can say whether it is the same human.
+ * The encrypted identifiers are decrypted in memory for this comparison; they
+ * are never stored or returned in the clear.
+ */
+interface ExistingDirectory {
+  byCode: Map<string, ExistingEmployee>;
+  byPan: Map<string, string>;
+  byUan: Map<string, string>;
+  byNearMatch: Map<string, string>;
+}
+
 @Injectable()
 export class EmployeeImportsService {
   constructor(
@@ -131,6 +147,21 @@ export class EmployeeImportsService {
     const fileSha256 = createHash('sha256').update(workbook).digest('hex');
 
     return this.db.withTenant(context.tenantId, async (client) => {
+      // An attendance workbook is not an employee workbook. Refusing it here,
+      // by name of the endpoint that owns it, is better than staging zero rows
+      // and telling the operator the file was fine.
+      const employeeRows = parsed.sheets
+        .filter((sheet) => sheet.kind === 'EMPLOYEE' || sheet.kind === 'APPRENTICE')
+        .reduce((total, sheet) => total + sheet.rows.length, 0);
+      if (employeeRows === 0) {
+        const hasAttendance = parsed.sheets.some((sheet) => sheet.kind === 'ATTENDANCE');
+        throw new BadRequestException(
+          hasAttendance
+            ? 'the workbook holds no employee rows: attendance sheets belong to POST /v1/attendance/import/xlsx'
+            : 'the workbook holds no employee rows',
+        );
+      }
+
       // A sheet with data rows must say where its people work: a preview that
       // could never be committed is a lie.
       for (const sheet of parsed.sheets) {
@@ -143,10 +174,7 @@ export class EmployeeImportsService {
         }
       }
 
-      const codes = parsed.sheets
-        .flatMap((sheet) => sheet.rows.map((row) => row.employeeCode))
-        .filter((code): code is string => Boolean(code));
-      const existing = await this.existingByCode(client, context.tenantId, codes);
+      const existing = await this.existingDirectory(client, context.tenantId);
 
       const staged: StagedRow[] = [];
       const issues: OnboardingIssue[] = [...parsed.issues];
@@ -263,7 +291,7 @@ export class EmployeeImportsService {
     sheet: ParsedSheet,
     row: ParsedEmployeeRow,
     mapping: SheetMapping,
-    existing: Map<string, ExistingEmployee>,
+    existing: ExistingDirectory,
     codeIsDuplicated: boolean,
     seen: Set<string>,
   ): { row: StagedRow; aadhaarIssue: OnboardingIssue | null } {
@@ -290,6 +318,17 @@ export class EmployeeImportsService {
     }
     if (!row.fullName) {
       return { row: { ...base, outcome: 'REJECT', reason: 'NAME_MISSING', data: {} }, aadhaarIssue: null };
+    }
+    // A UAN, PF account or ESIC number shared by two rows with different
+    // names is a decision, never a merge (the parser reported it on both).
+    const duplicateIdentifier = row.issues.find((issue) =>
+      issue.code.startsWith('DUPLICATE_'),
+    );
+    if (duplicateIdentifier) {
+      return {
+        row: { ...base, outcome: 'NEEDS_DECISION', reason: duplicateIdentifier.code, data: {} },
+        aadhaarIssue: null,
+      };
     }
     if (codeIsDuplicated || seen.has(row.employeeCode)) {
       seen.add(row.employeeCode);
@@ -369,8 +408,23 @@ export class EmployeeImportsService {
       },
     };
 
-    const before = existing.get(row.employeeCode);
-    if (!before) return { row: { ...base, outcome: 'CREATE', reason: null, data }, aadhaarIssue };
+    const before = existing.byCode.get(row.employeeCode);
+    if (!before) {
+      // No code match. A PAN, a UAN, or the name + date of birth + father's
+      // name may still point at somebody already here: that is a decision for
+      // a person, never an automatic merge and never a second employee.
+      if (row.pan && existing.byPan.has(row.pan)) {
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_PAN', data }, aadhaarIssue };
+      }
+      if (row.uan && existing.byUan.has(row.uan)) {
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_UAN', data }, aadhaarIssue };
+      }
+      const near = nearMatchKey(row.fullName, row.dateOfBirth, row.fatherName);
+      if (near && existing.byNearMatch.has(near)) {
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'NEAR_MATCH_NAME_DOB_FATHER', data }, aadhaarIssue };
+      }
+      return { row: { ...base, outcome: 'CREATE', reason: null, data }, aadhaarIssue };
+    }
 
     // The employee exists. Only EMPTY fields are filled; a value that differs
     // from one a human already set is a decision, never an overwrite.
@@ -414,21 +468,34 @@ export class EmployeeImportsService {
     return { row: { ...base, outcome: 'UNCHANGED', reason: null, data }, aadhaarIssue };
   }
 
-  private async existingByCode(
+  private async existingDirectory(
     client: pg.PoolClient,
     tenantId: string,
-    codes: string[],
-  ): Promise<Map<string, ExistingEmployee>> {
-    if (codes.length === 0) return new Map();
+  ): Promise<ExistingDirectory> {
     const rows = await client.query<ExistingEmployee>(
       `SELECT id, employee_code, full_name, father_name, mobile, email,
               date_of_birth::text AS date_of_birth, gender, date_of_joining::text AS date_of_joining,
               location_id, pan, uan, esic_ip_number, pf_account_number, employment_type
          FROM employees
-        WHERE tenant_id = $1 AND employee_code = ANY($2::text[])`,
-      [tenantId, codes],
+        WHERE tenant_id = $1`,
+      [tenantId],
     );
-    return new Map(rows.rows.map((row) => [row.employee_code, row]));
+    const directory: ExistingDirectory = {
+      byCode: new Map(),
+      byPan: new Map(),
+      byUan: new Map(),
+      byNearMatch: new Map(),
+    };
+    for (const row of rows.rows) {
+      directory.byCode.set(row.employee_code, row);
+      const pan = decryptIdentifierSafe(row.pan);
+      if (pan) directory.byPan.set(pan, row.employee_code);
+      const uan = decryptIdentifierSafe(row.uan);
+      if (uan) directory.byUan.set(uan, row.employee_code);
+      const near = nearMatchKey(row.full_name, row.date_of_birth, row.father_name);
+      if (near) directory.byNearMatch.set(near, row.employee_code);
+    }
+    return directory;
   }
 
   // ------------------------------------------------------------------
@@ -716,6 +783,24 @@ function sheetMapping(mappings: Mappings, sheetName: string): SheetMapping {
 
 function encrypt(value: string | null): string | null {
   return value ? encryptIdentifier(value) : null;
+}
+
+/**
+ * The key a "this looks like the same person" match is made on.
+ *
+ * Name and date of birth are required - a name alone matches half a company -
+ * and the father's name joins them when the file has it. A match on this key
+ * is only ever a NEEDS_DECISION.
+ */
+function nearMatchKey(
+  fullName: string | null,
+  dateOfBirth: string | null,
+  fatherName: string | null,
+): string | null {
+  if (!fullName || !dateOfBirth) return null;
+  const name = fullName.trim().toLowerCase().replace(/\s+/g, ' ');
+  const father = (fatherName ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return `${name}|${dateOfBirth}|${father}`;
 }
 
 /** The address the row carries, in the shape employees.address expects. */
