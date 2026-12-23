@@ -448,17 +448,22 @@ export class EmployeesService {
     if (required) {
       if (typeof body.employeeCode !== 'string' || body.employeeCode.trim().length === 0) throw new ValidationError('employeeCode is required');
       if (typeof body.fullName !== 'string' || body.fullName.trim().length === 0) throw new ValidationError('fullName is required');
-      if (!isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth must be a YYYY-MM-DD date');
-      if (!['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
+      // A draft may be saved with nothing but a name. Every other field is
+      // optional and nullable, and is only validated when it is actually given.
+      if (body.dateOfBirth !== undefined && body.dateOfBirth !== null && !isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth must be a YYYY-MM-DD date');
+      if (body.gender !== undefined && body.gender !== null && !['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
+      // dateOfJoining stays required: payroll needs it, and the column is NOT
+      // NULL. A draft may omit the date of birth, gender or location, never the
+      // date the employment began.
       if (!isDateString(body.dateOfJoining)) throw new ValidationError('dateOfJoining must be a YYYY-MM-DD date');
-      if (!isUuid(body.locationId)) throw new ValidationError('locationId must be a uuid');
+      if (body.locationId !== undefined && body.locationId !== null && !isUuid(body.locationId)) throw new ValidationError('locationId must be a uuid');
     } else {
       if (body.employeeCode !== undefined && (typeof body.employeeCode !== 'string' || body.employeeCode.trim().length === 0)) throw new ValidationError('employeeCode invalid');
       if (body.fullName !== undefined && (typeof body.fullName !== 'string' || body.fullName.trim().length === 0)) throw new ValidationError('fullName invalid');
-      if (body.dateOfBirth !== undefined && !isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth invalid');
-      if (body.gender !== undefined && !['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
-      if (body.dateOfJoining !== undefined && !isDateString(body.dateOfJoining)) throw new ValidationError('dateOfJoining invalid');
-      if (body.locationId !== undefined && !isUuid(body.locationId)) throw new ValidationError('locationId invalid');
+      if (body.dateOfBirth !== undefined && body.dateOfBirth !== null && !isDateString(body.dateOfBirth)) throw new ValidationError('dateOfBirth invalid');
+      if (body.gender !== undefined && body.gender !== null && !['MALE','FEMALE','OTHER'].includes(body.gender)) throw new ValidationError('gender invalid');
+      if (body.dateOfJoining !== undefined && (body.dateOfJoining === null || !isDateString(body.dateOfJoining))) throw new ValidationError('dateOfJoining invalid');
+      if (body.locationId !== undefined && body.locationId !== null && !isUuid(body.locationId)) throw new ValidationError('locationId invalid');
       if (body.departmentId !== undefined && body.departmentId !== null && !isUuid(body.departmentId)) throw new ValidationError('departmentId invalid');
       if (body.designationId !== undefined && body.designationId !== null && !isUuid(body.designationId)) throw new ValidationError('designationId invalid');
       if (body.dateOfExit !== undefined && body.dateOfExit !== null && !isDateString(body.dateOfExit)) throw new ValidationError('dateOfExit invalid');

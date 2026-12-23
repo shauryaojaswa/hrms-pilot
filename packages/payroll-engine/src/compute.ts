@@ -790,6 +790,20 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     pack: ptPack,
   });
   lines.push(...pt.lines);
+  if (pt.missingInput !== null) {
+    // The pack NEEDS a datum this employee does not have (Maharashtra splits PT
+    // by gender, Karnataka exempts at 60+). Charging the default slab would be
+    // a guess about a real person's tax, so the run is refused instead.
+    exceptions.push({
+      code: 'PT_INPUT_MISSING',
+      severity: 'BLOCKER',
+      message:
+        `Professional tax in this state needs the employee's ${
+          pt.missingInput === 'GENDER' ? 'gender' : 'date of birth'
+        } and the employee master does not carry it. ` +
+        'Complete the master data before approving the run - the engine will not guess a slab.',
+    });
+  }
   if (pt.variantFallback) {
     exceptions.push({
       code: 'PT_VARIANT_FALLBACK',

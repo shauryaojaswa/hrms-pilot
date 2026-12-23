@@ -259,7 +259,12 @@ export interface EmployeeSnapshot {
   pt: {
     exempt: boolean;
     exemptReason?: string;
-    gender: 'MALE' | 'FEMALE' | 'OTHER';
+    /**
+     * Null when the master data does not carry it. A state pack that needs it
+     * (Maharashtra splits PT by gender, Karnataka exempts at 60+) then REFUSES
+     * the run instead of guessing a slab - see `PT_INPUT_MISSING`.
+     */
+    gender: 'MALE' | 'FEMALE' | 'OTHER' | null;
     ageYears: number | null;
   };
   lwf: { exempt: boolean; /** Managerial/supervisory staff — several states exclude them above a wage threshold. */ supervisory: boolean };

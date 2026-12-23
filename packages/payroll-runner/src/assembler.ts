@@ -65,14 +65,15 @@ interface LeaveBalanceRow {
 interface EmployeeRow {
   id: string;
   employee_code: string;
-  date_of_birth: string;
-  gender: 'MALE' | 'FEMALE' | 'OTHER';
+  /** Null once the master allows a draft employee without a date of birth. */
+  date_of_birth: string | null;
+  gender: 'MALE' | 'FEMALE' | 'OTHER' | null;
   date_of_joining: string;
   date_of_exit: string | null;
   statutory_flags: Record<string, unknown>;
-  state_code: string;
+  state_code: string | null;
   local_body: string | null;
-  location_id: string;
+  location_id: string | null;
   tenant_id: string;
 }
 
@@ -150,9 +151,16 @@ interface LoanInstalmentRow {
   total_paisa: string;
 }
 
-export function ageInYears(dateOfBirth: string, asOf: string): number {
+export function ageInYears(dateOfBirth: string | null, asOf: string): number | null {
+  // A missing date of birth must stay missing. Turning it into `NaN` (which is
+  // what `new Date('nullT00:00:00Z')` used to produce) defeats every
+  // `ageYears === null` guard in the engine, and a Karnataka employee of
+  // unknown age would silently be charged the tax a senior citizen is exempt
+  // from.
+  if (dateOfBirth === null || dateOfBirth === undefined || dateOfBirth === '') return null;
   const birth = new Date(`${dateOfBirth}T00:00:00Z`);
   const end = new Date(`${asOf}T00:00:00Z`);
+  if (Number.isNaN(birth.getTime()) || Number.isNaN(end.getTime())) return null;
   let age = end.getUTCFullYear() - birth.getUTCFullYear();
   const monthDelta = end.getUTCMonth() - birth.getUTCMonth();
   if (monthDelta < 0 || (monthDelta === 0 && end.getUTCDate() < birth.getUTCDate())) {
@@ -250,15 +258,44 @@ export async function assembleSnapshots(
             e.date_of_exit, e.statutory_flags, l.state_code, l.local_body,
             l.id AS location_id, e.tenant_id
        FROM employees e
-       JOIN work_locations l
+       LEFT JOIN work_locations l
          ON l.tenant_id = e.tenant_id AND l.id = e.location_id
       WHERE e.id = ANY($1::uuid[])
       ORDER BY e.employee_code`,
     [employeeIds],
   );
-  if (employees.rows.length === 0) return [];
 
-  const ids = employees.rows.map((row) => row.id);
+  // An INNER JOIN used to drop an employee with no work location SILENTLY: no
+  // snapshot, no line, no statement, no net pay and no error. A run that pays
+  // fewer people than it was asked to is the worst kind of quiet, so the
+  // assembler now refuses and names who is missing and why.
+  const assembledIds = new Set(employees.rows.map((row) => row.id));
+  const unknown = [...new Set(employeeIds)].filter((id) => !assembledIds.has(id));
+  const withoutLocation = employees.rows.filter(
+    (row) => row.location_id === null || row.state_code === null,
+  );
+  if (unknown.length > 0 || withoutLocation.length > 0) {
+    const parts: string[] = [];
+    if (unknown.length > 0) {
+      parts.push(`${unknown.length} employee id(s) match no employee of this tenant`);
+    }
+    if (withoutLocation.length > 0) {
+      parts.push(
+        `these employees have no work location, so their statutory state is unknown: ${withoutLocation
+          .map((row) => row.employee_code)
+          .join(', ')}`,
+      );
+    }
+    throw new PayrollInputError(
+      `the run cannot be assembled: ${parts.join('; ')}. Give every employee a work location before running payroll.`,
+    );
+  }
+
+  // Every row from here on has a work location: the check above refused the
+  // run otherwise, and the type says so.
+  const rows = employees.rows as Array<EmployeeRow & { location_id: string; state_code: string }>;
+
+  const ids = rows.map((row) => row.id);
   const salaryVersions = await client.query<SalaryVersionRow>(
     `SELECT employee_id, structure_id, ctc_paisa, components, valid_from, valid_to
        FROM employee_salary_versions
@@ -277,7 +314,7 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
-  const locationIds = [...new Set(employees.rows.map((row) => row.location_id))];
+  const locationIds = [...new Set(rows.map((row) => row.location_id))];
 
   const rosters = await client.query<RosterRow>(
     `SELECT employee_id, location_id, effective_from, effective_to, weekly_offs
@@ -286,7 +323,7 @@ export async function assembleSnapshots(
         AND (employee_id = ANY($2::uuid[]) OR location_id = ANY($3::uuid[]))
         AND effective_from <= $4::date
         AND (effective_to IS NULL OR effective_to >= $5::date)`,
-    [employees.rows[0]!.tenant_id, ids, locationIds, period.periodEnd, period.periodStart],
+    [rows[0]!.tenant_id, ids, locationIds, period.periodEnd, period.periodStart],
   );
 
   // The tenant's holiday calendar. A public holiday the sheet does not carry
@@ -300,7 +337,7 @@ export async function assembleSnapshots(
        FROM holidays
       WHERE tenant_id = $1
         AND holiday_date BETWEEN $2 AND $3`,
-    [employees.rows[0]!.tenant_id, period.periodStart, period.periodEnd],
+    [rows[0]!.tenant_id, period.periodStart, period.periodEnd],
   );
 
   const tdsDeclarations = await client.query<TdsDeclarationRow>(
@@ -378,7 +415,7 @@ export async function assembleSnapshots(
               OR (ll.reference_type = 'ENCASHMENT' AND ll.day_date <= $3::date)
             )
           GROUP BY ll.employee_id`,
-        [ids, employees.rows[0]!.tenant_id, period.periodEnd],
+        [ids, rows[0]!.tenant_id, period.periodEnd],
       )
     : { rows: [] as LeaveBalanceRow[] };
 
@@ -471,7 +508,7 @@ export async function assembleSnapshots(
   }
 
   const assembled: EmployeeSnapshot[] = [];
-  for (const employee of employees.rows) {
+  for (const employee of rows) {
     const versions = versionsByEmployee.get(employee.id) ?? [];
     if (versions.length === 0) {
       throw new PayrollInputError(
@@ -674,7 +711,7 @@ export async function assembleSnapshots(
         exemptReason:
           typeof flags.ptExemptReason === 'string' ? flags.ptExemptReason : undefined,
         gender: employee.gender,
-        ageYears: ageInYears(String(employee.date_of_birth), period.periodEnd),
+        ageYears: ageInYears(employee.date_of_birth, period.periodEnd),
       },
       lwf: {
         exempt: flags.lwfExempt === true,

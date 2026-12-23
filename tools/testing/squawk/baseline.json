@@ -1420,5 +1420,23 @@
     "line": 23,
     "rule_name": "prefer-bigint-over-int",
     "message": "using 32-bit integer fields can result in hitting the max `int` limit"
+  },
+  {
+    "file": "db/migrations/0079_employee_nullable_payroll_fields.sql",
+    "line": 33,
+    "rule_name": "ban-drop-not-null",
+    "message": "dropping a `not null` constraint may break existing clients"
+  },
+  {
+    "file": "db/migrations/0079_employee_nullable_payroll_fields.sql",
+    "line": 34,
+    "rule_name": "ban-drop-not-null",
+    "message": "dropping a `not null` constraint may break existing clients"
+  },
+  {
+    "file": "db/migrations/0079_employee_nullable_payroll_fields.sql",
+    "line": 35,
+    "rule_name": "ban-drop-not-null",
+    "message": "dropping a `not null` constraint may break existing clients"
   }
 ]

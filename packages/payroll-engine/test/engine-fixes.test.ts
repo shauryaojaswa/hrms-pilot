@@ -134,20 +134,46 @@ describe('PT — variant fallback never under-charges', () => {
     expect(female.exceptions.some((e) => e.code === 'PT_VARIANT_FALLBACK')).toBe(false);
   });
 
-  it('charges an unknown-age Karnataka employee (conservative default)', () => {
+  it('refuses an unknown-age Karnataka employee instead of guessing a slab', () => {
+    // The earlier version of this test asserted the conservative default: an
+    // employee with no date of birth was charged the under-60 slab. That was
+    // deliberately changed. Karnataka exempts a senior citizen at 60+, so the
+    // engine cannot know which slab applies without the date of birth, and
+    // charging the wrong one is a guess about a real person's tax. The run is
+    // refused with a BLOCKER instead.
     const karnataka = compute({
       state: 'KA',
       pt: { exempt: false, gender: 'MALE', ageYears: null },
     });
-    // Gross ₹24,000 < ₹25,000 → nil slab, but the fallback must not zero a
-    // chargeable slab: this asserts the variant resolves rather than escaping.
     expect(amountOf(karnataka, 'PT')).toBe(0n);
+    expect(
+      karnataka.exceptions.some((e) => e.code === 'PT_INPUT_MISSING' && e.severity === 'BLOCKER'),
+      'a missing date of birth must block the run',
+    ).toBe(true);
+    expect(karnataka.exceptions.some((e) => e.code === 'PT_VARIANT_FALLBACK')).toBe(false);
+
     const above = compute({
       state: 'KA',
       monthly: { BASIC: R('26000'), SPECIAL_ALLOWANCE: R('9000') },
       pt: { exempt: false, gender: 'MALE', ageYears: null },
     });
-    expect(amountOf(above, 'PT')).toBe(R('200'));
+    expect(amountOf(above, 'PT')).toBe(0n);
+    expect(
+      above.exceptions.some((e) => e.code === 'PT_INPUT_MISSING' && e.severity === 'BLOCKER'),
+    ).toBe(true);
+  });
+
+  it('refuses a Maharashtra employee with no gender on record', () => {
+    const mh = compute({
+      state: 'MH',
+      pt: { exempt: false, gender: null, ageYears: 30 },
+    });
+    expect(amountOf(mh, 'PT')).toBe(0n);
+    expect(
+      mh.exceptions.some((e) => e.code === 'PT_INPUT_MISSING' && e.severity === 'BLOCKER'),
+      'a missing gender must block the run where the pack is gender-split',
+    ).toBe(true);
+    expect(mh.exceptions.some((e) => e.code === 'PT_VARIANT_FALLBACK')).toBe(false);
   });
 });
 

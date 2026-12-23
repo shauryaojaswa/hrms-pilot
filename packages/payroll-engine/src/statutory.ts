@@ -300,7 +300,7 @@ export interface PtInput {
   statutoryWagesPaise: Paise;
   exempt: boolean;
   exemptReason?: string;
-  gender: 'MALE' | 'FEMALE' | 'OTHER';
+  gender: 'MALE' | 'FEMALE' | 'OTHER' | null;
   ageYears: number | null;
   /** Calendar month of the period (1-12) — decides whether the charge falls here. */
   month: number;
@@ -316,31 +316,58 @@ export interface PtResult {
   slabInputPaise: Paise;
   /** True when no variant matched the employee's gender/age and a fallback was applied. */
   variantFallback: boolean;
+  /**
+   * Set when the pack needed a datum the employee does not have, so no variant
+   * could be chosen honestly. The caller must REFUSE (a BLOCKER), never charge
+   * a guessed slab.
+   */
+  missingInput: 'GENDER' | 'AGE' | null;
 }
 
 interface VariantSelection {
   variant: PtVariant | null;
   /** false → the pack had no variant matching gender/age and a fallback was used. */
   matched: boolean;
+  /** A variant would have matched if this datum were known. */
+  missingInput: 'GENDER' | 'AGE' | null;
 }
 
 function selectVariant(variants: readonly PtVariant[], input: PtInput): VariantSelection {
+  let missing: 'GENDER' | 'AGE' | null = null;
   for (const variant of variants) {
-    if (variant.gender !== null && variant.gender !== input.gender) continue;
-    if (variant.ageMinYears !== null && (input.ageYears === null || input.ageYears < variant.ageMinYears)) continue;
-    if (variant.ageMaxYears !== null && (input.ageYears === null || input.ageYears >= variant.ageMaxYears)) continue;
-    return { variant, matched: true };
+    if (variant.gender !== null && variant.gender !== input.gender) {
+      if (input.gender === null) missing = 'GENDER';
+      continue;
+    }
+    if (variant.ageMinYears !== null && (input.ageYears === null || input.ageYears < variant.ageMinYears)) {
+      if (input.ageYears === null) missing = missing ?? 'AGE';
+      continue;
+    }
+    if (variant.ageMaxYears !== null && (input.ageYears === null || input.ageYears >= variant.ageMaxYears)) {
+      if (input.ageYears === null) missing = missing ?? 'AGE';
+      continue;
+    }
+    return { variant, matched: true, missingInput: null };
   }
-  // No variant matched this employee's gender/age. Returning "no PT" here would
-  // silently UNDER-charge — a Maharashtra employee recorded as OTHER, or a
-  // Karnataka employee of unknown age, would escape the tax completely. Fall
-  // back to the pack's default variant (highest rate in practice) and flag it
-  // so payroll can correct the master data.
+  // Nothing matched, and there are two very different reasons.
+  //
+  //  1. The employee is MISSING a datum this pack needs - a Maharashtra
+  //     employee with no gender, a Karnataka employee with no date of birth.
+  //     Charging the default variant would be a guess about a real person's
+  //     tax, so the answer is "no variant" and the caller refuses the run.
+  //
+  //  2. The data is complete and simply matches nothing (an employee recorded
+  //     as OTHER in a gendered pack). Returning "no PT" there would silently
+  //     UNDER-charge, so the pack's default variant is applied and flagged for
+  //     payroll to correct the master data.
+  if (missing !== null) {
+    return { variant: null, matched: false, missingInput: missing };
+  }
   const catchAll = variants.find(
     (v) => v.gender === null && v.ageMinYears === null && v.ageMaxYears === null,
   );
   const fallback = catchAll ?? variants[0];
-  return { variant: fallback ?? null, matched: false };
+  return { variant: fallback ?? null, matched: false, missingInput: null };
 }
 
 export function computePt(input: PtInput): PtResult {
@@ -351,6 +378,7 @@ export function computePt(input: PtInput): PtResult {
       slabBasis: 'MONTHLY',
       slabInputPaise: ZERO,
       variantFallback: false,
+      missingInput: null,
       lines: [
         line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
           rule: 'PT.exempt',
@@ -369,12 +397,19 @@ export function computePt(input: PtInput): PtResult {
       slabBasis: 'MONTHLY',
       slabInputPaise: ZERO,
       variantFallback: false,
+      missingInput: selection.missingInput,
       lines: [
         line('PT', 'Professional Tax', 'INFORMATIONAL', ZERO, {
           rule: 'PT.noVariant',
           rulePack: packRef(input.pack),
           inputs: { gender: input.gender, ageYears: input.ageYears },
-          notes: ['No PT variant matches this employee — verify the pack covers this gender/age combination.'],
+          notes: [
+            selection.missingInput === null
+              ? 'No PT variant matches this employee — verify the pack covers this gender/age combination.'
+              : `No PT variant could be chosen: this pack needs the employee's ${
+                  selection.missingInput === 'GENDER' ? 'gender' : 'date of birth'
+                } and the master data does not carry it.`,
+          ],
         }),
       ],
     };
@@ -385,6 +420,7 @@ export function computePt(input: PtInput): PtResult {
       slabBasis: variant.slabBasis,
       slabInputPaise: ZERO,
       variantFallback: !selection.matched,
+      missingInput: null,
       lines: [],
     };
   }
@@ -428,6 +464,7 @@ export function computePt(input: PtInput): PtResult {
     slabBasis: variant.slabBasis,
     slabInputPaise: slabInput,
     variantFallback: !selection.matched,
+    missingInput: null,
     lines: [
       line('PT', 'Professional Tax', 'DEDUCTION', amount, {
         rule: 'PT.slab',
