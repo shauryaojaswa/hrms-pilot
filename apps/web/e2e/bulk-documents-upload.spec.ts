@@ -57,9 +57,19 @@ test('uploading a ZIP reports one upload and two rejections with reasons', async
   await expect(page.getByText('NO-SUCH-EMP__BANK_PROOF.pdf')).toBeVisible();
   await expect(page.getByText('BROKENNAME.pdf')).toBeVisible();
 
-  // Row for BLK-1 says UPLOADED; the unknown employee row is REJECTED with reason.
+  // Matched file: stored when S3 is configured, and refused honestly (never
+  // labelled UPLOADED) when it is not. The local dev environment and CI run
+  // Playwright without an S3 bucket; the vault's rule is that a document
+  // written nowhere is not a document.
+  const s3Configured = Boolean(process.env.S3_BUCKET || process.env.S3_BUCKET_NAME);
   const goodRow = table.locator('tr', { hasText: 'BLK-1__BANK_PROOF.pdf' });
-  await expect(goodRow.getByText('UPLOADED', { exact: true })).toBeVisible();
+  if (s3Configured) {
+    await expect(goodRow.getByText('UPLOADED', { exact: true })).toBeVisible();
+  } else {
+    await expect(goodRow.getByText('UPLOADED', { exact: true })).toHaveCount(0);
+    await expect(goodRow.getByText('REJECTED', { exact: true })).toBeVisible();
+    await expect(goodRow.getByText(/document store is not configured/)).toBeVisible();
+  }
   const badEmpRow = table.locator('tr', { hasText: 'NO-SUCH-EMP__BANK_PROOF.pdf' });
   await expect(badEmpRow.getByText('REJECTED', { exact: true })).toBeVisible();
   await expect(badEmpRow.getByText('EMPLOYEE_NOT_FOUND')).toBeVisible();

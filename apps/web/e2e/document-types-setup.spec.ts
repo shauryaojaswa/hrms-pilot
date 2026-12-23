@@ -30,7 +30,7 @@ test('adding a tenth document type in the UI and seeing it missing in the report
   await page.getByLabel('Document type code', { exact: true }).fill('POLICE_VERIFICATION');
   await page.getByLabel('Document type label', { exact: true }).fill('Police verification');
   await page.getByRole('button', { name: 'Add document type' }).click();
-  await expect(page.getByRole('cell', { name: 'POLICE_VERIFICATION' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'POLICE_VERIFICATION', exact: true })).toBeVisible();
 
   const requireToggle = page.getByRole('checkbox', { name: 'Require POLICE_VERIFICATION' });
   await expect(requireToggle).toBeEnabled();
@@ -41,5 +41,5 @@ test('adding a tenth document type in the UI and seeing it missing in the report
   await page.goto('/reports/documents');
   await page.getByLabel('Document type', { exact: true }).selectOption('POLICE_VERIFICATION');
   await expect(page.getByText('DOC-TEN-1', { exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText('Missing', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('tr', { hasText: 'DOC-TEN-1' }).getByText('Missing', { exact: true })).toBeVisible();
 });
