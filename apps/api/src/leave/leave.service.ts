@@ -23,6 +23,7 @@ import {
   ledgerKey,
   lopWeightFor,
   matchUploadEmployee,
+  parseDaysToHundredths,
   parseLeaveUploadRows,
   planLeaveUpload,
   uploadDebitKey,
@@ -458,11 +459,32 @@ export class LeaveService {
     const employeeId = body?.employeeId;
     const leaveTypeId = body?.leaveTypeId;
     const asOf = body?.asOfDate ?? new Date().toISOString().slice(0, 10);
+    // Opt-in: without it the accrual is exactly what it always was
+    // (annual_quota / 12 for a MONTHLY type). With it, the company's monthly
+    // credit rule decides each type's quantity.
+    const useCompanyRule = body?.useCompanyRule === true;
     return this.db.withTenant(context.tenantId, async (client) => {
+      // Serialise concurrent accruals for the same tenant and day.
+      //
+      // WHY: the existence check below is a read followed by a write. Two
+      // calls that both read "no row yet" would both post the same credit
+      // (defect 6.5). One transaction-scoped advisory lock per (tenant, day)
+      // makes the pair atomic; it is released at COMMIT/ROLLBACK. It is taken
+      // BEFORE any employee row lock, so it cannot deadlock with the employee
+      // locks taken below (or by the leave upload, which takes only those).
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('accrual:' || $1::text || ':' || $2::text, 0))`,
+        [context.tenantId, asOf],
+      );
       let typeQuery = `SELECT * FROM leave_types WHERE tenant_id=$1`;
       const params: any[] = [context.tenantId];
       if (leaveTypeId) { typeQuery += ` AND id=$2`; params.push(leaveTypeId); }
       const types = await client.query(typeQuery, params);
+      // The company rule, read in the same transaction as the credits it
+      // decides. Null when the caller did not ask for it.
+      const companyMonthly = useCompanyRule
+        ? await this.readMonthlyCredit(client, context.tenantId)
+        : null;
       // ORDER BY id: the employees are locked in this order below, and two
       // concurrent accruals that lock them in different orders would deadlock.
       let empQuery = `SELECT id, date_of_joining FROM employees WHERE tenant_id=$1`;
@@ -475,6 +497,9 @@ export class LeaveService {
       // They are counted, not hidden: a caller that asked for an accrual and
       // got nothing has to be able to see that the day was already credited.
       let skipped = 0;
+      // Credits not attempted because the leave type is not in the company
+      // rule: the rule credits ONLY the types it lists, and says so.
+      let skippedByRule = 0;
       for (const emp of emps.rows) {
         // LOCK the employee for the rest of the transaction.
         //
@@ -493,14 +518,29 @@ export class LeaveService {
         if (emp.date_of_joining === null) continue;
         for (const t of types.rows) {
           if (freqFilter && t.accrual_frequency !== freqFilter) continue;
-          if (!t.annual_quota) continue;
+          // Under the company rule the configured monthly amount is the
+          // quantity; a type the rule does not list is skipped, never
+          // defaulted to annual_quota / 12.
+          let ruleAmount: string | null = null;
+          if (companyMonthly) {
+            const configured = companyMonthly.get(String(t.code).toUpperCase());
+            if (configured === undefined) { skippedByRule++; continue; }
+            ruleAmount = configured;
+          } else if (!t.annual_quota) {
+            continue;
+          }
           const join = new Date(emp.date_of_joining);
           const asof = new Date(asOf);
           const serviceDays = Math.floor((asof.getTime() - join.getTime()) / 86400000);
           if (serviceDays < (t.min_service_days ?? 0)) continue;
-          let qty = Number(t.annual_quota);
-          if (t.accrual_frequency === 'MONTHLY') qty = qty / 12;
-          else if (t.accrual_frequency === 'QUARTERLY') qty = qty / 4;
+          let qty: number;
+          if (ruleAmount !== null) {
+            qty = Number(ruleAmount);
+          } else {
+            qty = Number(t.annual_quota);
+            if (t.accrual_frequency === 'MONTHLY') qty = qty / 12;
+            else if (t.accrual_frequency === 'QUARTERLY') qty = qty / 4;
+          }
           if (qty <= 0) continue;
           // Already credited for this employee, this leave type and this day?
           const already = await client.query(
@@ -528,9 +568,17 @@ export class LeaveService {
         action: 'leave.accrued',
         entity: 'leave_accrual',
         entityId: null,
-        after: { granted, skipped, frequency: freqFilter ?? null, leaveTypeId: leaveTypeId ?? null, employeeId: employeeId ?? null, asOf },
+        after: {
+          granted,
+          skipped,
+          frequency: freqFilter ?? null,
+          leaveTypeId: leaveTypeId ?? null,
+          employeeId: employeeId ?? null,
+          asOf,
+          ...(useCompanyRule ? { useCompanyRule: true, skippedByRule } : {}),
+        },
       });
-      return { granted, skipped };
+      return useCompanyRule ? { granted, skipped, skippedByRule } : { granted, skipped };
     });
   }
 
@@ -966,5 +1014,481 @@ export class LeaveService {
       }
     }
     return out;
+  }
+
+  // ───────────────────────── O8: opening balances + monthly credit ─────────────────────────
+
+  /** The key of the company's monthly leave credit rule in tenant_settings. */
+  private static readonly MONTHLY_CREDIT_KEY = 'leave_monthly_credit';
+
+  /**
+   * The exact hundredths of a day count from a request value, or null.
+   *
+   * A NUMBER is read through its decimal SPELLING, never by multiplying the
+   * float: 1.234 must be refused as "more than 2 decimals", and 0.1 * 100 is
+   * 10.000000000000002 in binary floating point while the string '0.1' is
+   * exactly 10 hundredths. The string parser enforces at most two decimals
+   * for both spellings.
+   */
+  private openingDaysHundredths(value: unknown): number | null {
+    if (typeof value === 'number' && Number.isFinite(value)) return parseDaysToHundredths(String(value));
+    if (typeof value === 'string') return parseDaysToHundredths(value);
+    return null;
+  }
+
+  /** The exact decimal string of a day count in hundredths ('1.25', '1'). */
+  private hundredthsToExactString(hundredths: number): string {
+    if (hundredths % 100 === 0) return String(hundredths / 100);
+    if (hundredths % 10 === 0) return (hundredths / 100).toFixed(1);
+    return (hundredths / 100).toFixed(2);
+  }
+
+  /**
+   * The tenant's monthly credit rule, keyed by upper-cased leave type code.
+   *
+   * The value is stored as `{ monthly: { PL: '1.25', CL: '1' } }` - decimal
+   * STRINGS so a day count is never re-read through a float. An absent rule is
+   * an empty map.
+   */
+  private async readMonthlyCredit(client: pg.PoolClient, tenantId: string): Promise<Map<string, string>> {
+    const r = await client.query<{ value: any }>(
+      `SELECT value FROM tenant_settings
+        WHERE tenant_id=$1 AND key=$2 AND recorded_until IS NULL
+        ORDER BY recorded_at DESC LIMIT 1`,
+      [tenantId, LeaveService.MONTHLY_CREDIT_KEY],
+    );
+    const out = new Map<string, string>();
+    const monthly = r.rows[0]?.value?.monthly;
+    if (monthly && typeof monthly === 'object' && !Array.isArray(monthly)) {
+      for (const [code, amount] of Object.entries(monthly as Record<string, unknown>)) {
+        if (typeof amount === 'string' || typeof amount === 'number') {
+          out.set(String(code).toUpperCase(), String(amount));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** GET /v1/leave/credit-policy - the company rule, `{}` when none is saved. */
+  async getCreditPolicy(context: TenantContext): Promise<unknown> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const r = await client.query<{ value: any }>(
+        `SELECT value FROM tenant_settings
+          WHERE tenant_id=$1 AND key=$2 AND recorded_until IS NULL
+          ORDER BY recorded_at DESC LIMIT 1`,
+        [context.tenantId, LeaveService.MONTHLY_CREDIT_KEY],
+      );
+      return { monthly: r.rows[0]?.value?.monthly ?? {} };
+    });
+  }
+
+  /**
+   * PUT /v1/leave/credit-policy - save the company's monthly credit rule.
+   *
+   * Every key must be a leave type code of THIS tenant (case-insensitive; the
+   * canonical code is stored) and every amount is a day count 0..99.99 in
+   * steps of 0.25. The setting is effective-dated like every tenant setting:
+   * the open row is closed and a new one is written, never edited in place.
+   */
+  async saveCreditPolicy(context: TenantContext, body: any): Promise<unknown> {
+    const monthly = body?.monthly;
+    if (!monthly || typeof monthly !== 'object' || Array.isArray(monthly)) {
+      throw new BadRequestException('monthly must be an object of leave type code -> day amount');
+    }
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const types = await client.query<{ code: string }>(
+        `SELECT code FROM leave_types WHERE tenant_id=$1`,
+        [context.tenantId],
+      );
+      const byLower = new Map(types.rows.map((t) => [t.code.toLowerCase(), t.code]));
+      const normalised: Record<string, string> = {};
+      for (const [rawCode, rawAmount] of Object.entries(monthly as Record<string, unknown>)) {
+        const code = byLower.get(String(rawCode).toLowerCase());
+        if (!code) throw new BadRequestException(`unknown leave type code "${rawCode}" in the monthly credit rule`);
+        if (normalised[code] !== undefined) {
+          throw new BadRequestException(`duplicate leave type code "${code}" in the monthly credit rule`);
+        }
+        const hundredths = this.openingDaysHundredths(rawAmount);
+        if (hundredths === null || hundredths < 0 || hundredths > 9999 || hundredths % 25 !== 0) {
+          throw new BadRequestException(
+            `the monthly credit for "${code}" must be a day amount between 0 and 99.99 in steps of 0.25`,
+          );
+        }
+        normalised[code] = this.hundredthsToExactString(hundredths);
+      }
+      await client.query(
+        `UPDATE tenant_settings
+            SET recorded_until = now(),
+                valid_to = CASE WHEN valid_from < CURRENT_DATE THEN CURRENT_DATE - 1 ELSE valid_from END
+          WHERE tenant_id=$1 AND key=$2 AND recorded_until IS NULL`,
+        [context.tenantId, LeaveService.MONTHLY_CREDIT_KEY],
+      );
+      await client.query(
+        `INSERT INTO tenant_settings (tenant_id, key, value, valid_from, valid_to, recorded_at, created_by)
+         VALUES ($1, $2, $3::jsonb, CURRENT_DATE, NULL, clock_timestamp(), $4)`,
+        [context.tenantId, LeaveService.MONTHLY_CREDIT_KEY, JSON.stringify({ monthly: normalised }), context.userId],
+      );
+      // The audit row says which setting changed and how many entries it has -
+      // day counts and codes are configuration, not personal data.
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.credit_policy_saved',
+        entity: 'leave_credit_policy',
+        entityId: null,
+        after: { key: LeaveService.MONTHLY_CREDIT_KEY, entries: Object.keys(normalised).length },
+      });
+      return { monthly: normalised };
+    });
+  }
+
+  /**
+   * POST /v1/leave/opening-balances - stage an opening-balance import.
+   *
+   * Every item is validated BEFORE anything is written: an unknown employee
+   * code, an unknown leave type code, a bad day count or a duplicate
+   * employee+type refuses the whole batch (400) and stages nothing. A partly
+   * staged typo batch is worse than none.
+   */
+  async proposeOpeningBalances(context: TenantContext, body: any): Promise<unknown> {
+    const items = body?.items;
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new BadRequestException('items must be a non-empty list of { employeeCode, leaveTypeCode, days }');
+    }
+    if (items.length > 2000) throw new BadRequestException('one opening import carries at most 2000 items');
+    const note = typeof body?.note === 'string' && body.note.trim().length > 0 ? body.note.trim().slice(0, 500) : null;
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const employees = await client.query<{ id: string; employee_code: string }>(
+        `SELECT id, employee_code FROM employees WHERE tenant_id=$1`,
+        [context.tenantId],
+      );
+      const employeeByCode = new Map(
+        employees.rows.map((e) => [e.employee_code.trim().toLowerCase(), { id: e.id, code: e.employee_code }]),
+      );
+      const types = await client.query<{ id: string; code: string }>(
+        `SELECT id, code FROM leave_types WHERE tenant_id=$1`,
+        [context.tenantId],
+      );
+      const typeByCode = new Map(types.rows.map((t) => [t.code.toLowerCase(), t]));
+      const prepared: { rowIndex: number; employeeId: string; employeeCode: string; leaveTypeId: string; leaveTypeCode: string; days: string }[] = [];
+      const seen = new Set<string>();
+      items.forEach((item: any, index: number) => {
+        const itemNumber = index + 1;
+        const employeeCode = typeof item?.employeeCode === 'string' ? item.employeeCode.trim() : '';
+        const employee = employeeByCode.get(employeeCode.toLowerCase());
+        if (!employee) throw new BadRequestException(`unknown employeeCode at item index ${itemNumber}`);
+        const leaveTypeCode = typeof item?.leaveTypeCode === 'string' ? item.leaveTypeCode.trim() : '';
+        const leaveType = typeByCode.get(leaveTypeCode.toLowerCase());
+        if (!leaveType) throw new BadRequestException(`unknown leaveTypeCode at item index ${itemNumber}`);
+        const hundredths = this.openingDaysHundredths(item?.days);
+        // 999.99 is the ceiling of leave_ledger.qty numeric(5,2): a larger
+        // opening would fail at approval with a database error, not a 400.
+        if (hundredths === null || hundredths <= 0 || hundredths > 99999) {
+          throw new BadRequestException(`item ${itemNumber}: days must be a positive number with at most 2 decimals`);
+        }
+        const key = `${employee.id}|${leaveType.id}`;
+        if (seen.has(key)) {
+          throw new BadRequestException('duplicate employee and leave type in one opening import');
+        }
+        seen.add(key);
+        prepared.push({
+          rowIndex: itemNumber,
+          employeeId: employee.id,
+          employeeCode: employee.code,
+          leaveTypeId: leaveType.id,
+          leaveTypeCode: leaveType.code,
+          days: hundredthsToDecimalString(hundredths),
+        });
+      });
+      const batch = await client.query<{ id: string }>(
+        `INSERT INTO leave_opening_imports (tenant_id, note, proposed_by)
+         VALUES ($1, $2, $3) RETURNING id`,
+        [context.tenantId, note, context.userId],
+      );
+      const batchId = batch.rows[0]!.id;
+      await client.query(
+        `INSERT INTO leave_opening_import_rows (tenant_id, batch_id, row_index, employee_id, leave_type_id, days)
+         SELECT $1, $2, r.row_index, r.employee_id, r.leave_type_id, r.days::numeric
+           FROM unnest($3::bigint[], $4::uuid[], $5::uuid[], $6::text[])
+             AS r(row_index, employee_id, leave_type_id, days)`,
+        [
+          context.tenantId,
+          batchId,
+          prepared.map((p) => p.rowIndex),
+          prepared.map((p) => p.employeeId),
+          prepared.map((p) => p.leaveTypeId),
+          prepared.map((p) => p.days),
+        ],
+      );
+      // The audit row names the batch and its size - never an employee code.
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.opening_balances_proposed',
+        entity: 'leave_opening_import',
+        entityId: batchId,
+        after: { batchId, count: prepared.length },
+      });
+      return {
+        batchId,
+        status: 'PENDING',
+        count: prepared.length,
+        items: prepared.map((p) => ({
+          employeeCode: p.employeeCode,
+          leaveTypeCode: p.leaveTypeCode,
+          days: p.days,
+        })),
+      };
+    });
+  }
+
+  /** GET /v1/leave/opening-balances - the tenant's batches with their outcome counts. */
+  async listOpeningImports(context: TenantContext): Promise<unknown> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const r = await client.query(
+        `SELECT b.id, b.status, b.note, b.proposed_by, b.proposed_at, b.decided_by, b.decided_at, b.created_at,
+                (SELECT count(*) FROM leave_opening_import_rows x
+                  WHERE x.tenant_id=b.tenant_id AND x.batch_id=b.id) AS row_count,
+                (SELECT count(*) FROM leave_opening_import_rows x
+                  WHERE x.tenant_id=b.tenant_id AND x.batch_id=b.id AND x.result='CREDITED') AS credited_count,
+                (SELECT count(*) FROM leave_opening_import_rows x
+                  WHERE x.tenant_id=b.tenant_id AND x.batch_id=b.id AND x.result='ALREADY_OPENING') AS skipped_existing
+           FROM leave_opening_imports b
+          WHERE b.tenant_id=$1
+          ORDER BY b.proposed_at DESC, b.id`,
+        [context.tenantId],
+      );
+      return r.rows.map((row: any) => ({
+        ...row,
+        row_count: Number(row.row_count),
+        credited_count: Number(row.credited_count),
+        skipped_existing: Number(row.skipped_existing),
+      }));
+    });
+  }
+
+  /** GET /v1/leave/opening-balances/:id - one batch with its rows. */
+  async getOpeningImport(context: TenantContext, id: string): Promise<unknown> {
+    if (!isUuid(id)) throw new BadRequestException('id must be uuid');
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const b = await client.query(
+        `SELECT * FROM leave_opening_imports WHERE tenant_id=$1 AND id=$2`,
+        [context.tenantId, id],
+      );
+      if (!b.rows[0]) throw new NotFoundException('opening balance import not found');
+      const rows = await client.query(
+        `SELECT r.id, r.row_index, r.employee_id, e.employee_code,
+                r.leave_type_id, lt.code AS leave_type_code, r.days, r.result
+           FROM leave_opening_import_rows r
+           JOIN employees e ON e.tenant_id=r.tenant_id AND e.id=r.employee_id
+           JOIN leave_types lt ON lt.tenant_id=r.tenant_id AND lt.id=r.leave_type_id
+          WHERE r.tenant_id=$1 AND r.batch_id=$2
+          ORDER BY r.row_index`,
+        [context.tenantId, id],
+      );
+      return {
+        ...b.rows[0],
+        rows: rows.rows.map((row: any) => ({
+          ...row,
+          row_index: Number(row.row_index),
+          days: Number(row.days),
+        })),
+      };
+    });
+  }
+
+  /**
+   * POST /v1/leave/opening-balances/:id/approve - post the batch's credits.
+   *
+   * Everything happens in ONE transaction under a row lock on the batch, so
+   * two approvers cannot both see PENDING. The maker-checker rule is checked
+   * inside that transaction: the proposer cannot approve their own batch, and
+   * the exception rolls back without changing anything.
+   *
+   * One opening balance per employee and leave type, EVER: before each credit
+   * an advisory transaction lock on (tenant, employee, type) is taken (in a
+   * deterministic order, so batches cannot deadlock) and the ledger is asked
+   * whether an OPENING_BALANCE row already exists. Two different pending
+   * batches approved at the same moment therefore still credit each row once;
+   * the loser's row says ALREADY_OPENING.
+   */
+  async approveOpeningBalances(context: TenantContext, id: string): Promise<unknown> {
+    if (!isUuid(id)) throw new BadRequestException('id must be uuid');
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const locked = await client.query(
+        `SELECT * FROM leave_opening_imports WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+        [context.tenantId, id],
+      );
+      const batch = locked.rows[0];
+      if (!batch) throw new NotFoundException('opening balance import not found');
+      const counts = await client.query<{ credited: string; skipped: string }>(
+        `SELECT count(*) FILTER (WHERE result='CREDITED') AS credited,
+                count(*) FILTER (WHERE result='ALREADY_OPENING') AS skipped
+           FROM leave_opening_import_rows WHERE tenant_id=$1 AND batch_id=$2`,
+        [context.tenantId, id],
+      );
+      if (batch.status === 'APPLIED') {
+        return {
+          batchId: id,
+          status: 'APPLIED',
+          alreadyApplied: true,
+          creditedCount: Number(counts.rows[0]!.credited),
+          skippedExisting: Number(counts.rows[0]!.skipped),
+        };
+      }
+      if (batch.status === 'REJECTED') {
+        throw new ConflictException('opening balance import was rejected: propose a new one');
+      }
+      if (batch.proposed_by === context.userId) {
+        throw new BadRequestException('Maker-checker: the user who proposed an opening-balance import cannot approve it');
+      }
+      const rows = await client.query<{ id: string; employee_id: string; leave_type_id: string; days: string }>(
+        `SELECT id, employee_id, leave_type_id, days
+           FROM leave_opening_import_rows
+          WHERE tenant_id=$1 AND batch_id=$2
+          ORDER BY employee_id, leave_type_id, row_index`,
+        [context.tenantId, id],
+      );
+      let creditedCount = 0;
+      let skippedExisting = 0;
+      for (const row of rows.rows) {
+        await client.query(
+          `SELECT pg_advisory_xact_lock(
+             hashtextextended('openbal:' || $1::text || ':' || $2::text || ':' || $3::text, 0))`,
+          [context.tenantId, row.employee_id, row.leave_type_id],
+        );
+        const existing = await client.query(
+          `SELECT 1 FROM leave_ledger
+            WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3
+              AND reference_type='OPENING_BALANCE'
+            LIMIT 1`,
+          [context.tenantId, row.employee_id, row.leave_type_id],
+        );
+        if (existing.rows.length > 0) {
+          await client.query(
+            `UPDATE leave_opening_import_rows SET result='ALREADY_OPENING' WHERE tenant_id=$1 AND id=$2`,
+            [context.tenantId, row.id],
+          );
+          skippedExisting += 1;
+          continue;
+        }
+        await client.query(
+          `INSERT INTO leave_ledger (tenant_id, employee_id, leave_type_id, day_date, qty, reference_type, reference_id, note)
+           VALUES ($1,$2,$3,CURRENT_DATE,$4,'OPENING_BALANCE',$5,'Opening balance import')`,
+          [context.tenantId, row.employee_id, row.leave_type_id, row.days, id],
+        );
+        await client.query(
+          `UPDATE leave_opening_import_rows SET result='CREDITED' WHERE tenant_id=$1 AND id=$2`,
+          [context.tenantId, row.id],
+        );
+        creditedCount += 1;
+      }
+      await client.query(
+        `UPDATE leave_opening_imports
+            SET status='APPLIED', decided_by=$3, decided_at=now()
+          WHERE tenant_id=$1 AND id=$2`,
+        [context.tenantId, id, context.userId],
+      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.opening_balances_approved',
+        entity: 'leave_opening_import',
+        entityId: id,
+        before: { status: 'PENDING' },
+        after: { batchId: id, status: 'APPLIED', creditedCount, skippedExisting },
+      });
+      return { batchId: id, status: 'APPLIED', alreadyApplied: false, creditedCount, skippedExisting };
+    });
+  }
+
+  /**
+   * POST /v1/leave/opening-balances/:id/reject - close a PENDING batch.
+   *
+   * Either a second person or the proposer may withdraw a pending batch (a
+   * proposal that has not posted anything is safe to cancel), but a batch
+   * that is APPLIED is history and is refused with 409.
+   */
+  async rejectOpeningBalance(context: TenantContext, id: string, body: any): Promise<unknown> {
+    if (!isUuid(id)) throw new BadRequestException('id must be uuid');
+    const reason = typeof body?.reason === 'string' && body.reason.trim().length > 0
+      ? body.reason.trim().slice(0, 500)
+      : null;
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const locked = await client.query(
+        `SELECT * FROM leave_opening_imports WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+        [context.tenantId, id],
+      );
+      const batch = locked.rows[0];
+      if (!batch) throw new NotFoundException('opening balance import not found');
+      if (batch.status === 'APPLIED') {
+        throw new ConflictException('opening balance import is already applied: it cannot be rejected');
+      }
+      if (batch.status === 'REJECTED') {
+        return { batchId: id, status: 'REJECTED', alreadyRejected: true };
+      }
+      await client.query(
+        `UPDATE leave_opening_imports
+            SET status='REJECTED', decided_by=$3, decided_at=now(),
+                note = CASE
+                  WHEN $4::text IS NULL THEN note
+                  WHEN note IS NULL THEN 'rejected: ' || $4::text
+                  ELSE left(note, 500) || ' | rejected: ' || $4::text
+                END
+          WHERE tenant_id=$1 AND id=$2`,
+        [context.tenantId, id, context.userId, reason],
+      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'leave.opening_balances_rejected',
+        entity: 'leave_opening_import',
+        entityId: id,
+        before: { status: 'PENDING' },
+        after: { batchId: id, status: 'REJECTED' },
+      });
+      return { batchId: id, status: 'REJECTED' };
+    });
+  }
+
+  /**
+   * GET /v1/leave/summary-breakdown?employeeId= - opening / credit / availed /
+   * closing per leave type, straight from the ledger.
+   *
+   *   opening  sum of OPENING_BALANCE credits
+   *   credited sum of every other positive quantity (accrual, carry-forward)
+   *   availed  absolute sum of every negative quantity (leave taken, upload,
+   *            encashment, lapse)
+   *   closing  the balance: sum(qty)
+   *
+   * It is a separate read on purpose: `balance` returns the leave type row and
+   * one number, and existing callers depend on exactly that shape.
+   */
+  async summaryBreakdown(context: TenantContext, employeeId: string): Promise<unknown> {
+    if (!isUuid(employeeId)) throw new BadRequestException('employeeId must be uuid');
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const r = await client.query(
+        `SELECT lt.id AS leave_type_id, lt.code AS leave_type_code,
+                COALESCE(SUM(l.qty) FILTER (WHERE l.reference_type='OPENING_BALANCE'), 0) AS opening,
+                COALESCE(SUM(l.qty) FILTER (WHERE l.qty > 0 AND l.reference_type <> 'OPENING_BALANCE'), 0) AS credited,
+                COALESCE(-SUM(l.qty) FILTER (WHERE l.qty < 0), 0) AS availed,
+                COALESCE(SUM(l.qty), 0) AS closing
+           FROM leave_types lt
+           LEFT JOIN leave_ledger l
+             ON l.tenant_id = lt.tenant_id AND l.leave_type_id = lt.id AND l.employee_id = $2
+          WHERE lt.tenant_id = $1
+          GROUP BY lt.id, lt.code
+          ORDER BY lt.code`,
+        [context.tenantId, employeeId],
+      );
+      return r.rows.map((row: any) => ({
+        leaveTypeId: row.leave_type_id,
+        leaveTypeCode: row.leave_type_code,
+        opening: Number(row.opening),
+        credited: Number(row.credited),
+        availed: Number(row.availed),
+        closing: Number(row.closing),
+      }));
+    });
   }
 }

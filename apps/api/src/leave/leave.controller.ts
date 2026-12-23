@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { createHash } from 'node:crypto';
 import { IdempotencyService } from '../idempotency/idempotency.service.js';
@@ -148,5 +148,67 @@ export class LeaveController {
       { route: 'POST /v1/leave/upload', actorId: context.userId },
     );
     return toJsonSafe(r.body);
+  }
+
+  // ───────────────────────── O8: opening balances + monthly credit ─────────────────────────
+  //
+  // Route literals ('opening-balances', 'credit-policy', 'summary-breakdown')
+  // are declared BEFORE the ':id' route of the same method, so a batch id can
+  // never be read as a literal.
+
+  /** GET /v1/leave/summary-breakdown - opening / credit / availed / closing per type. */
+  @Get('summary-breakdown')
+  async summaryBreakdown(
+    @Tenant() context: TenantContext,
+    @Query('employeeId') employeeId: string,
+  ): Promise<unknown> {
+    // Same rule as `balance`: your own breakdown needs no hr role, anyone
+    // else's does.
+    if (context.employeeId !== employeeId) requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.leave.summaryBreakdown(context, employeeId));
+  }
+
+  @Get('credit-policy')
+  async getCreditPolicy(@Tenant() context: TenantContext): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.leave.getCreditPolicy(context));
+  }
+
+  @Put('credit-policy')
+  async saveCreditPolicy(@Tenant() context: TenantContext, @Body() body: any): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.leave.saveCreditPolicy(context, body));
+  }
+
+  @Post('opening-balances')
+  async proposeOpeningBalances(@Tenant() context: TenantContext, @Body() body: any, @Headers('idempotency-key') key?: string): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    if (!key) return toJsonSafe(await this.leave.proposeOpeningBalances(context, body));
+    const r = await this.idem.run(context.tenantId, key, IdempotencyService.hashRequest('POST', '/v1/leave/opening-balances', body), async () => ({ status: 201, body: await this.leave.proposeOpeningBalances(context, body) }), { route: 'POST /v1/leave/opening-balances', actorId: context.userId });
+    return toJsonSafe(r.body);
+  }
+
+  @Get('opening-balances')
+  async listOpeningBalances(@Tenant() context: TenantContext): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.leave.listOpeningImports(context));
+  }
+
+  @Get('opening-balances/:id')
+  async getOpeningBalance(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.leave.getOpeningImport(context, id));
+  }
+
+  @Post('opening-balances/:id/approve')
+  async approveOpeningBalances(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.leave.approveOpeningBalances(context, id));
+  }
+
+  @Post('opening-balances/:id/reject')
+  async rejectOpeningBalance(@Tenant() context: TenantContext, @Param('id') id: string, @Body() body: any): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    return toJsonSafe(await this.leave.rejectOpeningBalance(context, id, body));
   }
 }
