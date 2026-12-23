@@ -217,3 +217,44 @@ else — asking for another employee's id is refused with a 403 by the API, not 
 - **A wider database recovery window** (the product owner): PITR is one day, not seven, because
   RDS refuses more on the free tier. Either upgrade the account and set
   `db_backup_retention_days = 7`, or schedule a daily snapshot and keep a fortnight.
+
+---
+
+## 8. Multi-company onboarding (23 Dec 2026)
+
+Governing brief: `docs/MASTER-PROMPT-MULTI-COMPANY-ONBOARDING-2026-12-23.md`. One tenant per
+company; the owner has N client companies, not three. Statuses below are what the commands in
+`docs/VERIFICATION-LAST-RUN.md` printed on 23 Dec 2026.
+
+| Capability | DB | API | Web | Tests | Status | Next action |
+|---|---|---|---|---|---|---|
+| Platform operator (one identity, many companies) | 0074-0076 | `GET /v1/auth/tenants`, `POST /v1/auth/switch-tenant`, `GET`/`POST /v1/platform/tenants` | - | 10 (dev) + 5 (jwt session) | **DONE (API)** | the web switcher |
+| The registry is door-only | 0074 (RLS forced, no policy, no app privilege), 0076 (trigger on `users.operator_id`) | `apps/api/src/operator` | - | `db:verify` 265 checks, 0 failures | **DONE** | - |
+| Create a company: provision, bind, starter kit, document checklist, payroll cycle | 0074 | `POST /v1/platform/tenants` | - | 10 | **DONE (API)** | the create-company screen |
+| Company switcher in the top bar, company picker at sign-in, `/companies` | - | - | in flight | - | **MISSING** | land the web lane |
+| Per-company field sets (`employee_field_definitions`, `custom_fields`, typed columns for the owner's own fields) | in flight | in flight | - | - | **MISSING** | land the field lane, then the manual form renders from it |
+| Admin manual onboarding: sections, save as draft, duplicate detection, employee-code pattern | - | - | - | - | **MISSING** | after the field set |
+| Employee Excel import v2 (every sheet, mapping, preview, commit, rejected-rows download, idempotent re-import) | - | - | - | primitives only | **PARTIAL** | parsing primitives are DONE (189 tests); the import endpoints are next |
+| Import parsing primitives (dates, identifiers, workbook reading, header fingerprint, credential columns, money) | n/a | `packages/importers` | n/a | 189 | **DONE** | - |
+| Aadhaar in an import: last 4 + keyed hash + scan, never the full number | - | - | - | - | **MISSING** | owner decision 8 is taken; implement with the import |
+| Missing-document report with Excel / PDF / CSV download | - | - | - | - | **MISSING** | the first thing the owner will use |
+| Open document vocabulary (a company adds its own type), real `applies_to` | - | - | - | - | **MISSING** | - |
+| Bulk document upload (`<employee_code>__<document_type>.<ext>`) | - | - | - | - | **MISSING** | - |
+| Salary component catalogue, per-employee salary import, one-time entries | - | - | - | - | **MISSING** | - |
+| Per-company payroll cycle and start date (periods generated from a cycle) | cycle recorded on the tenant | - | - | - | **PARTIAL** | the cycle is captured at creation; generation is O7 |
+| Attendance summary shape, leave upload, per-day salary report | - | - | - | - | **MISSING** | - |
+| The owner's payroll conventions as configuration (PF/ESIC base, 30-day divisor, component rounding) | - | - | - | - | **MISSING** | owner decision 6 is "match my current payroll now", shown as a RULE difference |
+| Finalize and download: salary register XLSX/PDF, payslip archive, void/supersede | - | - | - | - | **MISSING** | - |
+| Reports catalogue on a generic tabular export | - | - | - | - | **MISSING** | - |
+| Apprentices (NAPS/NATS) with every statutory flag off and a loud warning | - | in flight (flags derived on write) | - | - | **PARTIAL** | the run-time warning is still to come |
+
+### Owner decisions recorded on 23 Dec 2026
+
+| # | Decision | Consequence |
+|---|---|---|
+| 4 | One tenant per company | nothing is hard-coded to three; a new company is the same API call |
+| 5 | The payroll cycle is asked per company at creation | `tenants.payroll_calendar` carries `cycle` and `payrollStartDate` from day one |
+| 6 | Match the owner's current payroll now | the PF/ESIC conventions become a per-company overlay; every difference from the published pack is a visible `RULE` difference; SME sign-off still open |
+| 7 | Apprentices: all statutory flags off, loud warning | flags are derived on write; the run must warn |
+| 8 | Aadhaar: last 4 + keyed hash + scan | full numbers are never written to `employees.aadhaar_ref` by an import; counsel's view is still open |
+| 9 | Nine standard document types, Aadhaar/PAN/bank proof/photo mandatory | the starter kit seeds exactly that |

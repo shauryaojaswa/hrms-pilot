@@ -2,11 +2,62 @@
 
 Everything needed to resume in one place: what is built, what is verified, how to run it,
 what is left before the pilot, and what is deliberately unfinished. Written 17 Dec 2026,
-updated 22 Dec 2026.
+updated 23 Dec 2026.
 
 ---
 
-## Latest state (22 Dec 2026, end of the UI programme)
+## Latest state (23 Dec 2026, the multi-company onboarding programme)
+
+Governing brief: `docs/MASTER-PROMPT-MULTI-COMPANY-ONBOARDING-2026-12-23.md`.
+The owner is putting **N client companies** on the product (three was an example, not a
+limit); each company is its own tenant, and one HR admin must be able to create a company,
+switch between companies and onboard employees from the owner's own Excel files without SQL.
+
+**Owner decisions taken on 23 Dec (the six open questions of the brief, §3):**
+
+| # | Decision |
+|---|---|
+| 4 | **One tenant per company.** Nothing is hard-coded to three; a fourth, fifth or hundredth company is the same call with a different name. |
+| 5 | **The payroll cycle is asked per company at creation** (kind, anchor day, pay day) and recorded on the tenant's `payroll_calendar`; the calendar month is the default, not a silent assumption. |
+| 6 | **Match the owner's current payroll now**: the PF/ESIC conventions become a per-company overlay, and every difference from the published statutory pack is shown as a `RULE` difference. SME sign-off is still open. |
+| 7 | Apprentices (NAPS/NATS): **every statutory flag off, with a loud warning**, until the SME decides. |
+| 8 | An import stores **only the last four digits of an Aadhaar plus a keyed hash and the scan**; full numbers are never written to `employees.aadhaar_ref`. |
+| 9 | A new company starts with the **nine standard document types**, Aadhaar / PAN / bank proof / photo mandatory; a company adds its own in the UI. |
+
+**Landed (all on `origin/main`):**
+
+| Commit | What |
+|---|---|
+| `aaef918` | Four audit defects: the `DEBUG-PAYLOAD` log in the rule-pack propose path, `LEAVE_ENCASHMENT` missing from the API's wage characters, `email` never written on employee create (so nobody could be invited), and the flaky session-cookie test that failed CI. |
+| `c9af01d` | **O1 - companies and the operator switcher.** Migrations 0074-0076: `platform_operators` + `operator_tenant_access` reachable only through SECURITY DEFINER doors (no privilege for the app role, RLS forced with no policy), `users.operator_id` writable only by the bind door (a trigger - a column REVOKE cannot express it because the table-level privilege implies the column). `GET /v1/auth/tenants`, `POST /v1/auth/switch-tenant` (a server-side re-bind of the session, audited in both companies, old session destroyed first), `GET`/`POST /v1/platform/tenants` (provision + bind + starter kit + document checklist + payroll cycle). `db/scripts/create-platform-operator.mjs` creates an operator (there is deliberately no endpoint that can). |
+| `90b6e15` | The switch proved with a real session cookie in `AUTH_MODE=jwt`: replaying the previous cookie after a switch is a 401. |
+| `4187c3b` | Import parsing primitives in `packages/importers`: dates (eight shapes, day-first with an explicit ambiguity status and a per-company order), identifiers read as text (an 11-digit Aadhaar is reported, never padded), whole-workbook reading with cell classification, header normalisation + fingerprint, credential-looking header detection, repeated-header detection, exact rupee-to-paise cells. 189 tests, all synthetic. |
+| `d30d384` | The governing brief itself. |
+
+**CI:** run `51297808905` (`4187c3b`) - 13 gates green, only `Deploy (OIDC)` red
+(the OIDC trust / IAM role is still not configured).
+
+**In flight (not yet committed, do not treat as landed):** the web company switcher and
+`/companies` screen; per-company field definitions with the owner's typed columns
+(`father_name`, `mobile`, `employment_type`, `pf_account_number`, `address`,
+`custom_fields`); the employee-sheet parser; the payroll/leave defect fixes (job policy,
+period immutability, leave accrual idempotency, attendance-lock state).
+
+**Next, in order:** O4 (employee Excel import v2: preview, commit, rejected-rows download)
+on top of the field set and the parser; O6 (per-company document checklist, bulk upload,
+the missing-document report with Excel/PDF/CSV download); O5 (component catalogue, salary
+import, one-time entries); O7 (payroll cycles); O8 (attendance summary shape, leave upload,
+per-day salary); O9 (the owner's conventions as configuration); O10 (finalize + XLSX/PDF);
+O11 (reports).
+
+**Still open (unchanged unless noted):** alarm subscriber, SMTP vs S3 delivery, recovery
+window, SME sign-off on the statutory rules and on the owner's PF/ESIC conventions (now
+configured as an overlay by owner decision), bank and portal templates, AWS credentials
+(expired - the deploy is blocked until the owner runs `aws login`).
+
+---
+
+## Earlier state (22 Dec 2026, end of the UI programme)
 
 **Landed today (all on `origin/main`):**
 
