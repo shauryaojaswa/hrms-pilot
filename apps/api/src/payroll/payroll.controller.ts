@@ -1,16 +1,71 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { PayrollService, type PayrollRequest } from './payroll.service.js';
+import { SalaryRegisterExportService, type RegisterFormat } from './salary-register-export.js';
 
 @Controller('v1/payroll')
 @UseGuards(TenantGuard)
 export class PayrollController {
   // Explicit @Inject: esbuild (used by vitest and the production bundle) does not
   // emit design:paramtypes metadata, so implicit constructor injection cannot work.
-  constructor(@Inject(PayrollService) private readonly payroll: PayrollService) {}
+  constructor(
+    @Inject(PayrollService) private readonly payroll: PayrollService,
+    @Inject(SalaryRegisterExportService)
+    private readonly registerExports: SalaryRegisterExportService,
+  ) {}
+
+  /** The salary register of a run as CSV / XLSX / PDF (DRAFT-watermarked until locked). */
+  @Get('runs/:id/register.csv')
+  async registerCsv(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'payroll.export');
+    await this.sendRegister(context, runId, 'csv', response);
+  }
+
+  @Get('runs/:id/register.xlsx')
+  async registerXlsx(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'payroll.export');
+    await this.sendRegister(context, runId, 'xlsx', response);
+  }
+
+  @Get('runs/:id/register.pdf')
+  async registerPdf(
+    @Tenant() context: TenantContext,
+    @Param('id') runId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'payroll.export');
+    await this.sendRegister(context, runId, 'pdf', response);
+  }
+
+  private async sendRegister(
+    context: TenantContext,
+    runId: string,
+    format: RegisterFormat,
+    response: Response,
+  ): Promise<void> {
+    const file = await this.registerExports.export(context, runId, format);
+    response
+      .status(200)
+      .type(file.contentType)
+      .setHeader('content-disposition', `attachment; filename="${file.filename}"`)
+      .setHeader('x-content-type-options', 'nosniff')
+      .setHeader('cache-control', 'no-store')
+      .setHeader('x-hrms-run-locked', file.locked ? 'true' : 'false')
+      .setHeader('x-hrms-sha256', file.sha256)
+      .send(file.body);
+  }
 
   /** Compute without writing anything — used by the UI preview and the
    *  golden-dataset reconciliation against the incumbent payroll. */
