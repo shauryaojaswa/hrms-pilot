@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  Body,
   Controller,
   Get,
   Post,
@@ -23,6 +25,21 @@ import { contextFromClaims } from './tenant-claims.js';
 import { cookieDomain, isSecureRequest } from './cookie-security.js';
 import { InvitesService } from '../invites/invites.service.js';
 import { DatabaseService } from '../db/database.service.js';
+import { OperatorService } from '../operator/operator.service.js';
+import { writeAuditLog } from '../audit/audit-log.js';
+import { toJsonSafe } from '../common/serialize.js';
+import { loadConfig } from '../config.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The caller as the sign-in surface sees it, before any tenant guard runs. */
+interface SignInIdentity {
+  tenantId: string;
+  userId: string;
+  roles: string[];
+  /** The session to revoke on a switch; null in dev mode, which has no session. */
+  sessionId: string | null;
+}
 
 /**
  * The message a person gets when their account exists but is not linked to
@@ -38,11 +55,14 @@ const NO_EMPLOYEE_BINDING =
 
 @Controller('v1/auth')
 export class AuthController {
+  private readonly authMode = loadConfig().authMode;
+
   constructor(
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(SessionService) private readonly session: SessionService,
     @Inject(InvitesService) private readonly invites: InvitesService,
     @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(OperatorService) private readonly operator: OperatorService,
   ) {}
 
   private cognitoConfig(): CognitoConfig {
@@ -172,6 +192,33 @@ export class AuthController {
       'custom:roles': claims['custom:roles'],
     });
 
+    // A PLATFORM OPERATOR. One Cognito subject, several companies: the token
+    // may name a tenant the operator may not enter (or none at all), and the
+    // user id in the token is the subject, not a tenant user row. The landing
+    // company is chosen here - the one the token names if the operator may
+    // enter it, otherwise the last one used, otherwise the first - and the
+    // session is built from THAT company's user row and membership.
+    const operatorId = await this.operator.operatorIdBySub(String(claims.sub ?? ''));
+    if (operatorId) {
+      const claimed = claims['custom:tenant_id'];
+      const chosen = await this.operator.chooseTenant(
+        operatorId,
+        typeof claimed === 'string' ? claimed : null,
+      );
+      if (!chosen) {
+        throw new UnauthorizedException('this operator has no company to sign in to');
+      }
+      ctx = {
+        tenantId: chosen.tenantId,
+        userId: chosen.userId,
+        roles: chosen.roles,
+        employeeId: null,
+        entityIds: null,
+        actorKind: 'TENANT_USER',
+        selfEmployeeId: null,
+      };
+    }
+
     if (!ctx) {
       // NO TENANT CLAIM. This is an employee who signed themselves up: the
       // tenant claim is set by an administrator when an account is created,
@@ -281,5 +328,177 @@ export class AuthController {
       employeeId: profile?.employee_id ?? null,
       entityId: profile?.entity_id ?? null,
     };
+  }
+
+  /**
+   * GET /v1/auth/tenants - the companies this identity may enter.
+   *
+   * An ordinary tenant user gets exactly one entry (their own company), so a
+   * screen can always show the company it is in. A platform operator gets
+   * every company it may enter, with headcount and the last run, so a switcher
+   * can be drawn without a second call.
+   */
+  @Get('tenants')
+  async tenants(@Req() req: Request): Promise<unknown> {
+    const identity = await this.currentIdentity(req);
+    if (!identity) throw new UnauthorizedException('no_session');
+
+    const operatorId = await this.operatorFor(req, identity);
+    if (operatorId) {
+      const items = await this.operator.listTenants(operatorId);
+      return toJsonSafe({
+        current: identity.tenantId,
+        operator: true,
+        tenants: items.map((tenant) => ({ ...tenant, current: tenant.tenantId === identity.tenantId })),
+      });
+    }
+
+    const single = await this.db.withTenant(identity.tenantId, async (client) => {
+      const tenant = await client.query<{ id: string; name: string; created_at: Date | string }>(
+        'SELECT id, name, created_at FROM tenants WHERE id = $1',
+        [identity.tenantId],
+      );
+      const headcount = await client.query<{ c: string }>(
+        'SELECT count(*)::bigint AS c FROM employees WHERE tenant_id = $1',
+        [identity.tenantId],
+      );
+      const run = await client.query<{ status: string; created_at: Date | string }>(
+        'SELECT status, created_at FROM payroll_runs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1',
+        [identity.tenantId],
+      );
+      return { tenant: tenant.rows[0] ?? null, headcount: headcount.rows[0]?.c ?? '0', run: run.rows[0] ?? null };
+    });
+
+    return toJsonSafe({
+      current: identity.tenantId,
+      operator: false,
+      tenants: [
+        {
+          tenantId: identity.tenantId,
+          tenantName: single.tenant?.name ?? '',
+          roles: identity.roles,
+          userId: identity.userId,
+          headcount: Number(single.headcount),
+          lastRunStatus: single.run?.status ?? null,
+          lastRunAt: single.run?.created_at ?? null,
+          createdAt: single.tenant?.created_at ?? null,
+          current: true,
+        },
+      ],
+    });
+  }
+
+  /**
+   * POST /v1/auth/switch-tenant { tenantId }
+   *
+   * A company switch is a SERVER-SIDE RE-BIND of the session: the old session
+   * is destroyed and a new one is issued for the target company. The tenant id
+   * in the body is a REQUEST, never an identity - access is checked against
+   * the operator's own record, and a company the operator may not enter is a
+   * 403, not a redirect to some other company.
+   */
+  @Post('switch-tenant')
+  async switchTenant(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    const identity = await this.currentIdentity(req);
+    if (!identity) throw new UnauthorizedException('no_session');
+
+    const target = String((body as { tenantId?: unknown } | null)?.tenantId ?? '').trim();
+    if (!UUID.test(target)) throw new BadRequestException('tenantId must be a uuid');
+
+    const operatorId = await this.operatorFor(req, identity);
+    if (!operatorId) throw new ForbiddenException('this account cannot switch companies');
+
+    const userId = await this.operator.tenantUserId(operatorId, target);
+    if (!userId) throw new ForbiddenException('this account may not enter that company');
+    const roles = await this.operator.rolesOfTenantUser(target, userId);
+    if (roles === null) throw new ForbiddenException('this account has no membership in that company');
+
+    const requestId = req.header('x-request-id') ?? null;
+    // The audit row is written in BOTH companies: the one being left and the
+    // one being entered. A switch that cannot be audited does not happen.
+    await this.db.withTenant(target, async (client) => {
+      await writeAuditLog(client, {
+        tenantId: target,
+        actorId: userId,
+        action: 'auth.tenant.switch',
+        entity: 'tenant',
+        entityId: target,
+        before: { tenantId: identity.tenantId },
+        after: { from: identity.tenantId, to: target, actor: identity.userId, requestId },
+      });
+    });
+    if (identity.tenantId !== target) {
+      await this.db.withTenant(identity.tenantId, async (client) => {
+        await writeAuditLog(client, {
+          tenantId: identity.tenantId,
+          actorId: identity.userId,
+          action: 'auth.tenant.switch',
+          entity: 'tenant',
+          entityId: identity.tenantId,
+          after: { from: identity.tenantId, to: target, actor: identity.userId, requestId },
+        });
+      });
+    }
+    await this.operator.setLastTenant(operatorId, target);
+
+    if (this.authMode === 'dev') {
+      // Dev mode has no session: the browser holds the identity in
+      // localStorage, and the answer tells it what to write there.
+      return toJsonSafe({ tenantId: target, userId, roles, switched: true });
+    }
+
+    // The old session dies BEFORE the new one exists, so replaying the
+    // previous cookie after a switch fails.
+    if (identity.sessionId) await this.session.destroySession(identity.sessionId);
+    const rec = await this.session.createSession({ tenantId: target, userId, roles });
+    const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
+    res.cookie(
+      SESSION_COOKIE_NAME,
+      cookieValue,
+      this.session.sessionCookieOptions(rec.expiresAt, this.isSecure(req), this.cookieDomain()),
+    );
+    return toJsonSafe({ tenantId: target, userId, roles, switched: true });
+  }
+
+  /**
+   * The caller, as the sign-in surface sees it.
+   *
+   * jwt mode: the session cookie, verified. dev mode: the dev headers, which
+   * ARE the identity in development. Anything else is "no session".
+   */
+  private async currentIdentity(req: Request): Promise<SignInIdentity | null> {
+    if (this.authMode === 'dev') {
+      const tenantId = req.header('x-tenant-id') ?? '';
+      const userId = req.header('x-user-id') ?? '';
+      if (!UUID.test(tenantId) || !UUID.test(userId)) return null;
+      const roles = (req.header('x-roles') ?? '')
+        .split(',')
+        .map((role) => role.trim())
+        .filter((role) => role.length > 0);
+      return { tenantId, userId, roles, sessionId: null };
+    }
+    const value = parseCookie(req.header('cookie'), SESSION_COOKIE_NAME);
+    if (!value) return null;
+    const verified = this.session.verifySignedCookie(value);
+    if (!verified) return null;
+    const ctx = await this.session.resolveFromCookie(req.header('cookie'));
+    if (!ctx) return null;
+    return { tenantId: ctx.tenantId, userId: ctx.userId, roles: ctx.roles, sessionId: verified.sessionId };
+  }
+
+  /**
+   * The operator behind this identity, or null when it is an ordinary tenant
+   * user. In dev mode the operator subject is a header, exactly as the other
+   * dev headers stand in for a verified identity.
+   */
+  private async operatorFor(req: Request, identity: SignInIdentity): Promise<string | null> {
+    const fromUser = await this.operator.operatorIdOfUser(identity.tenantId, identity.userId);
+    if (fromUser) return fromUser;
+    if (this.authMode !== 'dev') return null;
+    return this.operator.operatorIdBySub(req.header('x-operator-sub') ?? '');
   }
 }

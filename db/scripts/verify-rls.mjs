@@ -78,6 +78,12 @@ try {
   // context". They are listed explicitly and checked separately, so the
   // tripwire below still catches every ordinary tenant table.
   const IDENTITY_TABLES = ['app_sessions', 'oauth_auth_requests'];
+  // The platform registry (0074). `operator_tenant_access` DOES carry a
+  // tenant_id column - it names a company the operator may enter - but it is
+  // not a tenant table: a tenant must never be able to read which operators
+  // hold access to it. It is excluded here and checked on its own below
+  // (RLS enabled AND forced with NO policy, and no privilege for the app role).
+  const PLATFORM_TABLES = ['platform_operators', 'operator_tenant_access'];
   const structure = await db.query(`
     SELECT c.relname AS table_name,
            c.relrowsecurity AS rls_enabled,
@@ -88,12 +94,13 @@ try {
     WHERE n.nspname = 'public'
       AND c.relkind = 'r'
       AND NOT (c.relname = ANY($1::text[]))
+      AND NOT (c.relname = ANY($2::text[]))
       AND EXISTS (
         SELECT 1 FROM pg_attribute a
         WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
       )
     ORDER BY c.relname
-  `, [IDENTITY_TABLES]);
+  `, [IDENTITY_TABLES, PLATFORM_TABLES]);
   // 8 (0001) + 9 (0002) + 7 (0003) + 10 (0004) + 1 (0008: outbox_dead_letter)
   // + 1 (0009: tds_declarations) + 2 (0010: disbursement_batches, disbursement_lines)
   // + 1 (0010: notifications) + 2 (0023: reconciliation_imports, reconciliation_differences)
@@ -164,9 +171,96 @@ try {
   // `oauth_auth_requests` holds a pending authorisation request: it belongs to
   // no tenant yet (the tenant is only known once Cognito has answered) and
   // it is protected by the state, which is the credential.
-  const allowedGlobal = new Set(['schema_migrations', 'rule_packs', 'tenants', 'oauth_auth_requests']);
+  // `platform_operators` and `operator_tenant_access` (0074) are the platform's
+  // own registry: they span tenants by definition, so they carry no tenant_id.
+  // They are reachable ONLY through the SECURITY DEFINER doors checked below,
+  // they have RLS enabled AND forced with no policy, and the app role holds no
+  // privilege on them at all.
+  const allowedGlobal = new Set([
+    'schema_migrations',
+    'rule_packs',
+    'tenants',
+    'oauth_auth_requests',
+    'platform_operators',
+    'operator_tenant_access',
+  ]);
   for (const row of globalTables.rows) {
     check(allowedGlobal.has(row.table_name), `non-tenant table ${row.table_name} is an expected global table`);
+  }
+
+  // The platform registry (0074): deny-by-default, door-only.
+  {
+    const { rows } = await db.query(
+      `SELECT c.relname AS table_name,
+              c.relrowsecurity AS rls_enabled,
+              c.relforcerowsecurity AS rls_forced,
+              (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND c.relname IN ('platform_operators', 'operator_tenant_access')
+        ORDER BY c.relname`,
+    );
+    check(rows.length === 2, `found ${rows.length} platform registry tables (expected 2)`);
+    for (const row of rows) {
+      check(
+        row.rls_enabled && row.rls_forced && Number(row.policies) === 0,
+        `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies} (no policy is the point)`,
+      );
+      for (const privilege of ['SELECT', 'INSERT', 'UPDATE', 'DELETE']) {
+        const granted = await db.query(
+          `SELECT has_table_privilege('hrms_app', $1, $2) AS ok`,
+          [row.table_name, privilege],
+        );
+        check(granted.rows[0].ok === false, `hrms_app has no ${privilege} on ${row.table_name}`);
+      }
+    }
+
+    // The operator binding on a tenant user row is written by the door only.
+    // A column-level REVOKE cannot express that (the app role holds the
+    // table-level privilege, which implies the column), so 0076 enforces it
+    // with a trigger: the check is that the guard exists on `users`.
+    {
+      const guard = await db.query(
+        `SELECT t.tgname
+           FROM pg_trigger t
+           JOIN pg_class c ON c.oid = t.tgrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'users' AND t.tgname = 'users_operator_id_guard'`,
+      );
+      check(guard.rows.length === 1, 'users.operator_id is guarded by users_operator_id_guard (0076)');
+    }
+
+    for (const [name, args] of [
+      ['app_operator_by_sub', 'text'],
+      ['app_operator_of_user', 'uuid,uuid'],
+      ['app_operator_tenants', 'uuid'],
+      ['app_operator_tenant_user', 'uuid,uuid'],
+      ['app_operator_bind_tenant', 'uuid,uuid,text[],uuid'],
+      ['app_operator_last_tenant', 'uuid'],
+      ['app_operator_set_last_tenant', 'uuid,uuid'],
+    ]) {
+      const signature = `${name}(${args})`;
+      const fn = (
+        await db.query(
+          `SELECT p.prosecdef, COALESCE(p.proacl::text, '') AS acl
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' AND p.oid = to_regprocedure($1)`,
+          [signature],
+        )
+      ).rows[0];
+      check(Boolean(fn), `${signature} exists`);
+      check(fn?.prosecdef === true, `${signature} is SECURITY DEFINER`);
+      check(
+        !/(^|,)=X\//.test(String(fn?.acl ?? '')),
+        `${signature} is not executable by PUBLIC (acl: ${fn?.acl})`,
+      );
+      const permitted = await db.query(
+        `SELECT has_function_privilege('hrms_app', $1, 'EXECUTE') AS ok`,
+        [signature],
+      );
+      check(permitted.rows[0].ok === true, `hrms_app may execute ${signature}`);
+    }
   }
 
   // The self principal's own objects (0055).

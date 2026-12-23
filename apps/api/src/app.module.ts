@@ -27,6 +27,8 @@ import { LeaveModule } from './leave/leave.module.js';
 import { LettersModule } from './letters/letters.module.js';
 import { ManagerModule } from './manager/manager.module.js';
 import { OnboardingModule } from './onboarding/onboarding.module.js';
+import { OperatorModule } from './operator/operator.module.js';
+import { PlatformModule } from './platform/platform.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PayrollModule } from './payroll/payroll.module.js';
 import { PrivacyModule } from './privacy/privacy.module.js';
@@ -45,6 +47,8 @@ import { HttpExceptionFilter } from './common/error.filter.js';
   imports: [
     AuthModule,
     DatabaseModule,
+    OperatorModule,
+    PlatformModule,
     HealthModule,
     IdempotencyModule,
     ImportersModule,

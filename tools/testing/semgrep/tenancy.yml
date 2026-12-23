@@ -186,5 +186,12 @@ rules:
         - apps/api/src/db/database.service.ts
         # The session store IS the identity context.
         - apps/api/src/session/**
+        # Platform administration calls the narrow SECURITY DEFINER doors of
+        # 0074 (the platform registry, which is not tenant data and is
+        # unreachable through a tenant context). The transaction it opens has
+        # no tenant context ON PURPOSE, and every statement inside it is a
+        # call to one of those doors - never a read of a tenant table.
+        - apps/api/src/operator/**
+        - apps/api/src/platform/**
         - '**/test/**'
         - '**/*.test.ts'

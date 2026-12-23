@@ -1,0 +1,133 @@
+/**
+ * Platform administration endpoints.
+ *
+ *   GET  /v1/platform/tenants   the companies this operator may enter
+ *   POST /v1/platform/tenants   create a company
+ *
+ * These routes are NOT behind the tenant guard: a platform operator is not a
+ * tenant user until it enters a company. The identity is therefore resolved
+ * here, from a verified session cookie or a verified bearer token (jwt mode),
+ * and the answer must be an operator - anybody else gets a 403. In dev mode
+ * the identity is the `x-operator-sub` header, exactly as the other dev
+ * headers stand in for a verified identity.
+ */
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpException,
+  Inject,
+  Post,
+  Req,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { toJsonSafe } from '../common/serialize.js';
+import { AuthService } from '../auth/auth.service.js';
+import { SessionService } from '../session/session.service.js';
+import { OperatorService } from '../operator/operator.service.js';
+import { RateLimitService } from '../ratelimit/rate-limit.service.js';
+import { PlatformService } from './platform.service.js';
+import { loadConfig } from '../config.js';
+
+/** Platform administration is rare and expensive: a small budget per operator. */
+const PLATFORM_LIMIT_PER_MINUTE = 30;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+@Controller('v1/platform')
+export class PlatformController {
+  private readonly authMode = loadConfig().authMode;
+
+  constructor(
+    @Inject(PlatformService) private readonly platform: PlatformService,
+    @Inject(OperatorService) private readonly operator: OperatorService,
+    @Inject(SessionService) private readonly session: SessionService,
+    @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(RateLimitService) private readonly limiter: RateLimitService,
+  ) {}
+
+  @Get('tenants')
+  async list(@Req() request: Request): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    await this.limit(operatorId);
+    return toJsonSafe({ items: await this.platform.listCompanies(operatorId) });
+  }
+
+  @Post('tenants')
+  async create(@Req() request: Request, @Body() body: unknown): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    await this.limit(operatorId);
+    return toJsonSafe(await this.platform.createCompany(operatorId, body, null));
+  }
+
+  /**
+   * The operator behind this request, or a 403.
+   *
+   * A session that belongs to an ordinary tenant user is refused even though
+   * it is a perfectly valid session: platform administration is not a tenant
+   * role, and no tenant role can grant it.
+   */
+  private async requireOperator(request: Request): Promise<string> {
+    if (this.authMode === 'dev') {
+      // Dev mode: the headers ARE the identity. An operator may prove itself
+      // either way it can in production - by the subject it signs in with, or
+      // by the tenant user row its session already names.
+      const sub = request.header('x-operator-sub');
+      const fromSub = sub ? await this.operator.operatorIdBySub(sub) : null;
+      if (fromSub) return fromSub;
+      const tenantId = request.header('x-tenant-id') ?? '';
+      const userId = request.header('x-user-id') ?? '';
+      const fromUser = UUID.test(tenantId) && UUID.test(userId)
+        ? await this.operator.operatorIdOfUser(tenantId, userId)
+        : null;
+      if (fromUser) return fromUser;
+      throw new ForbiddenException(
+        'platform administration requires an operator identity (dev mode: send x-operator-sub)',
+      );
+    }
+
+    const session = await this.session.resolveFromCookie(request.header('cookie'));
+    if (session) {
+      const id = await this.operator.operatorIdOfUser(session.tenantId, session.userId);
+      if (id) return id;
+    }
+
+    const authorization = request.header('authorization');
+    if (authorization) {
+      try {
+        const verified = await this.auth.verify(authorization);
+        if (verified) {
+          const id = await this.operator.operatorIdBySub(verified.userId);
+          if (id) return id;
+        }
+      } catch {
+        // An unverifiable token is not an operator: fall through to the 403.
+      }
+    }
+
+    throw new ForbiddenException('platform administration requires an operator identity');
+  }
+
+  /** A budget of its own: this surface is not covered by the tenant guard's limiter. */
+  private async limit(operatorId: string): Promise<void> {
+    const decision = await this.limiter.count(
+      null,
+      'platform_admin',
+      `op:${operatorId}`,
+      PLATFORM_LIMIT_PER_MINUTE,
+    );
+    if (!decision.allowed) {
+      throw new HttpException(
+        {
+          error: 'rate_limit_exceeded',
+          bucket: decision.bucket,
+          limit: decision.limit,
+          count: decision.count,
+          retryAfter: decision.retryAfterSeconds,
+        },
+        429,
+      );
+    }
+  }
+}

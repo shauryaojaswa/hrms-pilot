@@ -64,6 +64,7 @@ async function bootstrap(): Promise<void> {
       'x-tenant-id',
       'x-user-id',
       'x-roles',
+      'x-operator-sub',
       'x-request-id',
       'idempotency-key',
     ],
