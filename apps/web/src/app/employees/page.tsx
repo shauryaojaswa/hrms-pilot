@@ -160,7 +160,7 @@ export default function EmployeesPage() {
     void Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
   }, [data]);
 
-  const locationName = (id: string) => locations.find((l) => l.id === id)?.name;
+  const locationName = (id: string | null | undefined) => locations.find((l) => l.id === id)?.name;
   const hasFilters = Boolean(search.trim() || status || locationId);
 
   const clearFilters = () => {

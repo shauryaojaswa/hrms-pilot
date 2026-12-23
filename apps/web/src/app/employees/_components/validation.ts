@@ -1,10 +1,17 @@
 import { isNegativePaise, rupeesToPaise } from './money';
 import { GENDERS, STATUSES } from './options';
-import type { EmployeeFormValues, SalaryFormValues, TdsFormValues } from './types';
+import type {
+  EmployeeFormValues,
+  FieldDefinition,
+  SalaryFormValues,
+  TdsFormValues,
+} from './types';
 
 /** Same permissive UUID shape the API validates (any version/variant). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PHONE_RE = /^[+\d][\d\s()-]{5,19}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function isUuid(value: string): boolean {
   return UUID_RE.test(value);
@@ -23,7 +30,94 @@ export function todayIso(): string {
 
 export type FormErrors = Record<string, string>;
 
-export function validateEmployeeForm(values: EmployeeFormValues): FormErrors {
+/** The error key of one company-defined field, in the form's error map. */
+export function customErrorKey(fieldKey: string): string {
+  return `custom-${fieldKey}`;
+}
+
+/**
+ * A draft is a name and a code, and whatever else was typed.
+ *
+ * The API's own rules decide what is really required: an employeeCode and a
+ * fullName on every create, a date of joining only when the record is not a
+ * DRAFT, and a company-defined required-to-save field on BOTH. So the draft
+ * path asks for the same required-to-save fields as a full save, and skips
+ * only the fields payroll needs later (date of birth, joining date, location,
+ * required-for-payroll fields) - those are marked, not silently dropped.
+ */
+export interface ValidateEmployeeOptions {
+  /** 'draft' skips the fields payroll needs; 'save' is the full form. */
+  intent?: 'save' | 'draft';
+  /** The company's field set. Without it only the typed system fields run. */
+  definitions?: FieldDefinition[];
+}
+
+function validateCustomFieldValues(
+  definitions: FieldDefinition[],
+  values: EmployeeFormValues['customFields'],
+  intent: 'save' | 'draft',
+): FormErrors {
+  const errors: FormErrors = {};
+  for (const definition of definitions) {
+    if (!definition.active || definition.isSystem) continue;
+    const key = customErrorKey(definition.fieldKey);
+    const value = values[definition.fieldKey];
+    const empty =
+      value === undefined ||
+      value === null ||
+      (typeof value === 'string' && value.trim() === '') ||
+      (Array.isArray(value) && value.length === 0);
+
+    if (definition.requiredToSave && empty) {
+      errors[key] = `${definition.label} is required.`;
+      continue;
+    }
+    if (definition.requiredForPayroll && intent === 'save' && empty) {
+      errors[key] = `${definition.label} is needed for payroll - fill it or save as a draft.`;
+      continue;
+    }
+    if (empty) continue;
+
+    switch (definition.dataType) {
+      case 'NUMBER':
+        if (!/^-?\d+(\.\d+)?$/.test(String(value))) errors[key] = 'Enter a number.';
+        break;
+      case 'MONEY':
+        if (rupeesToPaise(String(value)) === null)
+          errors[key] = 'Enter an amount in rupees, like 5000 or 5000.50.';
+        break;
+      case 'DATE':
+        if (!isDateString(String(value))) errors[key] = 'Use a real date in YYYY-MM-DD format.';
+        break;
+      case 'PHONE':
+        if (!PHONE_RE.test(String(value))) errors[key] = 'Enter a phone number.';
+        break;
+      case 'EMAIL':
+        if (!EMAIL_RE.test(String(value))) errors[key] = 'Enter an email address.';
+        break;
+      case 'SELECT':
+        if (!definition.options.includes(String(value)))
+          errors[key] = `Choose one of: ${definition.options.join(', ')}.`;
+        break;
+      case 'MULTISELECT':
+        if (
+          !Array.isArray(value) ||
+          value.some((item) => !definition.options.includes(String(item)))
+        )
+          errors[key] = `Choose only from: ${definition.options.join(', ')}.`;
+        break;
+      default:
+        break;
+    }
+  }
+  return errors;
+}
+
+export function validateEmployeeForm(
+  values: EmployeeFormValues,
+  options: ValidateEmployeeOptions = {},
+): FormErrors {
+  const intent = options.intent ?? 'save';
   const errors: FormErrors = {};
 
   if (!values.employeeCode.trim()) errors.employeeCode = 'Employee code is required.';
@@ -32,14 +126,22 @@ export function validateEmployeeForm(values: EmployeeFormValues): FormErrors {
 
   if (!values.fullName.trim()) errors.fullName = 'Full name is required.';
 
-  if (!isDateString(values.dateOfBirth)) errors.dateOfBirth = 'Use a real date in YYYY-MM-DD format.';
-  else if (values.dateOfBirth > todayIso()) errors.dateOfBirth = 'Date of birth cannot be in the future.';
+  if (values.dateOfBirth) {
+    if (!isDateString(values.dateOfBirth)) errors.dateOfBirth = 'Use a real date in YYYY-MM-DD format.';
+    else if (values.dateOfBirth > todayIso()) errors.dateOfBirth = 'Date of birth cannot be in the future.';
+  } else if (intent === 'save') {
+    errors.dateOfBirth = 'Date of birth is required for a full save.';
+  }
 
-  if (!GENDERS.includes(values.gender)) errors.gender = 'Choose a gender.';
+  if (values.gender && !GENDERS.includes(values.gender)) errors.gender = 'Choose a gender.';
 
-  if (!isDateString(values.dateOfJoining)) errors.dateOfJoining = 'Use a real date in YYYY-MM-DD format.';
-  else if (isDateString(values.dateOfBirth) && values.dateOfJoining <= values.dateOfBirth)
-    errors.dateOfJoining = 'Joining date must be after the date of birth.';
+  if (values.dateOfJoining) {
+    if (!isDateString(values.dateOfJoining)) errors.dateOfJoining = 'Use a real date in YYYY-MM-DD format.';
+    else if (isDateString(values.dateOfBirth) && values.dateOfJoining <= values.dateOfBirth)
+      errors.dateOfJoining = 'Joining date must be after the date of birth.';
+  } else if (intent === 'save') {
+    errors.dateOfJoining = 'Date of joining is required for a full save.';
+  }
 
   if (values.dateOfExit && !isDateString(values.dateOfExit))
     errors.dateOfExit = 'Use a real date in YYYY-MM-DD format.';
@@ -54,8 +156,11 @@ export function validateEmployeeForm(values: EmployeeFormValues): FormErrors {
 
   if (!STATUSES.includes(values.status)) errors.status = 'Choose a status.';
 
-  if (!values.locationId) errors.locationId = 'Choose a work location.';
-  else if (!isUuid(values.locationId)) errors.locationId = 'Work location must be a valid id.';
+  if (values.locationId) {
+    if (!isUuid(values.locationId)) errors.locationId = 'Work location must be a valid id.';
+  } else if (intent === 'save') {
+    errors.locationId = 'Choose a work location.';
+  }
 
   if (values.departmentId && !isUuid(values.departmentId))
     errors.departmentId = 'Department must be a valid id.';
@@ -80,6 +185,10 @@ export function validateEmployeeForm(values: EmployeeFormValues): FormErrors {
   const years = values.yearsOfService.trim();
   if (years && !/^\d+(\.\d+)?$/.test(years))
     errors.yearsOfService = 'Enter years as a number, e.g. 4.5.';
+
+  if (options.definitions && options.definitions.length > 0) {
+    Object.assign(errors, validateCustomFieldValues(options.definitions, values.customFields, intent));
+  }
 
   return errors;
 }

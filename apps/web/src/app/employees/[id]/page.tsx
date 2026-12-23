@@ -4,15 +4,21 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useApi } from '@/hooks/useApi';
+import { useToast } from '@/hooks/useToast';
+import { api } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import { BankAccounts } from '../_components/BankAccounts';
+import { EmployeeFieldsCard } from '../_components/EmployeeFieldsCard';
 import { EmployeeForm } from '../_components/EmployeeForm';
 import { EmployeeTabs } from '../_components/EmployeeTabs';
+import { useFieldDefinitions } from '../_components/fields';
+import { errorMessage } from '../_components/errors';
 import { useReferenceData } from '../_components/reference';
-import type { Employee, StatutoryFlags } from '../_components/types';
+import type { Employee, FieldDefinition, StatutoryFlags } from '../_components/types';
 import { KeyValue, PageHeader, StatusBadge } from '../_components/ui';
 import { titleCase } from '../_components/options';
 
@@ -50,10 +56,20 @@ function flagRows(flags: StatutoryFlags): { label: string; value: string }[] {
 export default function EmployeeDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
-  const employee = useApi<Employee>(id ? `/v1/employees/${id}` : null);
+  const toast = useToast();
+  // Retired fields are hidden by default; the values stay and can be shown
+  // again. The employee is re-read with them only when they are asked for -
+  // the API hides a retired value otherwise.
+  const [showRetired, setShowRetired] = useState(false);
+  const fields = useFieldDefinitions(true);
+  const employee = useApi<Employee>(
+    id ? `/v1/employees/${id}${showRetired ? '?includeInactiveFields=true' : ''}` : null,
+  );
   const references = useReferenceData();
   const [editing, setEditing] = useState(false);
   const [override, setOverride] = useState<Employee | null>(null);
+  const [clearTarget, setClearTarget] = useState<FieldDefinition | null>(null);
+  const [clearing, setClearing] = useState(false);
 
   // The dynamic route can reuse this component for another employee.
   useEffect(() => {
@@ -71,6 +87,26 @@ export default function EmployeeDetailPage() {
     ?? (current as (Employee & { manager?: { fullName?: string } }) | null)?.manager?.fullName;
   const entityLabel = (current as (Employee & { entityName?: string; legalEntityName?: string }) | null)?.entityName
     ?? (current as (Employee & { legalEntityName?: string }) | null)?.legalEntityName;
+
+  const clearRetiredValue = async () => {
+    if (!clearTarget || !id) return;
+    setClearing(true);
+    try {
+      // `null` is a REMOVAL for a custom field, and a retired field may only
+      // be cleared, never set.
+      await api.patch(`/v1/employees/${id}`, {
+        customFields: { [clearTarget.fieldKey]: null },
+      });
+      toast.push(`${clearTarget.label} cleared`, 'success');
+      setClearTarget(null);
+      setOverride(null);
+      employee.refetch();
+    } catch (error) {
+      toast.push(errorMessage(error), 'error');
+    } finally {
+      setClearing(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -158,7 +194,7 @@ export default function EmployeeDetailPage() {
               <KeyValue label="Status">
                 <StatusBadge status={current.status} />
               </KeyValue>
-              <KeyValue label="Gender">{titleCase(current.gender)}</KeyValue>
+              <KeyValue label="Gender">{current.gender ? titleCase(current.gender) : 'Not recorded'}</KeyValue>
               <KeyValue label="Date of birth">{formatDate(current.dateOfBirth)}</KeyValue>
               <KeyValue label="Date of joining">{formatDate(current.dateOfJoining)}</KeyValue>
               <KeyValue label="Date of exit">
@@ -169,7 +205,7 @@ export default function EmployeeDetailPage() {
                   ? '-'
                   : `${current.noticePeriodDays} days`}
               </KeyValue>
-              <KeyValue label="Location">{locationName ?? current.locationId}</KeyValue>
+              <KeyValue label="Location">{locationName ?? current.locationId ?? 'Not recorded'}</KeyValue>
               <KeyValue label="Department">{departmentName ?? current.departmentId ?? '—'}</KeyValue>
               <KeyValue label="Designation">{designationName ?? current.designationId ?? '—'}</KeyValue>
             </dl>
@@ -200,6 +236,20 @@ export default function EmployeeDetailPage() {
             />
           </Card>
 
+          <Card>
+            <EmployeeFieldsCard
+              employee={current}
+              definitions={fields.definitions}
+              showRetired={showRetired}
+              onToggleRetired={() => {
+                setOverride(null);
+                setShowRetired((value) => !value);
+              }}
+              onClearRetired={setClearTarget}
+              locationName={locationName}
+            />
+          </Card>
+
           {editing && (
             <EmployeeForm
               key={current.id}
@@ -210,6 +260,9 @@ export default function EmployeeDetailPage() {
               departments={references.departments}
               designations={references.designations}
               referenceError={references.error}
+              definitions={fields.definitions}
+              definitionsError={fields.error}
+              onRetryDefinitions={fields.reload}
               onSaved={(saved) => {
                 setOverride(saved);
                 setEditing(false);
@@ -220,6 +273,20 @@ export default function EmployeeDetailPage() {
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={clearTarget !== null}
+        title="Clear this field?"
+        message={
+          clearTarget
+            ? `"${clearTarget.label}" was retired by your company. Clearing removes this employee's stored value; the field itself stays retired and other employees are untouched.`
+            : ''
+        }
+        confirmLabel="Clear value"
+        loading={clearing}
+        onConfirm={() => void clearRetiredValue()}
+        onCancel={() => setClearTarget(null)}
+      />
     </div>
   );
 }

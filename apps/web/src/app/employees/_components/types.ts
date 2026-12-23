@@ -36,23 +36,92 @@ export interface Employee {
   fullName: string;
   /** Where the payslip is sent. Personal data. */
   email?: string;
-  dateOfBirth: string;
-  gender: Gender;
-  dateOfJoining: string;
+  /** Nullable since O2: a DRAFT may be saved with nothing but a name. */
+  dateOfBirth: string | null;
+  gender: Gender | null;
+  dateOfJoining: string | null;
   dateOfExit?: string;
   /** Contractual notice period in days. Master data only: notice pay at
    *  settlement is a per-run decision and never assumed from this. */
   noticePeriodDays?: number;
   status: EmployeeStatus;
-  locationId: string;
+  locationId: string | null;
   departmentId?: string;
   designationId?: string;
+  /** The owner's own columns (O2). Optional here because older API builds
+   *  do not send all of them. */
+  fatherName?: string;
+  mobile?: string;
+  employmentType?: string;
+  pan?: string;
+  uan?: string;
+  esicIpNumber?: string;
+  aadhaarRef?: string;
+  /** Already masked by the API, e.g. "****1234". Never a full number. */
+  pfAccountNumberMasked?: string;
+  address?: EmployeeAddress;
+  /** The company's own field values, keyed by field definition. */
+  customFields?: Record<string, unknown>;
   statutoryFlags?: StatutoryFlags;
   bankAccounts?: BankAccount[];
   /** Current annual CTC in paise — sent by the list endpoint so a page of
    *  employees costs one request instead of one per row. */
   ctcPaise?: string | null;
 }
+
+// ── The company's field definitions ───────────────────────────────────────
+
+export type FieldDataType =
+  | 'TEXT'
+  | 'NUMBER'
+  | 'MONEY'
+  | 'DATE'
+  | 'SELECT'
+  | 'MULTISELECT'
+  | 'BOOLEAN'
+  | 'PHONE'
+  | 'EMAIL'
+  | 'ADDRESS';
+
+/** One row of GET /v1/employee-fields. */
+export interface FieldDefinition {
+  id: string;
+  fieldKey: string;
+  label: string;
+  section: string;
+  dataType: string;
+  isSystem: boolean;
+  requiredToSave: boolean;
+  requiredForPayroll: boolean;
+  options: string[];
+  defaultValue: unknown;
+  helpText: string | null;
+  sortOrder: string;
+  showInList: boolean;
+  showInExport: boolean;
+  active: boolean;
+}
+
+/** One part of an address: the lines, the city, the state, the pincode. */
+export interface EmployeeAddressPart {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+}
+
+/** The employee's address: permanent, present, and whether they are the same. */
+export interface EmployeeAddress {
+  permanent?: EmployeeAddressPart;
+  present?: EmployeeAddressPart;
+  sameAsPermanent?: boolean;
+}
+
+/** What a company-defined field holds while the form is being filled. */
+export type CustomFieldValue = string | number | boolean | string[] | EmployeeAddress | null;
+
+export type CustomFieldValues = Record<string, CustomFieldValue>;
 
 export interface WorkLocation {
   id: string;
@@ -179,7 +248,8 @@ export interface EmployeeFormValues {
   /** Where the payslip is sent. Personal data. */
   email?: string;
   dateOfBirth: string;
-  gender: Gender;
+  /** Empty means "not specified" - a draft must not invent a gender. */
+  gender: Gender | '';
   dateOfJoining: string;
   dateOfExit: string;
   /** Days, as typed. Empty means "not recorded". */
@@ -200,6 +270,8 @@ export interface EmployeeFormValues {
   gratuityEligible: boolean;
   yearsOfService: string;
   bonusDaysWorkedInYear: string;
+  /** The company's own fields, keyed by fieldKey. */
+  customFields: CustomFieldValues;
 }
 
 export interface SalaryComponentRow {

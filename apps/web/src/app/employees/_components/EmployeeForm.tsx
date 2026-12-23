@@ -1,26 +1,33 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
 import { Field } from '@/components/ui/Field';
+import { Modal } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
 import { useToast } from '@/hooks/useToast';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { CompanyFieldsForm } from './CompanyFields';
 import { errorMessage } from './errors';
+import { customDefinitions, initialCustomValues, isEmptyFieldValue, withDefaults } from './fields';
 import { GENDER_OPTIONS, STATUS_OPTIONS } from './options';
 import type {
+  CustomFieldValue,
+  CustomFieldValues,
   Department,
   Designation,
   Employee,
   EmployeeFormValues,
+  FieldDefinition,
   StatutoryFlags,
   WorkLocation,
 } from './types';
 import { Checkbox, TextArea } from './ui';
-import { validateEmployeeForm } from './validation';
+import { customErrorKey, validateEmployeeForm } from './validation';
+import { rupeesToPaise } from './money';
 
 export interface EmployeeFormProps {
   mode: 'create' | 'edit';
@@ -30,7 +37,13 @@ export interface EmployeeFormProps {
   departments: Department[];
   designations: Designation[];
   referenceError?: string | null;
+  /** The company's field set, from GET /v1/employee-fields. */
+  definitions?: FieldDefinition[];
+  definitionsError?: string | null;
+  onRetryDefinitions?: () => void;
   onSaved: (employee: Employee) => void;
+  /** Open an employee that already holds the code a create collided with. */
+  onOpenExisting?: (employeeId: string) => void;
   onCancel?: () => void;
 }
 
@@ -40,7 +53,9 @@ function emptyValues(): EmployeeFormValues {
     email: '',
     fullName: '',
     dateOfBirth: '',
-    gender: 'MALE',
+    // Not specified: a draft must not invent a gender, and a full save may
+    // leave it out - the API accepts null and payroll does not require it.
+    gender: '',
     dateOfJoining: '',
     dateOfExit: '',
     noticePeriodDays: '',
@@ -60,6 +75,7 @@ function emptyValues(): EmployeeFormValues {
     gratuityEligible: true,
     yearsOfService: '',
     bonusDaysWorkedInYear: '',
+    customFields: {},
   };
 }
 
@@ -69,12 +85,12 @@ function fromEmployee(employee: Employee): EmployeeFormValues {
     employeeCode: employee.employeeCode,
     fullName: employee.fullName,
     dateOfBirth: employee.dateOfBirth?.slice(0, 10) ?? '',
-    gender: employee.gender,
+    gender: employee.gender ?? '',
     dateOfJoining: employee.dateOfJoining?.slice(0, 10) ?? '',
     dateOfExit: employee.dateOfExit?.slice(0, 10) ?? '',
     noticePeriodDays: employee.noticePeriodDays === undefined ? '' : String(employee.noticePeriodDays),
     status: employee.status,
-    locationId: employee.locationId,
+    locationId: employee.locationId ?? '',
     departmentId: employee.departmentId ?? '',
     designationId: employee.designationId ?? '',
     pf: flags.pf ?? false,
@@ -90,6 +106,7 @@ function fromEmployee(employee: Employee): EmployeeFormValues {
     yearsOfService: flags.yearsOfService ?? '',
     bonusDaysWorkedInYear:
       flags.bonusDaysWorkedInYear === undefined ? '' : String(flags.bonusDaysWorkedInYear),
+    customFields: {},
   };
 }
 
@@ -102,8 +119,8 @@ function withCurrent(
   return [...options, { value: currentId, label: `${fallbackLabel} (${currentId.slice(0, 8)}…)` }];
 }
 
-function toPayload(values: EmployeeFormValues) {
-  const statutoryFlags: StatutoryFlags = {
+function statutoryFlags(values: EmployeeFormValues): StatutoryFlags {
+  const flags: StatutoryFlags = {
     pf: values.pf,
     pfEps: values.pfEps,
     pfWageBasis: values.pfWageBasis,
@@ -113,27 +130,108 @@ function toPayload(values: EmployeeFormValues) {
     lwfSupervisory: values.lwfSupervisory,
     gratuityEligible: values.gratuityEligible,
   };
-  if (values.pfVpfRate.trim()) statutoryFlags.pfVpfRate = values.pfVpfRate.trim();
+  if (values.pfVpfRate.trim()) flags.pfVpfRate = values.pfVpfRate.trim();
   if (values.ptExempt && values.ptExemptReason.trim())
-    statutoryFlags.ptExemptReason = values.ptExemptReason.trim();
-  if (values.yearsOfService.trim()) statutoryFlags.yearsOfService = values.yearsOfService.trim();
+    flags.ptExemptReason = values.ptExemptReason.trim();
+  if (values.yearsOfService.trim()) flags.yearsOfService = values.yearsOfService.trim();
   if (values.bonusDaysWorkedInYear.trim())
-    statutoryFlags.bonusDaysWorkedInYear = Number(values.bonusDaysWorkedInYear);
+    flags.bonusDaysWorkedInYear = Number(values.bonusDaysWorkedInYear);
+  return flags;
+}
 
-  return {
+/**
+ * The company's values, converted to what the API stores.
+ *
+ * A field that was filled is sent as its typed value (money as integer paise,
+ * a number as a number). A field the employee HAD and the user cleared is sent
+ * as `null` - the API reads that as a removal - so an edit can empty a field
+ * without deleting the key by hand. A boolean is sent when it is true, when it
+ * was true before (unchecking is a change), or when the company requires it
+ * (the API refuses a required field with no value, and `false` is a value).
+ */
+function customFieldsPayload(
+  definitions: FieldDefinition[],
+  values: CustomFieldValues,
+  initialValues: CustomFieldValues,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const definition of definitions) {
+    if (!definition.active || definition.isSystem) continue;
+    const key = definition.fieldKey;
+    const value = values[key];
+    const hadValue = !isEmptyFieldValue(initialValues[key]);
+    if (definition.dataType === 'BOOLEAN') {
+      if (value === true) out[key] = true;
+      else if (hadValue) out[key] = false;
+      else if (definition.requiredToSave) out[key] = false;
+      continue;
+    }
+    if (isEmptyFieldValue(value)) {
+      if (hadValue) out[key] = null;
+      continue;
+    }
+    switch (definition.dataType) {
+      case 'NUMBER':
+        out[key] = Number(value);
+        break;
+      case 'MONEY': {
+        const paise = rupeesToPaise(String(value));
+        if (paise !== null) out[key] = paise;
+        break;
+      }
+      default:
+        out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * The create/patch body.
+ *
+ * For a DRAFT, only what was filled is sent: an empty date is `null` (or left
+ * out where the API does not accept null on a patch), never today's date, a
+ * default gender or the first location. The API already lets a draft be a
+ * name and a code; the form must not add anything to that.
+ */
+function toPayload(
+  values: EmployeeFormValues,
+  intent: 'save' | 'draft',
+  customFields: Record<string, unknown>,
+): Record<string, unknown> {
+  const draft = intent === 'draft';
+  const payload: Record<string, unknown> = {
     employeeCode: values.employeeCode.trim(),
     fullName: values.fullName.trim(),
-    dateOfBirth: values.dateOfBirth,
-    gender: values.gender,
-    dateOfJoining: values.dateOfJoining,
-    dateOfExit: values.dateOfExit || null,
-    noticePeriodDays: values.noticePeriodDays.trim() === '' ? null : Number(values.noticePeriodDays.trim()),
-    status: values.status,
-    locationId: values.locationId,
-    departmentId: values.departmentId || null,
-    designationId: values.designationId || null,
-    statutoryFlags,
+    status: draft ? 'DRAFT' : values.status,
   };
+
+  if (draft) {
+    payload.dateOfBirth = values.dateOfBirth || null;
+    payload.gender = values.gender || null;
+    // A patch refuses a null joining date, so an empty one is simply left out.
+    if (values.dateOfJoining) payload.dateOfJoining = values.dateOfJoining;
+    if (values.dateOfExit) payload.dateOfExit = values.dateOfExit;
+    if (values.noticePeriodDays.trim())
+      payload.noticePeriodDays = Number(values.noticePeriodDays.trim());
+    payload.locationId = values.locationId || null;
+    if (values.departmentId) payload.departmentId = values.departmentId;
+    if (values.designationId) payload.designationId = values.designationId;
+  } else {
+    payload.dateOfBirth = values.dateOfBirth;
+    payload.gender = values.gender || null;
+    payload.dateOfJoining = values.dateOfJoining;
+    payload.dateOfExit = values.dateOfExit || null;
+    payload.noticePeriodDays =
+      values.noticePeriodDays.trim() === '' ? null : Number(values.noticePeriodDays.trim());
+    payload.locationId = values.locationId;
+    payload.departmentId = values.departmentId || null;
+    payload.designationId = values.designationId || null;
+    payload.statutoryFlags = statutoryFlags(values);
+  }
+
+  if (Object.keys(customFields).length > 0) payload.customFields = customFields;
+  return payload;
 }
 
 export function EmployeeForm({
@@ -144,16 +242,49 @@ export function EmployeeForm({
   departments,
   designations,
   referenceError,
+  definitions = [],
+  definitionsError,
+  onRetryDefinitions,
   onSaved,
+  onOpenExisting,
   onCancel,
 }: EmployeeFormProps) {
   const toast = useToast();
   const [values, setValues] = useState<EmployeeFormValues>(() =>
     initial ? fromEmployee(initial) : emptyValues(),
   );
+  // The company's values live beside the typed ones: the form state is the
+  // same shape for both, and only the payload knows the difference.
+  const [customValues, setCustomValues] = useState<CustomFieldValues>(() =>
+    initialCustomValues(definitions, initial?.customFields),
+  );
+  // What the employee already had, so a cleared field can be sent as null
+  // instead of being silently kept.
+  const initialCustom = useRef<CustomFieldValues>(
+    initialCustomValues(definitions, initial?.customFields),
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<'save' | 'draft' | null>(null);
+  const [duplicate, setDuplicate] = useState<{ code: string } | null>(null);
+  const [duplicateLookup, setDuplicateLookup] = useState<{ loading: boolean; message: string | null }>(
+    { loading: false, message: null },
+  );
+
+  // The field set arrives after the first render. The employee's stored values
+  // win over a definition default, and a key already on screen is never
+  // overwritten by either.
+  useEffect(() => {
+    if (definitions.length === 0) return;
+    initialCustom.current = initialCustomValues(definitions, initial?.customFields);
+    setCustomValues((previous) => {
+      const merged = { ...previous };
+      for (const [key, value] of Object.entries(initialCustom.current)) {
+        if (!(key in merged)) merged[key] = value;
+      }
+      return withDefaults(definitions, merged);
+    });
+  }, [definitions, initial]);
 
   const update = <K extends keyof EmployeeFormValues>(key: K, value: EmployeeFormValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -165,10 +296,20 @@ export function EmployeeForm({
     });
   };
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const updateCustom = (fieldKey: string, value: CustomFieldValue) => {
+    setCustomValues((prev) => ({ ...prev, [fieldKey]: value }));
+    setErrors((prev) => {
+      const key = customErrorKey(fieldKey);
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const save = async (intent: 'save' | 'draft') => {
     setServerError(null);
-    const nextErrors = validateEmployeeForm(values);
+    const nextErrors = validateEmployeeForm(values, { intent, definitions });
     setErrors(nextErrors);
     const firstError = Object.keys(nextErrors)[0];
     if (firstError) {
@@ -176,19 +317,64 @@ export function EmployeeForm({
       return;
     }
 
-    setSaving(true);
+    setSaving(intent);
     try {
-      const payload = toPayload(values);
+      const payload = toPayload(
+        values,
+        intent,
+        customFieldsPayload(definitions, customValues, initialCustom.current),
+      );
       const saved =
         mode === 'create'
           ? await api.post<Employee>('/v1/employees', payload)
           : await api.patch<Employee>(`/v1/employees/${employeeId}`, payload);
-      toast.push(mode === 'create' ? 'Employee created' : 'Employee updated', 'success');
+      toast.push(
+        intent === 'draft' ? 'Draft saved' : mode === 'create' ? 'Employee created' : 'Employee updated',
+        'success',
+      );
       onSaved(saved);
     } catch (error) {
-      setServerError(errorMessage(error));
+      // A duplicate employee code is a 409 from the unique index. It is not
+      // an anonymous "conflict": the code the person typed names the employee
+      // that already has it, and the dialog offers to open that record.
+      if (mode === 'create' && error instanceof ApiError && error.status === 409) {
+        setDuplicate({ code: values.employeeCode.trim() });
+        setDuplicateLookup({ loading: false, message: null });
+      } else {
+        setServerError(errorMessage(error));
+      }
     } finally {
-      setSaving(false);
+      setSaving(null);
+    }
+  };
+
+  const openExisting = async () => {
+    if (!duplicate) return;
+    setDuplicateLookup({ loading: true, message: null });
+    try {
+      const res = await api.get<{ items: Employee[] }>(
+        `/v1/employees?search=${encodeURIComponent(duplicate.code)}&pageSize=200`,
+      );
+      const wanted = duplicate.code.trim().toLowerCase();
+      const match = (res.items ?? []).find(
+        (employee) => employee.employeeCode.trim().toLowerCase() === wanted,
+      );
+      if (match && onOpenExisting) {
+        setDuplicate(null);
+        onOpenExisting(match.id);
+      } else {
+        setDuplicateLookup({
+          loading: false,
+          message:
+            'No employee with that exact code was found in this company. Check the code and try again.',
+        });
+      }
+    } catch {
+      setDuplicateLookup({
+        loading: false,
+        message:
+          'The employee list could not be searched. Open the Employees page and look for the code there.',
+      });
     }
   };
 
@@ -207,14 +393,36 @@ export function EmployeeForm({
     values.designationId,
     'Current designation',
   );
+  const hasCompanyFields = customDefinitions(definitions).length > 0;
 
   return (
-    <form onSubmit={submit} noValidate className="space-y-4">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save('save');
+      }}
+      noValidate
+      className="space-y-4"
+    >
       {serverError && <ErrorBanner message={serverError} />}
       {referenceError && (
         <div className="rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] px-4 py-3 text-sm text-[var(--warning-text)]">
           {referenceError}
         </div>
+      )}
+      {definitionsError && (
+        <Alert
+          tone="warning"
+          action={
+            onRetryDefinitions ? (
+              <Button size="sm" variant="secondary" onClick={onRetryDefinitions}>
+                Retry
+              </Button>
+            ) : undefined
+          }
+        >
+          {definitionsError} You can still save the standard fields.
+        </Alert>
       )}
 
       <Card title="Personal" subtitle="Identity and employment dates">
@@ -248,7 +456,7 @@ export function EmployeeForm({
           <Select
             id="gender"
             label="Gender"
-            options={GENDER_OPTIONS.map((o) => ({ ...o }))}
+            options={[{ value: '', label: 'Not specified' }, ...GENDER_OPTIONS.map((o) => ({ ...o }))]}
             value={values.gender}
             onChange={(e) => update('gender', e.target.value as EmployeeFormValues['gender'])}
             error={errors.gender}
@@ -474,16 +682,65 @@ export function EmployeeForm({
         </div>
       </Card>
 
+      {hasCompanyFields && (
+        <Card
+          title="Company fields"
+          subtitle="Defined by your company for every employee"
+        >
+          <CompanyFieldsForm
+            definitions={definitions}
+            values={customValues}
+            errors={errors}
+            onChange={updateCustom}
+          />
+        </Card>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" loading={saving}>
+        <Button type="submit" loading={saving === 'save'}>
           {mode === 'create' ? 'Create employee' : 'Save changes'}
         </Button>
+        {(mode === 'create' || values.status === 'DRAFT') && (
+          <Button
+            type="button"
+            variant="secondary"
+            loading={saving === 'draft'}
+            onClick={() => void save('draft')}
+          >
+            Save as draft
+          </Button>
+        )}
         {onCancel && (
-          <Button type="button" variant="secondary" onClick={onCancel} disabled={saving}>
+          <Button type="button" variant="secondary" onClick={onCancel} disabled={saving !== null}>
             Cancel
           </Button>
         )}
       </div>
+
+      <Modal
+        open={duplicate !== null}
+        onClose={() => setDuplicate(null)}
+        title="Employee code already exists"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDuplicate(null)}>
+              Keep editing
+            </Button>
+            <Button onClick={() => void openExisting()} loading={duplicateLookup.loading}>
+              Open existing employee
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm">
+          An employee with the code{' '}
+          <span className="mono font-medium">{duplicate?.code}</span> already exists in this
+          company, so nothing was saved.
+        </p>
+        {duplicateLookup.message && (
+          <p className="mt-2 text-sm text-[var(--muted)]">{duplicateLookup.message}</p>
+        )}
+      </Modal>
     </form>
   );
 }
