@@ -16,6 +16,7 @@ import { RunStatusStepper } from '@/components/ui/RunStatusStepper';
 import { TotalsCards } from '../../_components/TotalsCards';
 import { VarianceStrip } from '../../_components/VarianceStrip';
 import { RunExportsCard } from '../../_components/RunExportsCard';
+import { PayableDaysDerivation, fetchBasisMap, type BasisInfo } from '../../_components/PayableDaysDerivation';
 import { LineTable } from '../../_components/LineTable';
 import { ExceptionList } from '../../_components/ExceptionList';
 import { ExportMenu } from '../../_components/ExportMenu';
@@ -62,6 +63,22 @@ const [varianceLoading, setVarianceLoading] = useState(false);
 const [varianceError, setVarianceError] = useState<string | null>(null);
 const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [basisMap, setBasisMap] = useState<Record<string, BasisInfo>>({});
+  useEffect(() => {
+    if (!id || !run?.status) return;
+    let cancelled = false;
+    fetchBasisMap(String(id))
+      .then((m) => {
+        if (!cancelled) setBasisMap(m);
+      })
+      .catch(() => {
+        if (!cancelled) setBasisMap({});
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Reload when the run's lifecycle status changes (COMPUTED -> APPROVED -> LOCKED).
+  }, [id, run?.status]);
   const [sortKey, setSortKey] = useState<'code' | 'gross' | 'net'>('code');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [approveOpen, setApproveOpen] = useState(false);
@@ -597,7 +614,9 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                       <td className="text-right mono">{rupees(r.grossPaise)}</td>
                       <td className="text-right mono">{rupees(r.employeeDeductionsPaise)}</td>
                       <td className="text-right mono">{rupees(r.netPaise)}</td>
-                      <td className="text-right">{r.payableDays}</td>
+                      <td className="text-right" title="Basis payable days (divisor minus LOP); expand for real calendar days and breakdown">
+                        {basisMap[r.employeeCode]?.basisPayableDays ?? r.payableDays}
+                      </td>
                       <td className="text-right">{r.lopDays}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <button
@@ -611,6 +630,15 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
                     {expanded === r.employeeId && (
                       <tr>
                         <td colSpan={8} className="bg-gray-50">
+                          <PayableDaysDerivation
+                            runId={String(id)}
+                            employeeId={r.employeeId}
+                            employeeCode={r.employeeCode}
+                            basisInfo={basisMap[r.employeeCode]}
+                            fallbackPayableDays={r.payableDays}
+                            fallbackLopDays={r.lopDays}
+                            factor={r.factor}
+                          />
                           <div className="text-xs text-muted mb-1">Rule packs: {Object.entries(r.rulePackVersions).map(([k,v]) => `${k}=${v}`).join(', ')}</div>
                           <LineTable lines={r.lines} />
                         </td>
