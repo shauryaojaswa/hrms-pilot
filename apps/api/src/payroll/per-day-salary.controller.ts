@@ -21,11 +21,11 @@ export class PerDaySalaryController {
   @Get('runs/:id/per-day')
   async get(
     @Tenant() context: TenantContext,
+    @Res() response: Response,
     @Param('id') runId: string,
     @Query('view') view?: string,
     @Query('format') format?: string,
     @Query('employeeId') employeeId?: string,
-    @Res() response: Response,
   ): Promise<void> {
     const wantsFile = format !== undefined && format !== 'json';
     requireRoles(context, wantsFile ? 'payroll.export' : 'payroll.view');
