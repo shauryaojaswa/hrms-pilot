@@ -40,14 +40,23 @@ finishing at time of writing — check `gh run list` for `f07d0b4` before claimi
 fails on expired AWS credentials (expected until owner runs `aws login`).
 
 **In flight under free subagents (do NOT treat as landed until re-run and committed):**
-1. O7 Model A: `payroll_cycles` + `period_key` migrations `0087`/`0088` (already applied to local DB by that lane),
-   transition-period generation, `periodCredit` policy, `resolvePeriod` + worker parity, `verify-rls.mjs` 78 tables.
-   Until O7 is committed and `db:verify`/`db:lint` re-run by the lead, do NOT create or apply other migration files.
-2. `apps/web/e2e/multi-company-gate.spec.ts`: O-A/O-B Playwright gate spec (operator with 3 companies, switcher,
-   manual + Excel onboarding, 3 cycles each preview → 2nd-user approve → lock → XLSX/PDF) — spec authoring only;
-   the lead still has to run it with Playwright and fix any real failures.
-3. O8 leave upload on existing tables (`leave-upload.ts`, `leave.service.ts`, `leave.controller.ts`): matching
-   precedence, fuzzy confirmation, overdraw → LWP, no attendance overwrite, idempotent per-date upload.
+1. Leave opening balances with maker-checker (`0090` migration, `leave_opening_imports` + rows) and company
+   monthly credit rule (1.25 PL / 1 CL) via `tenant_settings` + concurrency-safe idempotent accrual +
+   opening/credit/availed/closing breakdown. That lane alone applies migrations (`verify-rls.mjs` 79 -> +N).
+2. Stored-period picker in the New run wizard on `apps/web/src/app/payroll/page.tsx` plus
+   `apps/web/e2e/payroll-period-picker.spec.ts` (subagent writes and typechecks only; lead runs Playwright).
+
+**Latest verified landings after the table above (24 Dec, commits on `origin/main`):**
+- `65904f1` O7 Model A `payroll_cycles` + `period_key` + `periodCredit` (migrations `0087`/`0088`); `da16e86` `/setup/payroll-cycle` UI; ADR-022 in `36d9c2b`.
+- `493ca6d` O8 leave upload (`/v1/leave/upload` — code/name+DOJ/fuzzy confirm, LWP overdraw in hundredths, no attendance overwrite, idempotent per date; 54/54 tests re-run by lead).
+- `ceccddd` + `01057bd` gate O-A/O-B spec `multi-company-gate.spec.ts` (3 journeys verified locally and in CI).
+- `bbbff2a` run-page payable-days derivation (basis `divisor − LOP` beside real calendar days; `payable-days-derivation.spec.ts` green).
+- `fff7910` O4 saved per-company header mappings by fingerprint (`0089_employee_import_mappings`; `GET/POST /v1/employee-imports/mappings`; `db:verify` 272 checks / 79 tables). **Next free migration: `0090` until leave lane takes it.**
+- `c97d7d9` O5 salary import wizard UI `/employees/import-salary` (`salary-import-ui.spec.ts` green locally; commit counts read from `response.committed.*`).
+- `f774c2c` O9 ESI auto-applicability from basis at `createSalaryVersion` + pre-flight ESI crossing findings + PT/LWF manual override with mandatory reason + incentive gross-up rate option (`incentiveGrossUpRate` 0..1, default off, `INCENTIVE_GROSS_UP` line + warning). Engine + overlay + policy 179/179 re-run by lead.
+- `faa1215` Company logo on salary register PDF (`TabularModel.logo`, `BrandingService.logoBytes` fetched outside run `withTenant`, PNG/JPEG only, text-only fallback if store unconfigured; byte-identical on repeat; 24 tests green).
+- **Rate limit fix `d7d5ef6` (CI green 13/13 non-Deploy on this commit — full Playwright + gate journeys + migrations through 0088/0089 in CI):** pre-identity `rateLimitMiddleware` had put every `/auth` path (including authenticated `GET /v1/auth/tenants`) on the anonymous **60/min per-IP** sign-in pool. 200 office users behind one NAT (or 72 CI specs from `127.0.0.1`) exhausted it together -> 429s. `checkAnonymous` now limits only `PRE_IDENTITY_AUTH_PATHS` (`config`, `callback`, `join`, `self-signup`, `logout`) per IP; `tenants`/`me`/`switch-tenant` use `checkVerified` per tenant+user in `AuthController` after `currentIdentity` (`feature_flags.rate_limits.auth` override works per user). Tests prove both sides (16/16 pass). Do not weaken this or raise global IP limits in production.
+- `d0bd57b` Playwright trap to remember: Next's `<div id="__next-route-announcer__" role="alert">` also has `role="alert"` — ALWAYS assert alerts with `getByRole('alert').filter({ hasText: ... })`, never bare `getByRole('alert')`. And `Button` with `disabledReason` wraps in a `<span>`; `disabled` prop disables button. And salary-import `commit` returns real commit counts under `response.committed` (top-level `create`/`update` are preview counts).
 
 **Next free migration number after O7 lands:** `0089` (if O7 creates only `0087` and `0088` — verify `ls db/migrations` first).
 **Remaining open build items:** saved per-company header mappings (`employee_import_mappings`) + contract migration
