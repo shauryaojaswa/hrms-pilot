@@ -183,6 +183,25 @@ export function validateAddress(value: unknown, label = 'address'): EmployeeAddr
   return out;
 }
 
+/**
+ * An address, as the lines a printed form carries.
+ *
+ * The present address is preferred; when there is none, the permanent one is
+ * used. Empty parts are dropped, so a form never prints an empty line for a
+ * city nobody recorded.
+ */
+export function addressLines(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const address = value as EmployeeAddress;
+  const hasContent = (part?: AddressPart) =>
+    part !== undefined && Object.values(part).some((item) => typeof item === 'string' && item.length > 0);
+  const part = hasContent(address.present) ? address.present : address.permanent;
+  if (!part) return [];
+  return [part.line1, part.line2, part.city, part.state, part.pincode].filter(
+    (item): item is string => typeof item === 'string' && item.length > 0,
+  );
+}
+
 export function filterStatutoryFlags(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const out: Record<string, unknown> = {};

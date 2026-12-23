@@ -200,8 +200,8 @@ export class EmployeesService {
       assertRequiredCustomFields(definitions, customFields);
       const employmentType = body.employmentType ?? null;
       const r = await c.query(
-        `INSERT INTO employees (tenant_id, employee_code, full_name, email, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal, father_name, mobile, employment_type, pf_account_number, address, custom_fields)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23,$24::jsonb,$25::jsonb) RETURNING *`,
+        `INSERT INTO employees (tenant_id, employee_code, full_name, email, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, father_name, mobile, employment_type, pf_account_number, address, custom_fields)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21,$22,$23::jsonb,$24::jsonb) RETURNING *`,
         [
           tenantId,
           body.employeeCode,
@@ -228,7 +228,6 @@ export class EmployeesService {
               ? APPRENTICE_STATUTORY_FLAGS
               : filterStatutoryFlags(body.statutoryFlags ?? {}),
           ),
-          JSON.stringify(body.personal ?? {}),
           body.fatherName ?? null,
           body.mobile ?? null,
           employmentType,
@@ -352,7 +351,7 @@ export class EmployeesService {
         assertRequiredCustomFields(definitions, merged);
         set('custom_fields', JSON.stringify(merged));
       }
-      if (body.personal !== undefined) set('personal', JSON.stringify(body.personal));
+
       if (fields.length > 0) {
         vals.push(tenantId, id);
         await c.query(`UPDATE employees SET ${fields.join(',')} WHERE tenant_id=$${i} AND id=$${i+1}`, vals);
@@ -505,6 +504,15 @@ export class EmployeesService {
     // patch share this validator, so a value that is wrong on the way in is
     // refused on the way in - in both directions.
     this.validateOwnerFields(body);
+    // `personal` is retired: it was an untyped bag nobody could trust, and
+    // its contents now have named columns. A request that still sends it is
+    // refused rather than silently ignored - an address dropped without a
+    // word is an address the payslip never reaches.
+    if (body.personal !== undefined) {
+      throw new ValidationError(
+        'personal is retired: use the named fields (address, email, mobile, fatherName)',
+      );
+    }
     if (
       body.customFields !== undefined &&
       (body.customFields === null ||

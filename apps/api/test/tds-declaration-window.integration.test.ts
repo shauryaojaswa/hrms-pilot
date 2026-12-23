@@ -99,8 +99,9 @@ beforeAll(async () => {
 
   employeeA = (
     await owner.query(
-      `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags, pan)
-       VALUES ($1,'WA-1','Anita Desai','1990-01-01','FEMALE','2024-04-01',$2,'{}'::jsonb,$3) RETURNING id`,
+      `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags, pan, address)
+       VALUES ($1,'WA-1','Anita Desai','1990-01-01','FEMALE','2024-04-01',$2,'{}'::jsonb,$3,
+               '{"present":{"line1":"12 MG Road","line2":"Flat 4","city":"Pune","state":"Maharashtra","pincode":"411001"}}'::jsonb) RETURNING id`,
       [tenantId, location, encryptIdentifier('CCCCC3333C')],
     )
   ).rows[0].id;
@@ -380,6 +381,15 @@ describe('the tax certificate', () => {
     expect(res.json.totals.salaryPaise).toBe('5000000');
     expect(res.json.quarters[0].label).toBe('Q1 (Apr - Jun)');
     expect(res.json.quarters[0].tdsPaise).toBe('25000');
+
+    // The address is the employee's own column, printed as lines.
+    expect(res.json.employee.addressLines).toEqual([
+      '12 MG Road',
+      'Flat 4',
+      'Pune',
+      'Maharashtra',
+      '411001',
+    ]);
 
     // The signature is a placeholder, and it says so.
     expect(res.json.signature.status).toBe('NOT_SIGNED');

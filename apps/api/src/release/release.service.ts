@@ -146,16 +146,16 @@ export class ReleaseService {
           },
         ];
         const emp = await this.db.withTenant(tenantId, async (client) => {
-          const r = await client.query<{ personal: any; employee_code: string; email: string | null }>(
-            `SELECT personal, employee_code FROM employees WHERE tenant_id=$1 AND id=$2`,
+          const r = await client.query<{ employee_code: string; email: string | null }>(
+            `SELECT employee_code, email FROM employees WHERE tenant_id=$1 AND id=$2`,
             [tenantId, employeeId],
           );
           return r.rows[0];
         });
-        // The employee's own column first, then whatever the file brought, then the
-    // employee code - which is not an address, but is better than nothing.
-    recipient =
-      emp?.email || (emp?.personal && (emp.personal.email || emp.personal.Email)) || emp?.employee_code || '';
+        // The employee's own column first, then the employee code - which is
+        // not an address, but is better than nothing. `personal` is retired:
+        // the email lives in its own column.
+        recipient = emp?.email || emp?.employee_code || '';
       } catch (e) {
         genError = e instanceof Error ? e.message : String(e);
       }
@@ -499,16 +499,16 @@ export class ReleaseService {
           },
         ];
         const emp = await this.db.withTenant(tenantId, async (client) => {
-          const r = await client.query<{ personal: any; employee_code: string; email: string | null }>(
-            `SELECT personal, employee_code, email FROM employees WHERE tenant_id=$1 AND id=$2`,
+          const r = await client.query<{ employee_code: string; email: string | null }>(
+            `SELECT employee_code, email FROM employees WHERE tenant_id=$1 AND id=$2`,
             [tenantId, row.employee_id],
           );
           return r.rows[0];
         });
-        // The employee's own column first, then whatever the file brought, then the
-    // employee code - which is not an address, but is better than nothing.
-    recipient =
-      emp?.email || (emp?.personal && (emp.personal.email || emp.personal.Email)) || emp?.employee_code || '';
+        // The employee's own column first, then the employee code - which is
+        // not an address, but is better than nothing. `personal` is retired:
+        // the email lives in its own column.
+        recipient = emp?.email || emp?.employee_code || '';
       } catch (e) {
         const text = e instanceof Error ? e.message : String(e);
         await this.markFailed(tenantId, row.id, text, row.attempts + 1, false);

@@ -36,6 +36,7 @@ import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 import { decryptIdentifier } from '../common/crypto.js';
+import { addressLines } from '../employees/employees.validation.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { tdsFormForFinancialYear } from '../exports/tds-form.js';
 import { financialYearBounds } from './tds-declaration.validation.js';
@@ -134,7 +135,7 @@ export class Form16Service {
         employee_code: string;
         full_name: string;
         pan: string | null;
-        personal: { lines?: string[] } | null;
+        address: unknown;
         date_of_joining: string | null;
         designation: string | null;
         entity_name: string | null;
@@ -144,7 +145,7 @@ export class Form16Service {
         entity_address: { lines?: string[] } | null;
         tenant_name: string;
       }>(
-        `SELECT e.id, e.employee_code, e.full_name, e.pan, e.personal, e.date_of_joining,
+        `SELECT e.id, e.employee_code, e.full_name, e.pan, e.address, e.date_of_joining,
                 d.name AS designation,
                 le.name AS entity_name, le.pan AS entity_pan, le.gstin AS entity_gstin,
                 le.tan AS entity_tan,
@@ -234,9 +235,9 @@ export class Form16Service {
           employeeCode: person.employee_code,
           fullName: person.full_name,
           pan: decryptIdentifier(person.pan),
-          addressLines: Array.isArray(person.personal?.lines)
-            ? (person.personal!.lines as string[])
-            : [],
+          // The address the employee gave, as printed lines - from its own
+          // column, not from the retired `personal` bag.
+          addressLines: addressLines(person.address),
           dateOfJoining: person.date_of_joining,
           designation: person.designation,
         },
