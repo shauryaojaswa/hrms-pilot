@@ -5,6 +5,7 @@ import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { SessionModule } from '../session/session.module.js';
 import { InvitesModule } from '../invites/invites.module.js';
+import { OperatorModule } from '../operator/operator.module.js';
 
 export const COGNITO_CONFIG = Symbol('COGNITO_CONFIG');
 
@@ -20,7 +21,12 @@ export const COGNITO_CONFIG = Symbol('COGNITO_CONFIG');
  */
 @Global()
 @Module({
-  imports: [SessionModule, InvitesModule],
+  // OperatorModule is imported explicitly even though it is @Global(): a
+  // global module only exists in an injector once the ROOT module graph has
+  // imported it. Custom test/host modules that import AuthModule (e.g.
+  // manager or notification suites) must get OperatorService with AuthModule,
+  // never depend on AppModule's import order to boot.
+  imports: [SessionModule, InvitesModule, OperatorModule],
   controllers: [AuthController],
   providers: [
     {

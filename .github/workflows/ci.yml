@@ -265,7 +265,7 @@ jobs:
       # idempotency of a retried mutation - and a sample of them is not a
       # gate.
       - name: API tests (app role login)
-        run: npx vitest run apps/api/test
+        run: npx vitest run apps/api/test apps/api/src
 
   containers:
     name: Container build (${{ matrix.app }})
