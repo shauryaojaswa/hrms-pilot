@@ -86,9 +86,9 @@ export function assertExportable(model: TabularModel, maxRows = MAX_EXPORT_ROWS)
 
 export class ExportTooLargeError extends Error {
   readonly status = 400;
-  constructor(count: number, maxRows: number) {
+  constructor(count: number, maxRows: number, noun = 'rows') {
     super(
-      `this export holds ${count} rows and the limit is ${maxRows}; narrow the period or filters so the file can be rendered inside one request`,
+      `this export holds ${count} ${noun} and the limit is ${maxRows}; narrow the period or filters so the file can be rendered inside one request`,
     );
     this.name = 'ExportTooLargeError';
   }
@@ -279,6 +279,42 @@ export function pinZipTimestamps(buffer: Buffer): Buffer {
     out[name] = [data, { mtime: FIXED_DATE }];
   }
   return Buffer.from(zipSync(out));
+}
+
+/**
+ * Build a deterministic ZIP archive from ready-made files (e.g. payslip PDFs).
+ *
+ * Entries are sorted by name, stored (not re-compressed — PDFs are already
+ * compressed streams) and stamped with `FIXED_DATE`, so the same inputs always
+ * produce byte-identical archive bytes. Entry names must be flat filenames
+ * (no `/`, `\` or `..`) so an archive can never be written with a path
+ * traversal entry (zip-slip).
+ */
+export function renderStoredZip(
+  files: ReadonlyArray<{ name: string; content: Uint8Array }>,
+  maxFiles = 1000,
+): Uint8Array {
+  if (files.length === 0) throw new Error('a zip archive needs at least one file');
+  if (files.length > maxFiles) {
+    throw new ExportTooLargeError(files.length, maxFiles, 'files');
+  }
+  const entries: Record<string, [Uint8Array, { mtime: Date; level: 0 }]> = {};
+  for (const file of files) {
+    if (
+      !file.name ||
+      file.name.includes('/') ||
+      file.name.includes('\\') ||
+      file.name.includes('..') ||
+      /[\r\n"]/.test(file.name)
+    ) {
+      throw new Error('zip entry names must be plain filenames');
+    }
+    if (entries[file.name]) throw new Error(`duplicate zip entry name: ${file.name}`);
+    entries[file.name] = [file.content, { mtime: FIXED_DATE, level: 0 }];
+  }
+  const sorted: typeof entries = {};
+  for (const name of Object.keys(entries).sort()) sorted[name] = entries[name]!;
+  return zipSync(sorted);
 }
 
 // ---------------------------------------------------------------------

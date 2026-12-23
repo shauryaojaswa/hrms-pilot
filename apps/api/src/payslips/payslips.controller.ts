@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Inject, Param, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Inject, NotFoundException, Param, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import {
   payslipFileName,
@@ -6,7 +6,11 @@ import {
   renderPayslipText,
   renderProtectedPayslipPdf,
 } from '@hrms/payslip';
+import { renderStoredZip } from '@hrms/tabular-export';
+import { writeAuditLog } from '../audit/audit-log.js';
 import { toJsonSafe } from '../common/serialize.js';
+import { isUuid } from '../common/validation.js';
+import { DatabaseService } from '../db/database.service.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -38,6 +42,7 @@ export class PayslipsController {
   constructor(
     // Explicit @Inject: esbuild does not emit design:paramtypes metadata.
     @Inject(PayslipService) private readonly payslips: PayslipService,
+    @Inject(DatabaseService) private readonly db: DatabaseService,
   ) {}
 
   @Get()
@@ -50,6 +55,96 @@ export class PayslipsController {
     if (context.employeeId !== target) requireRoles(context, 'payroll.view');
     const items = await this.payslips.list(context, target);
     return toJsonSafe({ items });
+  }
+
+  /**
+   * All payslip PDFs of one run in a single ZIP archive (`payroll.export`).
+   *
+   * Each PDF inside the archive is STILL password-protected with its own
+   * employee's password — a leaked archive opens nothing on its own. Runs
+   * that are not locked get `-DRAFT` in the archive filename. Declared BEFORE
+   * `@Get(':employeeId')` so `archive` is never read as an employee id.
+   */
+  @Get('archive')
+  async downloadArchive(
+    @Tenant() context: TenantContext,
+    @Query('runId') runId: string | undefined,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'payroll.export');
+    if (!runId || !isUuid(runId)) throw new BadRequestException('runId (uuid) is required');
+
+    const MAX_ARCHIVE = 1000;
+    const info = await this.db.withTenant(context.tenantId, async (client) => {
+      const run = await client.query<{ id: string; status: string; entity_id: string }>(
+        `SELECT id, status, entity_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, runId],
+      );
+      const found = run.rows[0];
+      if (!found || (context.entityIds && !context.entityIds.includes(found.entity_id))) {
+        throw new NotFoundException('payroll run not found');
+      }
+      const emps = await client.query<{ employee_id: string }>(
+        `SELECT s.employee_id FROM payroll_statements s
+          WHERE s.tenant_id = $1 AND s.run_id = $2
+          ORDER BY s.employee_id
+          LIMIT ${MAX_ARCHIVE + 1}`,
+        [context.tenantId, runId],
+      );
+      if (emps.rows.length === 0) {
+        throw new NotFoundException('this run has no stored payslips');
+      }
+      if (emps.rows.length > MAX_ARCHIVE) {
+        throw new BadRequestException(`an archive is bounded at ${MAX_ARCHIVE} payslips`);
+      }
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'payslip.archive_exported',
+        entity: 'payroll_run',
+        entityId: runId,
+        after: {
+          runId,
+          status: found.status,
+          count: emps.rows.length,
+          protectedPdfs: true,
+        },
+      });
+      return { status: found.status, employeeIds: emps.rows.map((r) => r.employee_id) };
+    });
+
+    const files: Array<{ name: string; content: Uint8Array }> = [];
+    const seenNames = new Set<string>();
+    for (const employeeId of info.employeeIds) {
+      const { model } = await this.payslips.build(context, employeeId, runId);
+      const document = await renderProtectedPayslipPdf(model, {
+        userPassword: derivePayslipPassword(context.tenantId, employeeId),
+        ownerPassword: derivePayslipOwnerPassword(context.tenantId, employeeId),
+      });
+      // Never put a PDF in the archive that failed its own password proof.
+      if (!document.protected) {
+        throw new BadRequestException(
+          'a payslip PDF failed its password-protection check and the archive was not produced',
+        );
+      }
+      let base = payslipFileName(model, 'pdf');
+      if (info.status !== 'LOCKED' && info.status !== 'PUBLISHED') {
+        base = base.replace(/\.pdf$/, '-DRAFT.pdf');
+      }
+      if (seenNames.has(base)) base = base.replace(/\.pdf$/, `-${employeeId.slice(0, 8)}.pdf`);
+      seenNames.add(base);
+      files.push({ name: base, content: document.bytes });
+    }
+
+    const zip = renderStoredZip(files, MAX_ARCHIVE);
+    const draftSuffix = info.status === 'LOCKED' || info.status === 'PUBLISHED' ? '' : '-DRAFT';
+    response
+      .status(200)
+      .type('application/zip')
+      .setHeader('content-disposition', `attachment; filename="payslips-${runId.slice(0, 8)}${draftSuffix}.zip"`)
+      .setHeader('cache-control', 'no-store')
+      .setHeader('x-content-type-options', 'nosniff')
+      .send(Buffer.from(zip));
   }
 
   @Get(':employeeId')

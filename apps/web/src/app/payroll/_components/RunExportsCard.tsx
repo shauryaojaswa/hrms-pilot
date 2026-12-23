@@ -34,6 +34,7 @@ function actionsFor(runId: string): FileAction[] {
     { key: 'register-csv', label: 'Download salary register (CSV)', path: `${base}/register.csv` },
     { key: 'per-day-rate-xlsx', label: 'Download per-day rate view (Excel)', path: `${base}/per-day?view=rate&format=xlsx` },
     { key: 'per-day-day-xlsx', label: 'Download per-day day view (Excel)', path: `${base}/per-day?view=day&format=xlsx` },
+    { key: 'payslips-zip', label: 'Download payslip archive (ZIP)', path: `/v1/payroll/payslips/archive?runId=${runId}` },
   ];
 }
 

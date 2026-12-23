@@ -1,9 +1,11 @@
-import { createHash } from 'node:crypto';
+﻿import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import readXlsxFile from 'read-excel-file/node';
 import { extractPdfText, pdfText } from '@hrms/payslip';
+import { unzipSync } from 'fflate';
 import {
   ExportTooLargeError,
+  renderStoredZip,
   renderTableCsv,
   renderTablePdf,
   renderTableXlsx,
@@ -114,5 +116,23 @@ describe('the generic tabular export', () => {
       expect((error as Error).message).toContain('5');
       expect((error as Error).message).toContain('limit is 3');
     }
+  });
+});
+
+describe('renderStoredZip', () => {
+  it('is byte-identical for identical inputs, round-trips, and refuses traversal or duplicate names', () => {
+    const files = [
+      { name: 'b.pdf', content: new TextEncoder().encode('hello-b') },
+      { name: 'a.pdf', content: new TextEncoder().encode('hello-a') },
+    ];
+    const one = renderStoredZip(files);
+    const two = renderStoredZip(files);
+    expect(Buffer.from(one).equals(Buffer.from(two))).toBe(true);
+    const unz = unzipSync(one);
+    expect(Object.keys(unz)).toEqual(['a.pdf', 'b.pdf']);
+    expect(new TextDecoder().decode(unz['a.pdf'])).toBe('hello-a');
+    expect(() => renderStoredZip([{ name: '../evil.pdf', content: new Uint8Array([1]) }])).toThrow(/plain filenames/);
+    expect(() => renderStoredZip([files[0]!, files[0]!])).toThrow(/duplicate/);
+    expect(() => renderStoredZip(files, 1)).toThrow(ExportTooLargeError);
   });
 });
