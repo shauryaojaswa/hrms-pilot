@@ -1498,5 +1498,11 @@
     "line": 118,
     "rule_name": "ban-drop-constraint",
     "message": "dropping a constraint may remove a guarantee that existing clients assume"
+  },
+  {
+    "file": "db/migrations/0086_salary_components.sql",
+    "line": 97,
+    "rule_name": "require-concurrent-index-creation",
+    "message": "during normal index creation, table updates are blocked, but reads are still allowed"
   }
 ]
