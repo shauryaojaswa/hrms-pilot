@@ -38,9 +38,17 @@ export class EmployeesController {
   }
 
   @Get(':id')
-  async get(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+  async get(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Query('includeInactiveFields') includeInactiveFields?: string,
+  ) {
     if (ctx.employeeId !== id) requireRoles(ctx, 'hr.view');
-    return toJsonSafe(await this.svc.get(ctx.tenantId, id));
+    return toJsonSafe(
+      await this.svc.get(ctx.tenantId, id, {
+        includeInactiveFields: includeInactiveFields === 'true' || includeInactiveFields === '1',
+      }),
+    );
   }
 
   @Patch(':id')

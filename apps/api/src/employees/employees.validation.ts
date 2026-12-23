@@ -46,6 +46,143 @@ export function maskAccountNumber(num: string): string {
   return `****${last}`;
 }
 
+/**
+ * A statutory identifier, masked.
+ *
+ * The last four digits are what a human needs to recognise their own PF
+ * account number; the rest is the part that must never leave the database.
+ * The CLEAR value is never returned, never logged and never audited.
+ */
+export function maskIdentifierTail(value: string | null | undefined): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const text = String(value);
+  if (text.length === 0) return undefined;
+  return `****${text.slice(-4)}`;
+}
+
+/** How an employee is engaged. */
+export const EMPLOYMENT_TYPES = [
+  'REGULAR',
+  'APPRENTICE_NAPS',
+  'APPRENTICE_NATS',
+  'CONTRACT',
+  'CONSULTANT',
+  'INTERN',
+] as const;
+
+/**
+ * The employment types whose statutory flags are DERIVED.
+ *
+ * An apprentice under the NAPS or the NATS is not a regular employee for PF,
+ * ESI, PT, LWF or gratuity: the law says so, and the flags are read by the
+ * payroll engine on every run. So they are not asked for - they are derived
+ * from the employment type, and a request that says otherwise is ignored.
+ */
+export const APPRENTICE_EMPLOYMENT_TYPES = new Set<string>(['APPRENTICE_NAPS', 'APPRENTICE_NATS']);
+
+/**
+ * THE ALL-OFF SET.
+ *
+ * PF off, ESI off, exempt from professional tax, exempt from the labour
+ * welfare fund, and not gratuity-eligible. Everything on is switched off
+ * because an apprentice is not a regular employee; the two exemptions are
+ * switched ON because the apprentice is outside those levies.
+ *
+ * These five keys are the whole set: the derived flags REPLACE what the
+ * request said, they do not merely override the five keys inside it.
+ */
+export const APPRENTICE_STATUTORY_FLAGS: Record<string, unknown> = {
+  pf: false,
+  esi: false,
+  ptExempt: true,
+  lwfExempt: true,
+  gratuityEligible: false,
+};
+
+/** True when the employment type carries the derived (all-off) flags. */
+export function isApprenticeEmploymentType(value: unknown): boolean {
+  return typeof value === 'string' && APPRENTICE_EMPLOYMENT_TYPES.has(value);
+}
+
+/** The employment type, if it is one this product knows. */
+export function isEmploymentType(value: unknown): value is string {
+  return typeof value === 'string' && (EMPLOYMENT_TYPES as readonly string[]).includes(value);
+}
+
+/** One part of an address: the lines, the city, the state, the pincode. */
+export interface AddressPart {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+}
+
+/** The employee's address: permanent, present, and whether they are the same. */
+export interface EmployeeAddress {
+  permanent?: AddressPart;
+  present?: AddressPart;
+  sameAsPermanent?: boolean;
+}
+
+const ADDRESS_PARTS = ['permanent', 'present'] as const;
+const ADDRESS_PART_KEYS = new Set(['line1', 'line2', 'city', 'state', 'pincode']);
+
+/**
+ * The employee's address, checked.
+ *
+ * The shape is checked in BOTH directions: create and patch share this
+ * validator, and an address that enters the master data unparsed is an
+ * address the payslip will never reach.
+ *
+ * Every part is a set of STRINGS and nothing else. An address that was never
+ * given is not an error - an employee may have no address yet - but an
+ * address that is given must be an address, or it is refused.
+ */
+export function validateAddress(value: unknown, label = 'address'): EmployeeAddress {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError(`${label} must be an object`);
+  }
+  const input = value as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (key !== 'sameAsPermanent' && !(ADDRESS_PARTS as readonly string[]).includes(key)) {
+      throw new ValidationError(`${label}: unknown key "${key}"`);
+    }
+  }
+  const out: EmployeeAddress = {};
+  for (const part of ADDRESS_PARTS) {
+    const raw = input[part];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ValidationError(`${label}.${part} must be an object`);
+    }
+    const partInput = raw as Record<string, unknown>;
+    const cleaned: Record<string, string> = {};
+    for (const [key, item] of Object.entries(partInput)) {
+      if (!ADDRESS_PART_KEYS.has(key)) {
+        throw new ValidationError(`${label}.${part}: unknown key "${key}"`);
+      }
+      if (item === undefined || item === null) continue;
+      if (typeof item !== 'string') {
+        throw new ValidationError(`${label}.${part}.${key} must be a string`);
+      }
+      const text = item.trim();
+      if (text.length > 200) {
+        throw new ValidationError(`${label}.${part}.${key} must be 200 characters or fewer`);
+      }
+      if (text.length > 0) cleaned[key] = text;
+    }
+    out[part] = cleaned;
+  }
+  if (input.sameAsPermanent !== undefined && input.sameAsPermanent !== null) {
+    if (typeof input.sameAsPermanent !== 'boolean') {
+      throw new ValidationError(`${label}.sameAsPermanent must be boolean`);
+    }
+    out.sameAsPermanent = input.sameAsPermanent;
+  }
+  return out;
+}
+
 export function filterStatutoryFlags(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const out: Record<string, unknown> = {};

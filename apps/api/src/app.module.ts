@@ -17,6 +17,7 @@ import { DevicesModule } from './devices/devices.module.js';
 import { DatabaseModule } from './db/database.module.js';
 import { DocumentsModule } from './documents/documents.module.js';
 import { EmployeeOnboardingModule } from './employee-onboarding/employee-onboarding.module.js';
+import { EmployeeFieldsModule } from './employee-fields/employee-fields.module.js';
 import { EmployeesModule } from './employees/employees.module.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -62,6 +63,7 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     AttendanceModule,
     ReferenceModule,
     EmployeesModule,
+    EmployeeFieldsModule,
     SelfModule,
     InvitesModule,
     TdsModule,

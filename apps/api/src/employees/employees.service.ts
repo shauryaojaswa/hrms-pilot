@@ -9,11 +9,24 @@ import { validateIfsc } from '../common/ifsc.js';
 import { isPaiseString } from './employees.validation.js';
 
 import {
+  APPRENTICE_STATUTORY_FLAGS,
+  EMPLOYMENT_TYPES,
   filterStatutoryFlags,
+  isApprenticeEmploymentType,
+  isEmploymentType,
   isValidEmail,
   maskAccountNumber,
+  maskIdentifierTail,
+  validateAddress,
   validateSalaryVersionBody,
 } from './employees.validation.js';
+import {
+  assertRequiredCustomFields,
+  loadFieldDefinitions,
+  validateCustomFields,
+  visibleCustomFields,
+  type FieldDefinition,
+} from '../employee-fields/employee-fields.service.js';
 import {
   decryptIdentifier,
   decryptIdentifierSafe,
@@ -35,7 +48,15 @@ export class EmployeesService {
     const page = Math.max(1, Number(q?.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(q?.pageSize) || 50));
     const offset = (page - 1) * pageSize;
+    // ONE filter on a company-defined field: `?customField=vehicle_number:MH12`.
+    // The key and the value are parameters, never string-concatenated into the
+    // statement - a filter may not be a way to write SQL.
+    const customFilter = parseCustomFieldFilter(q?.customField);
+    const includeInactiveFields = isTrue(q?.includeInactiveFields);
     return this.db.withTenant(tenantId, async (c) => {
+      // The company's own fields: what they are called, and which of them
+      // this tenant may still see. One query for the whole page.
+      const definitions = await loadFieldDefinitions(c, tenantId);
       // PAN lookup: ciphertext is not searchable, so decrypt-and-compare within
       // the tenant (a tenant has ~200 employees; this is fine and documented).
       if (pan) {
@@ -45,7 +66,7 @@ export class EmployeesService {
           const dec = decryptIdentifierSafe(r.pan);
           return dec !== null && normalizePan(dec) === wanted;
         });
-        const items = await this.mapEmployees(c, tenantId, matched);
+        const items = await this.mapEmployees(c, tenantId, matched, definitions, includeInactiveFields);
         return { items, total: items.length, page: 1, pageSize: items.length || 1 };
       }
       const params: any[] = [tenantId];
@@ -62,6 +83,12 @@ export class EmployeesService {
         params.push(locationId);
         where += ` AND e.location_id=$${params.length}`;
       }
+      if (customFilter) {
+        const keyIndex = params.length + 1;
+        const valueIndex = params.length + 2;
+        params.push(customFilter.key, customFilter.value);
+        where += ` AND e.custom_fields ->> $${keyIndex} = $${valueIndex}`;
+      }
       const countRes = await c.query(`SELECT count(*)::int AS c FROM employees e ${where}`, params);
       const total = countRes.rows[0].c;
       params.push(pageSize, offset);
@@ -71,13 +98,19 @@ export class EmployeesService {
       );
       // One query for the whole page — never one per row. A 50-row page used to
       // cost 52 round trips, which is what made the list crawl under load.
-      const items = await this.mapEmployees(c, tenantId, rows.rows);
+      const items = await this.mapEmployees(c, tenantId, rows.rows, definitions, includeInactiveFields);
       return { items, total, page, pageSize };
     });
   }
 
   /** Map a page of employees with ONE extra query for their bank accounts. */
-  private async mapEmployees(c: pg.PoolClient, tenantId: string, rows: any[]) {
+  private async mapEmployees(
+    c: pg.PoolClient,
+    tenantId: string,
+    rows: any[],
+    definitions: FieldDefinition[],
+    includeInactiveFields: boolean,
+  ) {
     if (rows.length === 0) return [];
     const ids = rows.map((row) => row.id);
     const accounts = await c.query(
@@ -132,6 +165,16 @@ export class EmployeesService {
       uan: decryptIdentifier(row.uan) ?? undefined,
       esicIpNumber: decryptIdentifier(row.esic_ip_number) ?? undefined,
       aadhaarRef: decryptIdentifier(row.aadhaar_ref) ?? undefined,
+      // The owner's own columns: the father's name, the mobile number, how
+      // the employee is engaged, the address and the company's own fields.
+      fatherName: row.father_name ?? undefined,
+      mobile: row.mobile ?? undefined,
+      employmentType: row.employment_type ?? undefined,
+      // The PF account number is a statutory identifier: it is stored
+      // encrypted and it is only ever handed out MASKED.
+      pfAccountNumberMasked: maskIdentifierTail(decryptIdentifierSafe(row.pf_account_number)),
+      address: row.address ?? {},
+      customFields: visibleCustomFields(definitions, row.custom_fields ?? {}, includeInactiveFields),
       statutoryFlags: row.statutory_flags ?? {},
       bankAccounts: byEmployee.get(row.id) ?? [],
       ctcPaise: ctcByEmployee.get(row.id) ?? null,
@@ -141,9 +184,16 @@ export class EmployeesService {
   async create(tenantId: string, body: any) {
     this.validateEmployee(body, true);
     return this.db.withTenant(tenantId, async (c) => {
+      // The company's own fields: what they are called and which of them this
+      // tenant may still see. One query, and the values are checked against
+      // it before anything is written.
+      const definitions = await loadFieldDefinitions(c, tenantId);
+      const customFields = validateCustomFields(definitions, body.customFields);
+      assertRequiredCustomFields(definitions, customFields);
+      const employmentType = body.employmentType ?? null;
       const r = await c.query(
-        `INSERT INTO employees (tenant_id, employee_code, full_name, email, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb) RETURNING *`,
+        `INSERT INTO employees (tenant_id, employee_code, full_name, email, date_of_birth, gender, date_of_joining, date_of_exit, notice_period_days, status, location_id, department_id, designation_id, pan, uan, esic_ip_number, aadhaar_ref, statutory_flags, personal, father_name, mobile, employment_type, pf_account_number, address, custom_fields)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23,$24::jsonb,$25::jsonb) RETURNING *`,
         [
           tenantId,
           body.employeeCode,
@@ -163,8 +213,24 @@ export class EmployeesService {
           body.uan ? encryptIdentifier(String(body.uan).trim()) : (body.uan ?? null),
           body.esicIpNumber ? encryptIdentifier(String(body.esicIpNumber).trim()) : (body.esicIpNumber ?? null),
           body.aadhaarRef ? encryptIdentifier(String(body.aadhaarRef).trim()) : (body.aadhaarRef ?? null),
-          JSON.stringify(filterStatutoryFlags(body.statutoryFlags ?? {})),
+          // An apprentice's statutory flags are DERIVED from the employment
+          // type: the request's flags are ignored and the derived set wins.
+          JSON.stringify(
+            isApprenticeEmploymentType(employmentType)
+              ? APPRENTICE_STATUTORY_FLAGS
+              : filterStatutoryFlags(body.statutoryFlags ?? {}),
+          ),
           JSON.stringify(body.personal ?? {}),
+          body.fatherName ?? null,
+          body.mobile ?? null,
+          employmentType,
+          // A PF account number is a statutory identifier: encrypted exactly
+          // like the UAN, and never returned in the clear.
+          body.pfAccountNumber
+            ? encryptIdentifier(String(body.pfAccountNumber).trim())
+            : (body.pfAccountNumber ?? null),
+          JSON.stringify(body.address ?? {}),
+          JSON.stringify(customFields),
         ],
       );
       const emp = r.rows[0];
@@ -182,16 +248,17 @@ export class EmployeesService {
           );
         }
       }
-      return this.mapEmployee(c, tenantId, emp);
+      return this.mapEmployee(c, tenantId, emp, definitions, false);
     });
   }
 
-  async get(tenantId: string, id: string) {
+  async get(tenantId: string, id: string, options: { includeInactiveFields?: boolean } = {}) {
     if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(tenantId, async (c) => {
+      const definitions = await loadFieldDefinitions(c, tenantId);
       const r = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       if (r.rows.length === 0) throw new NotFoundException('employee not found');
-      return this.mapEmployee(c, tenantId, r.rows[0]);
+      return this.mapEmployee(c, tenantId, r.rows[0], definitions, options.includeInactiveFields === true);
     });
   }
 
@@ -202,6 +269,7 @@ export class EmployeesService {
       const existing = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       if (existing.rows.length === 0) throw new NotFoundException('employee not found');
       const old = existing.rows[0];
+      const definitions = await loadFieldDefinitions(c, tenantId);
       // dateOfJoining change after salary versions exist
       if (body.dateOfJoining !== undefined && body.dateOfJoining !== old.date_of_joining) {
         const v = await c.query('SELECT count(*)::int AS c FROM employee_salary_versions WHERE tenant_id=$1 AND employee_id=$2', [tenantId, id]);
@@ -227,7 +295,53 @@ export class EmployeesService {
       if (body.uan !== undefined) set('uan', body.uan ? encryptIdentifier(String(body.uan).trim()) : body.uan);
       if (body.esicIpNumber !== undefined) set('esic_ip_number', body.esicIpNumber ? encryptIdentifier(String(body.esicIpNumber).trim()) : body.esicIpNumber);
       if (body.aadhaarRef !== undefined) set('aadhaar_ref', body.aadhaarRef ? encryptIdentifier(String(body.aadhaarRef).trim()) : body.aadhaarRef);
-      if (body.statutoryFlags !== undefined) set('statutory_flags', JSON.stringify(filterStatutoryFlags(body.statutoryFlags)));
+      // The owner's own columns.
+      if (body.fatherName !== undefined) set('father_name', body.fatherName);
+      if (body.mobile !== undefined) set('mobile', body.mobile);
+      if (body.employmentType !== undefined) set('employment_type', body.employmentType);
+      if (body.pfAccountNumber !== undefined) {
+        set('pf_account_number', body.pfAccountNumber ? encryptIdentifier(String(body.pfAccountNumber).trim()) : body.pfAccountNumber);
+      }
+      if (body.address !== undefined) set('address', JSON.stringify(body.address));
+      // An apprentice's statutory flags are DERIVED from the employment type:
+      // the request's flags are ignored and the derived set wins.
+      const wasApprentice = isApprenticeEmploymentType(old.employment_type);
+      const effectiveEmploymentType =
+        body.employmentType !== undefined ? body.employmentType : old.employment_type;
+      if (body.statutoryFlags !== undefined) {
+        set(
+          'statutory_flags',
+          JSON.stringify(
+            isApprenticeEmploymentType(effectiveEmploymentType)
+              ? APPRENTICE_STATUTORY_FLAGS
+              : filterStatutoryFlags(body.statutoryFlags),
+          ),
+        );
+      } else if (body.employmentType !== undefined && isApprenticeEmploymentType(effectiveEmploymentType)) {
+        set('statutory_flags', JSON.stringify(APPRENTICE_STATUTORY_FLAGS));
+      } else if (body.employmentType !== undefined && wasApprentice) {
+        // Leaving the apprentice engagement: the derived all-off flags were
+        // the apprentice's, not this employee's chosen set. They are cleared
+        // so the engine applies its regular-employee defaults (PF on, ESI only
+        // when the employer explicitly enables it) rather than keeping an
+        // apprentice's exemptions for ever.
+        set('statutory_flags', JSON.stringify({}));
+      }
+      // The company's own fields: the request's values are checked against
+      // the definitions, and merged over what the employee already carries -
+      // a `null` value removes the field, because "this employee does not
+      // have that any more" is a thing an HR team says.
+      if (body.customFields !== undefined) {
+        const input = body.customFields as Record<string, unknown>;
+        const checked = validateCustomFields(definitions, input);
+        const merged: Record<string, unknown> = { ...((old.custom_fields ?? {}) as Record<string, unknown>) };
+        for (const [key, value] of Object.entries(input)) {
+          if (value === null || value === undefined) delete merged[key];
+          else merged[key] = checked[key];
+        }
+        assertRequiredCustomFields(definitions, merged);
+        set('custom_fields', JSON.stringify(merged));
+      }
       if (body.personal !== undefined) set('personal', JSON.stringify(body.personal));
       if (fields.length > 0) {
         vals.push(tenantId, id);
@@ -235,7 +349,7 @@ export class EmployeesService {
       }
       // bank accounts update not supported beyond create
       const r = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
-      return this.mapEmployee(c, tenantId, r.rows[0]);
+      return this.mapEmployee(c, tenantId, r.rows[0], definitions, false);
     });
   }
 
@@ -370,6 +484,19 @@ export class EmployeesService {
     if (body.email !== undefined && body.email !== null && body.email !== '') {
       if (!isValidEmail(body.email)) throw new ValidationError('email is not a valid address');
     }
+    // The owner's own columns: the father's name, the mobile number, the
+    // employment type, the PF account number and the address. Create and
+    // patch share this validator, so a value that is wrong on the way in is
+    // refused on the way in - in both directions.
+    this.validateOwnerFields(body);
+    if (
+      body.customFields !== undefined &&
+      (body.customFields === null ||
+        typeof body.customFields !== 'object' ||
+        Array.isArray(body.customFields))
+    ) {
+      throw new ValidationError('customFields must be an object');
+    }
     if (body.statutoryFlags !== undefined) filterStatutoryFlags(body.statutoryFlags);
     if (body.bankAccounts !== undefined && !Array.isArray(body.bankAccounts)) throw new ValidationError('bankAccounts must be an array');
     // A name that a spreadsheet would read as a FORMULA must never enter the
@@ -377,12 +504,62 @@ export class EmployeesService {
     // opens that file in Excel would run it.
     assertSpreadsheetSafeText(body.fullName, 'fullName');
     assertSpreadsheetSafeText(body.employeeCode, 'employeeCode');
+    assertSpreadsheetSafeText(body.fatherName, 'fatherName');
     for (const account of Array.isArray(body.bankAccounts) ? body.bankAccounts : []) {
       assertSpreadsheetSafeText((account as Record<string, unknown>)?.accountHolder, 'accountHolder');
     }
   }
 
-  private async mapEmployee(c: pg.PoolClient, tenantId: string, r: any) {
+  /**
+   * The owner's own columns, checked.
+   *
+   * A field that was never given is not an error - an employee may have no
+   * father's name on file yet - but a field that IS given must be the right
+   * shape, because these values are printed on statutory forms and dialled
+   * by the company.
+   */
+  private validateOwnerFields(body: any): void {
+    if (body.fatherName !== undefined && body.fatherName !== null) {
+      if (typeof body.fatherName !== 'string') {
+        throw new ValidationError('fatherName must be a string');
+      }
+      if (body.fatherName.trim().length > 120) {
+        throw new ValidationError('fatherName must be 120 characters or fewer');
+      }
+    }
+    if (body.mobile !== undefined && body.mobile !== null) {
+      if (typeof body.mobile !== 'string') {
+        throw new ValidationError('mobile must be a string');
+      }
+      if (!/^[+\d][\d\s()-]{5,19}$/.test(body.mobile.trim())) {
+        throw new ValidationError('mobile must be a phone number');
+      }
+    }
+    if (body.employmentType !== undefined && body.employmentType !== null) {
+      if (!isEmploymentType(body.employmentType)) {
+        throw new ValidationError(`employmentType must be one of ${EMPLOYMENT_TYPES.join(', ')}`);
+      }
+    }
+    if (body.pfAccountNumber !== undefined && body.pfAccountNumber !== null) {
+      if (typeof body.pfAccountNumber !== 'string') {
+        throw new ValidationError('pfAccountNumber must be a string');
+      }
+      if (!/^[A-Za-z0-9-]{4,32}$/.test(body.pfAccountNumber.trim())) {
+        throw new ValidationError('pfAccountNumber must be 4 to 32 letters, digits or dashes');
+      }
+    }
+    if (body.address !== undefined && body.address !== null) {
+      validateAddress(body.address, 'address');
+    }
+  }
+
+  private async mapEmployee(
+    c: pg.PoolClient,
+    tenantId: string,
+    r: any,
+    definitions: FieldDefinition[],
+    includeInactiveFields: boolean,
+  ) {
     const ba = await c.query(
       'SELECT id, account_holder, account_number, ifsc, bank_name, is_primary, status FROM employee_bank_accounts WHERE tenant_id=$1 AND employee_id=$2 ORDER BY created_at',
       [tenantId, r.id],
@@ -417,6 +594,15 @@ export class EmployeesService {
       uan: decryptIdentifier(r.uan) ?? undefined,
       esicIpNumber: decryptIdentifier(r.esic_ip_number) ?? undefined,
       aadhaarRef: decryptIdentifier(r.aadhaar_ref) ?? undefined,
+      // The owner's own columns.
+      fatherName: r.father_name ?? undefined,
+      mobile: r.mobile ?? undefined,
+      employmentType: r.employment_type ?? undefined,
+      // The PF account number is a statutory identifier: stored encrypted,
+      // and only ever handed out MASKED.
+      pfAccountNumberMasked: maskIdentifierTail(decryptIdentifierSafe(r.pf_account_number)),
+      address: r.address ?? {},
+      customFields: visibleCustomFields(definitions, r.custom_fields ?? {}, includeInactiveFields),
       statutoryFlags: sf,
       bankAccounts,
     };
@@ -761,6 +947,30 @@ function emailColumn(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   const text = String(value).trim();
   return text.length === 0 ? null : text;
+}
+
+/**
+ * The ONE filter on a company-defined field the list supports:
+ * `?customField=vehicle_number:MH12AB1234`.
+ *
+ * The key and the value are handed to the database as PARAMETERS, never
+ * pasted into the statement: a filter must not be a way to write SQL.
+ */
+function parseCustomFieldFilter(value: unknown): { key: string; value: string } | null {
+  if (value === undefined || value === null || value === '') return null;
+  const text = String(value);
+  const at = text.indexOf(':');
+  const key = at < 0 ? '' : text.slice(0, at).trim();
+  const wanted = at < 0 ? '' : text.slice(at + 1).trim();
+  if (key.length === 0) {
+    throw new BadRequestException('customField must be written as key:value');
+  }
+  return { key, value: wanted };
+}
+
+/** A query flag, read the way the API reads every other flag. */
+function isTrue(value: unknown): boolean {
+  return value === true || value === 'true' || value === '1';
 }
 
 /** A bank account as the API may show it: the number is NEVER returned in full. */

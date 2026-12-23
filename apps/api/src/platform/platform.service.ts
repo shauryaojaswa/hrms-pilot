@@ -22,6 +22,7 @@ import { DatabaseService } from '../db/database.service.js';
 import { OperatorService, type OperatorTenant } from '../operator/operator.service.js';
 import { OnboardingService } from '../onboarding/onboarding.service.js';
 import { DocumentsService } from '../documents/documents.service.js';
+import { seedSystemFieldDefinitions } from '../employee-fields/employee-fields.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { isDateString } from '../common/validation.js';
@@ -310,6 +311,13 @@ export class PlatformService {
 
     const applied = await this.onboarding.applyTemplate(context, {
       template: starterTemplate(name, legalEntityName, states),
+    });
+    // The company's own employee fields: the same system set every other
+    // tenant has, seeded the moment the company exists - so the first
+    // employee of a new company can already carry the fields the product
+    // reads by name, and the company can define its own straight away.
+    await this.db.withTenant(tenantId, async (client: pg.PoolClient) => {
+      await seedSystemFieldDefinitions(client, tenantId);
     });
     for (const document of STARTER_DOCUMENTS) {
       await this.documents.saveRequirement(context, {

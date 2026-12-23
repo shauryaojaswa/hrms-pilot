@@ -127,11 +127,12 @@ try {
   // + 1 (0060: onboarding_overrides)
   // + 2 (0062: employee_letters, letter_acceptances)
   // + 1 (0064: employee_invites)
+  // + 1 (0077: employee_field_definitions)
   // `tenants` uses `id` as its tenant key and is covered by the isolation checks
   // below. The identity tables (app_sessions, oauth_auth_requests) are NOT tenant
   // tables: they are listed and checked separately. Update this constant in the
   // same PR as any new table.
-  check(structure.rows.length === 72, `found ${structure.rows.length} tenant-scoped tables (expected 72)`);
+  check(structure.rows.length === 73, `found ${structure.rows.length} tenant-scoped tables (expected 73)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);

@@ -151,7 +151,8 @@ export class SelfService {
       const { rows } = await client.query(
         `SELECT id, employee_code, full_name, email, date_of_birth, gender,
                 date_of_joining, date_of_exit, status, location_id, department_id,
-                designation_id, manager_id, statutory_flags
+                designation_id, manager_id, statutory_flags,
+                father_name, mobile, employment_type, address
            FROM employees
           WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, employeeId],
@@ -173,6 +174,17 @@ export class SelfService {
         departmentId: row.department_id ?? null,
         designationId: row.designation_id ?? null,
         managerId: row.manager_id ?? null,
+        // The employee's own details: the father's name, the mobile number,
+        // how they are engaged, and the address they gave.
+        //
+        // The PF account number is NOT here: it is a statutory identifier
+        // stored encrypted, and what an employee may see of their own
+        // identifiers is a product decision - the same decision the PAN, the
+        // UAN and the Aadhaar reference are kept out of.
+        fatherName: row.father_name ?? null,
+        mobile: row.mobile ?? null,
+        employmentType: row.employment_type ?? null,
+        address: row.address ?? {},
         statutoryFlags: row.statutory_flags ?? {},
       };
     });

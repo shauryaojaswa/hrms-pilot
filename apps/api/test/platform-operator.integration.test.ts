@@ -170,6 +170,25 @@ describe('creating companies', () => {
     const calendar = await owner.query('SELECT payroll_calendar FROM tenants WHERE id = $1', [companyA.tenantId]);
     expect(calendar.rows[0].payroll_calendar.cycle.kind).toBe('CALENDAR_MONTH');
     expect(calendar.rows[0].payroll_calendar.payrollStartDate).toBe('2026-12-01');
+
+    // Every company created through the platform is seeded with the system
+    // field set, so its first employee already carries the fields the product
+    // reads by name. Same rows as migration 0077 seeds for older tenants.
+    const seeded = await owner.query(
+      'SELECT field_key, is_system FROM employee_field_definitions WHERE tenant_id = $1 ORDER BY sort_order',
+      [companyA.tenantId],
+    );
+    expect(seeded.rows).toHaveLength(16);
+    expect(seeded.rows.every((r) => r.is_system === true)).toBe(true);
+    const listed = await call('/v1/employee-fields', {
+      tenantId: companyA.tenantId,
+      userId: companyA.userId,
+      roles: ['hr.view'],
+    });
+    expect(listed.status, listed.text).toBe(200);
+    expect(listed.json.items.map((f: any) => f.fieldKey)).toEqual(
+      seeded.rows.map((r) => r.field_key),
+    );
   });
 
   it('is idempotent by name: the same company twice provisions nothing twice', async () => {
