@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
 import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
@@ -19,6 +19,20 @@ export class PayrollController {
   ) {}
 
   /** The salary register of a run as CSV / XLSX / PDF (DRAFT-watermarked until locked). */
+  /** The company's payroll policy in force for a date (payroll.view). */
+  @Get('policy')
+  async policy(@Tenant() context: TenantContext, @Query('onDate') onDate?: string): Promise<unknown> {
+    requireRoles(context, 'payroll.view');
+    return toJsonSafe(await this.payroll.getPayrollPolicy(context, onDate));
+  }
+
+  /** Save an effective-dated payroll policy (payroll.run). */
+  @Put('policy')
+  async savePolicy(@Tenant() context: TenantContext, @Body() body: unknown): Promise<unknown> {
+    requireRoles(context, 'payroll.run');
+    return toJsonSafe(await this.payroll.setPayrollPolicy(context, body));
+  }
+
   @Get('runs/:id/register.csv')
   async registerCsv(
     @Tenant() context: TenantContext,

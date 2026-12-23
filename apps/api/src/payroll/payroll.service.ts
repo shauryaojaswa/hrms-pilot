@@ -32,6 +32,12 @@ import {
 import type pg from 'pg';
 import { periodProblem, type PayrollCalendar } from './payroll-calendar.js';
 import {
+  loadTenantPolicyForDate,
+  readPolicyPatch,
+  saveTenantPolicy,
+} from './payroll-policy.js';
+import { writeAuditLog } from '../audit/audit-log.js';
+import {
   assembleSnapshots,
   createRunRow,
   isSettlementRunKind,
@@ -196,6 +202,7 @@ export class PayrollService {
   /** Compute without writing anything. */
   async preview(context: TenantContext, request: PayrollRequest): Promise<RunResult> {
     this.validateRequest(context, request, 'preview');
+    request = await this.withTenantPolicy(context, request);
     const packs = await this.rulePacks.effective(context.tenantId);
     const inputs = await this.buildInputs(context, request, packs);
     // The YIELDING form: a preview of a hundred employees is about a second and
@@ -209,6 +216,7 @@ export class PayrollService {
   /** Compute and persist an immutable run. */
   async createRun(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
     this.validateRequest(context, request, 'run');
+    request = await this.withTenantPolicy(context, request);
     if (request.sync) {
       return this.createRunSync(context, request);
     }
@@ -1370,6 +1378,70 @@ export class PayrollService {
         .sort((a, b) => a.employeeId.localeCompare(b.employeeId));
     }
     return createHash('sha256').update(canonicalize(canonical)).digest('hex');
+  }
+
+  /**
+   * Merge the company's effective-dated policy (`tenant_settings`) into the
+   * request's explicit overrides, so every reader downstream - buildInputs,
+   * runRequestHash, and the job payload the worker receives - sees ONE
+   * policy object.
+   */
+  private async withTenantPolicy(
+    context: TenantContext,
+    request: PayrollRequest,
+  ): Promise<PayrollRequest> {
+    const stored = await this.db.withTenant(context.tenantId, (client) =>
+      loadTenantPolicyForDate(client, context.tenantId, request.period.periodStart),
+    );
+    return {
+      ...request,
+      policy: { ...stored, ...(request.policy ?? {}) },
+    };
+  }
+
+  /** The policy in force for a date: house defaults + stored company policy. */
+  async getPayrollPolicy(context: TenantContext, onDate?: string): Promise<Record<string, unknown>> {
+    const date = onDate ?? new Date().toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new BadRequestException('onDate must be a YYYY-MM-DD date');
+    }
+    const stored = await this.db.withTenant(context.tenantId, (client) =>
+      loadTenantPolicyForDate(client, context.tenantId, date),
+    );
+    const effective = { ...DEFAULT_POLICY, ...stored };
+    return {
+      onDate: date,
+      stored,
+      policy: effective,
+      defaults: DEFAULT_POLICY,
+    };
+  }
+
+  /** Save an effective-dated company policy (previous open row is closed). */
+  async setPayrollPolicy(context: TenantContext, body: unknown): Promise<Record<string, unknown>> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('body must be an object');
+    }
+    const raw = body as Record<string, unknown>;
+    const patch = readPolicyPatch(raw.policy ?? raw);
+    if (Object.keys(patch).length === 0) {
+      throw new BadRequestException('policy must set at least one payroll policy field');
+    }
+    const validFrom =
+      typeof raw.validFrom === 'string' && raw.validFrom.length > 0
+        ? raw.validFrom
+        : new Date().toISOString().slice(0, 10);
+    await this.db.withTenant(context.tenantId, async (client) => {
+      await saveTenantPolicy(client, context.tenantId, patch, validFrom, context.userId);
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'tenant_settings.payroll_policy.saved',
+        entity: 'tenant_settings',
+        after: { validFrom, policy: patch },
+      });
+    });
+    return { validFrom, policy: { ...DEFAULT_POLICY, ...patch } };
   }
 
   /** The policy the engine will actually apply: the house defaults plus the tenant's overrides. */

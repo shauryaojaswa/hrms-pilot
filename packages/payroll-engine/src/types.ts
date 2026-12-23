@@ -304,8 +304,22 @@ export interface PayrollPolicy {
   wageFloorEnabled: boolean;
   gratuityProvisionRate: string;
   bonusProvisionRate: string;
-  /** Optional floor for a NET-pay breach warning. */
-  minimumNetPaise: Paise | null;
+  /** Optional floor for a NET-pay breach warning (bigint or decimal string, so it can travel as JSON). */
+  minimumNetPaise: Paise | string | null;
+  /**
+   * Client convention (opt-in): compute the ESI wage base from these specific
+   * earning component codes and matching one-time EARNING entries, instead
+   * of the rule-pack's statutory or gross base. Null/omitted = rule-pack base
+   * (the statutory default). Never a branch on tenant: a per-company setting.
+   */
+  esiWageComponents?: string[] | null;
+  /**
+   * `BALANCE` (default) moves the proration rounding residual to a balancing
+   * component or a ROUNDING_ADJUSTMENT line; `COMPONENT_SUM` takes each
+   * component's rounded amount as final, so the statement IS the sum of the
+   * component lines. Σ lines = statement holds in both modes.
+   */
+  roundingReconciliation?: 'BALANCE' | 'COMPONENT_SUM';
 }
 
 export interface PeriodContext {

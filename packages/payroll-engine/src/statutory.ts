@@ -230,6 +230,14 @@ export interface EsiSegmentInput {
 export interface EsiInput {
   applicable: boolean;
   segments: readonly EsiSegmentInput[];
+  /** Present only when a client-convention component base was configured. */
+  convention?: {
+    label: string;
+    components: string[];
+    /** Exact bigint paise: the sum of the configured earning components. */
+    basePaise: Paise;
+    statutoryBasePaise: Paise;
+  };
 }
 
 export interface EsiResult {
@@ -276,10 +284,25 @@ export function computeEsi(input: EsiInput): EsiResult {
   const trace: TraceNode = {
     rule: 'ESI',
     formula: 'Σ segments ceil_rupee(wages × rate)',
+    ...(input.convention
+      ? {
+          inputs: {
+            baseMode: input.convention.label,
+            componentCodes: input.convention.components.join(','),
+            basePaise: input.convention.basePaise.toString(),
+            statutoryBasePaise: input.convention.statutoryBasePaise.toString(),
+          },
+        }
+      : {}),
     children: traces,
-    notes: crossedLimit
-      ? ['Wages exceed the ESI limit — coverage continues only to the end of the contribution period (Apr–Sep / Oct–Mar).']
-      : [],
+    notes: [
+      ...(input.convention
+        ? ['Client convention (RULE difference): ESI base computed from configured components rather than statutory wages.']
+        : []),
+      ...(crossedLimit
+        ? ['Wages exceed the ESI limit — coverage continues only to the end of the contribution period (Apr–Sep / Oct–Mar).']
+        : []),
+    ],
   };
 
   return {

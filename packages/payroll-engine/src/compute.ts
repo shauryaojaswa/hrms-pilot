@@ -477,7 +477,8 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   // target EXACTLY. The residual lands on a declared balancing component, or
   // on a visible ROUNDING_ADJUSTMENT line — never silently absorbed.
   const residual = (expectedProrated - actualProrated) as Paise;
-  if (residual !== ZERO) {
+  const componentSumMode = policy.roundingReconciliation === 'COMPONENT_SUM';
+  if (residual !== ZERO && !componentSumMode) {
     const balancing = earnings.find(
       ({ def }) => def.balancing && def.prorate && (amounts.get(def.code)! + residual) >= ZERO,
     );
@@ -525,8 +526,12 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
           factor: math.factor.toString(),
           payableDays: math.payableDays.toString(),
           character: def.character,
+          ...(componentSumMode ? { roundingReconciliation: 'COMPONENT_SUM' } : {}),
         },
-        notes: notes.get(def.code) ?? [],
+        notes:
+          componentSumMode && residual !== ZERO && def.prorate
+            ? [...(notes.get(def.code) ?? []), 'Rounding mode COMPONENT_SUM (client convention): each component keeps its rounded amount; no residual is forced.']
+            : notes.get(def.code) ?? [],
       },
     });
   }
@@ -745,18 +750,49 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   // interpretation). Each segment draws on its own base rather than inheriting
   // the first segment's choice.
   const esiRanges = esiSegments.map((s) => ({ from: s.from, to: s.to }));
-  const esiUsesGross = esiSegments.some((s) => s.pack.payload.base === 'GROSS_EARNINGS');
-  const esiUsesStatutory = esiSegments.some((s) => s.pack.payload.base !== 'GROSS_EARNINGS');
+  // A configured component list is an explicit CLIENT CONVENTION (e.g.
+  // Basic+DA + Other + Incentive). It is opt-in policy data, never a branch
+  // on tenant, and it is recorded on the ESI trace and as a warning so the
+  // difference from the statutory base is never hidden.
+  const esiComponentCodes = Array.isArray(policy.esiWageComponents)
+    ? [...new Set(policy.esiWageComponents.filter((code) => code.length > 0))]
+    : [];
+  const esiUsesComponents = esiComponentCodes.length > 0;
+  const esiUsesGross = !esiUsesComponents && esiSegments.some((s) => s.pack.payload.base === 'GROSS_EARNINGS');
+  const esiUsesStatutory = !esiUsesComponents && esiSegments.some((s) => s.pack.payload.base !== 'GROSS_EARNINGS');
   const esiGrossAllocated = esiUsesGross ? allocate(grossPaise, esiRanges) : [];
   const esiStatutoryAllocated = esiUsesStatutory ? allocate(wages.statutoryWagesPaise, esiRanges) : [];
-  const esiAllocated = esiSegments.map((segment, index) => ({
-    from: segment.from,
-    to: segment.to,
-    amountPaise:
-      segment.pack.payload.base === 'GROSS_EARNINGS'
-        ? esiGrossAllocated[index]!.amountPaise
-        : esiStatutoryAllocated[index]!.amountPaise,
-  }));
+  let esiComponentTotal: Paise | null = null;
+  let esiAllocated: Array<{ from: string; to: string; amountPaise: Paise }>;
+  if (esiUsesComponents) {
+    // Exact bigint paise: prorated structure earnings for the listed codes
+    // plus every one-time EARNING entry whose code is listed. Deductions and
+    // unnamed components never enter the base.
+    const codeSet = new Set(esiComponentCodes);
+    let base = ZERO;
+    for (const { def } of earnings) {
+      if (codeSet.has(def.code)) base = (base + amounts.get(def.code)!) as Paise;
+    }
+    for (const entry of snapshot.oneTime) {
+      if (entry.kind === 'EARNING' && codeSet.has(entry.code)) base = (base + entry.amountPaise) as Paise;
+    }
+    esiComponentTotal = base;
+    const allocated = allocate(base, esiRanges);
+    esiAllocated = esiSegments.map((_, index) => ({
+      from: esiRanges[index]!.from,
+      to: esiRanges[index]!.to,
+      amountPaise: allocated[index]!.amountPaise,
+    }));
+  } else {
+    esiAllocated = esiSegments.map((segment, index) => ({
+      from: segment.from,
+      to: segment.to,
+      amountPaise:
+        segment.pack.payload.base === 'GROSS_EARNINGS'
+          ? esiGrossAllocated[index]!.amountPaise
+          : esiStatutoryAllocated[index]!.amountPaise,
+    }));
+  }
   const esi = computeEsi({
     applicable: snapshot.esi.applicable,
     segments: esiAllocated.map((allocation, index) => ({
@@ -765,8 +801,27 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       wagesPaise: allocation.amountPaise,
       pack: esiSegments[index]!.pack,
     })) as EsiSegmentInput[],
+    convention:
+      esiComponentTotal !== null
+        ? {
+            label: 'COMPONENTS',
+            components: esiComponentCodes,
+            basePaise: esiComponentTotal,
+            statutoryBasePaise: wages.statutoryWagesPaise,
+          }
+        : undefined,
   });
   lines.push(...esi.lines);
+  if (esiComponentTotal !== null && esiComponentTotal !== wages.statutoryWagesPaise) {
+    exceptions.push({
+      code: 'ESI_CONVENTION_BASE',
+      severity: 'WARNING',
+      message:
+        `Client convention: ESI wage base is the configured components (${esiComponentCodes.join(', ')}) = ` +
+        `${esiComponentTotal.toString()} paise, against statutory wages of ${wages.statutoryWagesPaise.toString()} paise ` +
+        '— a RULE difference from the published pack. Confirm the convention with the client.',
+    });
+  }
   if (esi.crossedLimit) {
     exceptions.push({
       code: 'ESI_LIMIT_CROSSED',
@@ -1248,7 +1303,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       message: `Net pay is negative (${netPaise.toString()} paise). Deductions exceed earnings.`,
     });
   }
-  if (policy.minimumNetPaise !== null && netPaise < policy.minimumNetPaise) {
+  if (policy.minimumNetPaise !== null && policy.minimumNetPaise !== undefined && netPaise < BigInt(policy.minimumNetPaise)) {
     exceptions.push({
       code: 'MINIMUM_NET_BREACH',
       severity: 'WARNING',
