@@ -7,6 +7,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type pg from 'pg';
+import { randomUUID } from 'node:crypto';
+import { readSheetContents } from '@hrms/importers';
 import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { isUuid } from '../common/validation.js';
 import { log } from '../common/logging.js';
@@ -15,6 +17,19 @@ import { writeAuditLog } from '../audit/audit-log.js';
 import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
 import { formatDayRange } from '../notifications/notification-text.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import {
+  attendanceKey,
+  hundredthsToDecimalString,
+  ledgerKey,
+  lopWeightFor,
+  matchUploadEmployee,
+  parseLeaveUploadRows,
+  planLeaveUpload,
+  uploadDebitKey,
+  type ExistingAttendanceDay,
+  type UploadEmployee,
+  type UploadLeaveType,
+} from './leave-upload.js';
 
 function daysBetween(a: string, b: string): number {
   const ms = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
@@ -626,5 +641,330 @@ export class LeaveService {
       });
       return { days, amountPaisa: (dailyRate * BigInt(days)).toString() };
     });
+  }
+
+  /**
+   * POST /v1/leave/upload   (hr.write)
+   *
+   * A leave file, previewed by default and applied with ?commit=true.
+   *
+   * The file is either JSON `{ rows: [...] }` or a real .xlsx workbook (the
+   * same bytes the attendance import accepts). Every row is matched to an
+   * employee - code first, then exact name + joining date, then a fuzzy
+   * suggestion a human has to confirm - and every date is planned against the
+   * append-only ledger and the attendance sheet:
+   *
+   *   • a date this upload already debited before is ALREADY_APPLIED (a
+   *     re-import writes nothing);
+   *   • a date with any other attendance row is a CLASH: the row is reported,
+   *     the day is never overwritten and no leave is debited for it;
+   *   • the rest draws on the running balance in file order; the excess
+   *     becomes LWP, and the attendance status costs exactly that LWP
+   *     (PAID_LEAVE 0, HALF_DAY 0.5, LOP_LEAVE 1).
+   *
+   * Nothing is written on a preview except the audit row. A commit writes the
+   * ledger debits and the attendance days in ONE transaction, with the batch
+   * id on every ledger row.
+   */
+  async uploadLeave(
+    context: TenantContext,
+    input: {
+      workbook?: Buffer | null;
+      body?: any;
+      commit?: boolean;
+      type?: string | null;
+      leaveTypeId?: string | null;
+    },
+  ): Promise<unknown> {
+    const body = input.body;
+    const workbook = input.workbook ?? (Buffer.isBuffer(body) ? body : null);
+    const records = await this.uploadRecords(workbook, Buffer.isBuffer(body) ? undefined : body);
+    if (records.length === 0) {
+      throw new BadRequestException(
+        'no leave rows found: send { rows: [...] } or an .xlsx workbook with a header row',
+      );
+    }
+    const rows = parseLeaveUploadRows(records);
+    const confirmations = this.uploadConfirmations(body?.confirmations);
+    const commit = input.commit === true;
+    const typeCode = input.type ?? (typeof body?.type === 'string' ? body.type : null);
+    const typeId = input.leaveTypeId ?? (typeof body?.leaveTypeId === 'string' ? body.leaveTypeId : null);
+    if (typeId !== null && !isUuid(typeId)) throw new BadRequestException('leaveTypeId must be uuid');
+    const batchId = randomUUID();
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const leaveTypes = (
+        await client.query<UploadLeaveType>(
+          `SELECT id, code, name FROM leave_types WHERE tenant_id=$1 ORDER BY code`,
+          [context.tenantId],
+        )
+      ).rows;
+      const employees = (
+        await client.query<{
+          id: string;
+          employee_code: string;
+          full_name: string;
+          date_of_joining: string | null;
+        }>(
+          `SELECT id, employee_code, full_name, date_of_joining
+             FROM employees WHERE tenant_id=$1 ORDER BY employee_code`,
+          [context.tenantId],
+        )
+      ).rows.map(
+        (row): UploadEmployee => ({
+          id: row.id,
+          employeeCode: row.employee_code,
+          fullName: row.full_name,
+          dateOfJoining: row.date_of_joining === null ? null : String(row.date_of_joining),
+        }),
+      );
+
+      // Who this file can touch: matched, suggested or explicitly confirmed.
+      const touched = new Set<string>(confirmations.values());
+      for (const row of rows) {
+        const match = matchUploadEmployee(row, employees);
+        if (match.employeeId) touched.add(match.employeeId);
+        if (match.suggestedEmployeeId) touched.add(match.suggestedEmployeeId);
+      }
+      const employeeIds = [...touched].sort();
+
+      if (commit && employeeIds.length > 0) {
+        // Serialise with every other ledger writer that locks employees (the
+        // accrual does) in the SAME id order: two uploads cannot deadlock and
+        // cannot both spend the same balance.
+        await client.query(
+          `SELECT id FROM employees WHERE tenant_id=$1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`,
+          [context.tenantId, employeeIds],
+        );
+      }
+
+      const balances = new Map<string, number>();
+      if (employeeIds.length > 0) {
+        const r = await client.query<{ employee_id: string; leave_type_id: string; bal: string }>(
+          `SELECT employee_id, leave_type_id, COALESCE(SUM(qty),0)::text AS bal
+             FROM leave_ledger
+            WHERE tenant_id=$1 AND employee_id = ANY($2::uuid[])
+            GROUP BY employee_id, leave_type_id`,
+          [context.tenantId, employeeIds],
+        );
+        for (const row of r.rows) {
+          balances.set(ledgerKey(row.employee_id, row.leave_type_id), Number(row.bal));
+        }
+      }
+
+      const dates = [
+        ...new Set(
+          rows.flatMap((row) =>
+            row.dates.filter((date) => date.weightHundredths > 0).map((date) => date.date),
+          ),
+        ),
+      ].sort();
+      const existingAttendance = new Map<string, ExistingAttendanceDay>();
+      const appliedUploadDebits = new Set<string>();
+      if (employeeIds.length > 0 && dates.length > 0) {
+        const days = await client.query<{
+          employee_id: string;
+          day_date: string;
+          status: string;
+          locked_at: string | null;
+        }>(
+          `SELECT employee_id, day_date, status, locked_at
+             FROM attendance_days
+            WHERE tenant_id=$1 AND employee_id = ANY($2::uuid[]) AND day_date = ANY($3::date[])`,
+          [context.tenantId, employeeIds, dates],
+        );
+        for (const row of days.rows) {
+          existingAttendance.set(attendanceKey(row.employee_id, String(row.day_date)), {
+            status: row.status,
+            locked: row.locked_at !== null,
+          });
+        }
+        const applied = await client.query<{
+          employee_id: string;
+          leave_type_id: string;
+          day_date: string;
+        }>(
+          `SELECT employee_id, leave_type_id, day_date
+             FROM leave_ledger
+            WHERE tenant_id=$1 AND reference_type='LEAVE_UPLOAD'
+              AND employee_id = ANY($2::uuid[]) AND day_date = ANY($3::date[])`,
+          [context.tenantId, employeeIds, dates],
+        );
+        for (const row of applied.rows) {
+          appliedUploadDebits.add(
+            uploadDebitKey(row.employee_id, row.leave_type_id, String(row.day_date)),
+          );
+        }
+      }
+
+      const lockedPeriods = (
+        await client.query<{ start_date: string; end_date: string }>(
+          `SELECT start_date, end_date FROM payroll_periods WHERE tenant_id=$1 AND status='LOCKED'`,
+          [context.tenantId],
+        )
+      ).rows.map((row) => ({ from: String(row.start_date), to: String(row.end_date) }));
+
+      const plan = planLeaveUpload({
+        rows,
+        employees,
+        leaveTypes,
+        defaultLeaveType: { code: typeCode, id: typeId },
+        balances,
+        existingAttendance,
+        appliedUploadDebits,
+        lockedPeriods,
+        confirmations,
+      });
+
+      const committed = { rows: 0, ledgerEntries: 0, attendanceRows: 0, skippedAlreadyApplied: 0 };
+      if (commit) {
+        for (const row of plan.rows) {
+          if (!row.readyToPost || !row.employeeId || !row.leaveTypeId) continue;
+          let posted = false;
+          for (const date of row.dates) {
+            if (date.action !== 'WRITE') continue;
+            // Under the lock this can only catch a writer that does not lock;
+            // checking anyway keeps a date from ever being debited twice.
+            const already = await client.query(
+              `SELECT 1 FROM leave_ledger
+                WHERE tenant_id=$1 AND employee_id=$2 AND leave_type_id=$3
+                  AND day_date=$4::date AND reference_type='LEAVE_UPLOAD'
+                LIMIT 1`,
+              [context.tenantId, row.employeeId, row.leaveTypeId, date.date],
+            );
+            if (already.rows.length > 0) {
+              committed.skippedAlreadyApplied += 1;
+              continue;
+            }
+            if (date.paidHundredths > 0) {
+              await client.query(
+                `INSERT INTO leave_ledger (tenant_id, employee_id, leave_type_id, day_date, qty, reference_type, reference_id, note)
+                 VALUES ($1,$2,$3,$4,$5,'LEAVE_UPLOAD',$6,$7)`,
+                [
+                  context.tenantId,
+                  row.employeeId,
+                  row.leaveTypeId,
+                  date.date,
+                  hundredthsToDecimalString(-date.paidHundredths),
+                  batchId,
+                  row.reason.length > 0 ? row.reason.slice(0, 200) : null,
+                ],
+              );
+              committed.ledgerEntries += 1;
+              posted = true;
+            }
+            if (date.attendanceStatus) {
+              const inserted = await client.query(
+                `INSERT INTO attendance_days (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, lop_weight, computed_version, computed_at)
+                 VALUES ($1,$2,$3,$4,0,0,$5,'leave-upload',now())
+                 ON CONFLICT (tenant_id, employee_id, day_date) DO NOTHING
+                 RETURNING id`,
+                [
+                  context.tenantId,
+                  row.employeeId,
+                  date.date,
+                  date.attendanceStatus,
+                  lopWeightFor(date.attendanceStatus),
+                ],
+              );
+              if (inserted.rows.length > 0) {
+                committed.attendanceRows += 1;
+                posted = true;
+              }
+            }
+          }
+          if (posted) committed.rows += 1;
+        }
+      }
+
+      // The audit row says what the file DID, by the numbers - never a name,
+      // never an employee code: the trail is not a copy of the file.
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: commit ? 'leave.upload_committed' : 'leave.upload_previewed',
+        entity: 'leave_upload',
+        entityId: batchId,
+        after: {
+          batchId,
+          commit,
+          rows: plan.totals.rows,
+          ready: plan.totals.ready,
+          needsDecision: plan.totals.needsDecision,
+          errors: plan.totals.errors,
+          readyToPost: plan.totals.readyToPost,
+          postedRows: committed.rows,
+          ledgerEntries: committed.ledgerEntries,
+          attendanceRows: committed.attendanceRows,
+          paidDays: plan.totals.paidFromBalanceDays,
+          lwpDays: plan.totals.lwpDays,
+          clashDays: plan.totals.clashDays,
+          alreadyAppliedDays: plan.totals.alreadyAppliedDays,
+        },
+      });
+
+      return { batchId, mode: commit ? 'COMMIT' : 'PREVIEW', ...plan, committed };
+    });
+  }
+
+  /** The records of a leave file: an .xlsx workbook or JSON rows. */
+  private async uploadRecords(
+    workbook: Buffer | null,
+    body: any,
+  ): Promise<Record<string, unknown>[]> {
+    if (workbook && workbook.length > 0) {
+      try {
+        const contents = await readSheetContents(workbook);
+        return contents.records;
+      } catch (error) {
+        throw new BadRequestException(
+          `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    const rows = Array.isArray(body) ? body : body?.rows;
+    if (!Array.isArray(rows)) {
+      throw new BadRequestException(
+        'leave rows are required: send JSON { rows: [...] } or an .xlsx workbook',
+      );
+    }
+    return rows.map((row: unknown, index: number) => {
+      if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+        throw new BadRequestException(`row ${index + 1} is not an object`);
+      }
+      return row as Record<string, unknown>;
+    });
+  }
+
+  /**
+   * The confirmations a human sent: `{"3": "<employeeId>"}` or
+   * `[{ row: 3, employeeId: "<employeeId>" }]`.
+   *
+   * A malformed entry is dropped rather than guessed at: a confirmation that
+   * is not a tenant employee id cannot confirm anything, and the planner then
+   * reports the row as still undecided. The planner re-checks the id against
+   * THIS tenant's employees.
+   */
+  private uploadConfirmations(raw: unknown): Map<number, string> {
+    const out = new Map<number, string>();
+    if (Array.isArray(raw)) {
+      for (const entry of raw as any[]) {
+        const rowNumber = Number(entry?.row ?? entry?.rowNumber);
+        const employeeId = entry?.employeeId;
+        if (Number.isInteger(rowNumber) && rowNumber > 0 && isUuid(employeeId)) {
+          out.set(rowNumber, employeeId);
+        }
+      }
+      return out;
+    }
+    if (raw !== null && typeof raw === 'object') {
+      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const rowNumber = Number(key.replace(/^row:/i, ''));
+        if (Number.isInteger(rowNumber) && rowNumber > 0 && isUuid(value)) {
+          out.set(rowNumber, value);
+        }
+      }
+    }
+    return out;
   }
 }
