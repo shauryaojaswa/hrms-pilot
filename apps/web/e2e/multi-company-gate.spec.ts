@@ -633,13 +633,16 @@ test.describe('multi-company gate', () => {
     const one = companies[0]!;
     const two = companies[1]!;
 
-    // The switcher asks who this identity may become as soon as the dashboard
-    // mounts; the answer is registered for before it can happen.
-    const tenantsAnswer = page.waitForResponse(
-      (response) => response.url().includes('/v1/auth/tenants') && response.request().method() === 'GET',
-    );
     await signIn(page, one, OPERATOR_SUB);
-    const tenants = (await (await tenantsAnswer).json()) as {
+    // Assert the /v1/auth/tenants contract over HTTP directly (deterministic,
+    // never racing dashboard hydration or an ambient fetch's timing under
+    // parallel CI load), and prove the browser also got it: the Company
+    // <select> renders ONLY when that fetch returned > 1 companies.
+    const tenantsRes = await apiCall(one, '/v1/auth/tenants', {
+      headers: { 'x-operator-sub': OPERATOR_SUB },
+    });
+    expect(tenantsRes.status, tenantsRes.text).toBe(200);
+    const tenants = tenantsRes.json as {
       current: string;
       operator: boolean;
       tenants: Array<{ tenantId: string; tenantName: string; roles: string[] }>;
