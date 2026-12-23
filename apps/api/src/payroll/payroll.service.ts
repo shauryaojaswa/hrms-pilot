@@ -30,6 +30,7 @@ import {
   type RunResult,
 } from '@hrms/payroll-engine';
 import type pg from 'pg';
+import { periodProblem, type PayrollCalendar } from './payroll-calendar.js';
 import {
   assembleSnapshots,
   createRunRow,
@@ -1710,6 +1711,25 @@ export class PayrollService {
   ): Promise<string> {
     const year = Number(request.period.periodStart.slice(0, 4));
     const month = Number(request.period.periodStart.slice(5, 7));
+
+    // A period that does not exist yet must match the COMPANY's calendar
+    // (its cycle and its payroll start date). A stored period is checked
+    // first and wins: the frame of a month that has already been used is
+    // never re-judged by a calendar set later.
+    const stored = await client.query<{ id: string; start_date: string; end_date: string }>(
+      `SELECT id, start_date, end_date FROM payroll_periods
+        WHERE tenant_id = $1 AND year = $2 AND month = $3`,
+      [tenantId, year, month],
+    );
+    if (stored.rows.length === 0) {
+      const tenant = await client.query<{ payroll_calendar: PayrollCalendar }>(
+        `SELECT payroll_calendar FROM tenants WHERE id = $1`,
+        [tenantId],
+      );
+      const problem = periodProblem(tenant.rows[0]?.payroll_calendar ?? {}, request.period);
+      if (problem) throw new BadRequestException(problem);
+    }
+
     // The period row is IMMUTABLE once created.
     //
     // WHY: the period is the frame every money row of the month hangs on, and
