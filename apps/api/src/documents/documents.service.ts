@@ -43,6 +43,11 @@ import {
 import type pg from 'pg';
 import { writeAuditLog } from '../audit/audit-log.js';
 import { DatabaseService } from '../db/database.service.js';
+import {
+  buildMissingReport,
+  type MissingReport,
+  type MissingReportFilters,
+} from './missing-report.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { IDENTITY_VERIFIER } from '../verification/verification.module.js';
 import type {
@@ -192,6 +197,38 @@ export class DocumentsService {
    * refused by the database, because two active answers to "which documents
    * do we ask for" is one answer too many.
    */
+  /**
+   * Who has not submitted which document - computed live, never a stored flag.
+   *
+   * `exported` writes the audit row a downloaded report must leave: the report
+   * names people and their gaps, and a file that leaves the system is a read
+   * worth recording.
+   */
+  async missingReport(
+    context: TenantContext,
+    filters: MissingReportFilters,
+    exported = false,
+  ): Promise<MissingReport> {
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const report = await buildMissingReport(client, context.tenantId, filters);
+      if (exported) {
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'documents.missing_report_exported',
+          entity: 'document_missing_report',
+          after: {
+            filters,
+            employees: report.employeeCount,
+            withProblems: report.rows.length,
+            truncated: report.truncated,
+          },
+        });
+      }
+      return report;
+    });
+  }
+
   async saveRequirement(context: TenantContext, body: any): Promise<any> {
     const documentType = String(body?.documentType ?? '').trim();
     if (!isDocumentType(documentType)) {

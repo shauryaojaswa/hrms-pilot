@@ -39,6 +39,43 @@ import { TenantGuard, requireRoles } from '../tenancy/tenant.guard.js';
 import { Tenant } from '../tenancy/tenant.decorator.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import { DocumentsService, MAX_UPLOAD_BYTES } from './documents.service.js';
+import { missingReportCsv, type MissingReportFilters } from './missing-report.js';
+import { EMPLOYMENT_TYPES } from '../employees/employees.validation.js';
+
+/**
+ * The filters of the missing-document report, checked.
+ *
+ * A filter that is not a uuid, not an employment type or not a date is a 400 -
+ * not an empty report, which would say "everybody is fine".
+ */
+function readMissingFilters(query: Record<string, string | undefined>): MissingReportFilters {
+  const filters: MissingReportFilters = {};
+  const uuid = (value: string | undefined, field: string): string | undefined => {
+    if (value === undefined || value === '') return undefined;
+    if (!isUuid(value)) throw new BadRequestException(`${field} must be a uuid`);
+    return value;
+  };
+  const date = (value: string | undefined, field: string): string | undefined => {
+    if (value === undefined || value === '') return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new BadRequestException(`${field} must be a YYYY-MM-DD date`);
+    return value;
+  };
+  filters.locationId = uuid(query.locationId, 'locationId');
+  filters.departmentId = uuid(query.departmentId, 'departmentId');
+  filters.joinedFrom = date(query.joinedFrom, 'joinedFrom');
+  filters.joinedTo = date(query.joinedTo, 'joinedTo');
+  if (query.documentType !== undefined && query.documentType !== '') {
+    filters.documentType = query.documentType.toUpperCase().slice(0, 64);
+  }
+  if (query.employmentType !== undefined && query.employmentType !== '') {
+    const type = query.employmentType.toUpperCase();
+    if (!(EMPLOYMENT_TYPES as readonly string[]).includes(type)) {
+      throw new BadRequestException(`employmentType must be one of ${EMPLOYMENT_TYPES.join(', ')}`);
+    }
+    filters.employmentType = type;
+  }
+  return filters;
+}
 
 @Controller('v1/documents')
 @UseGuards(TenantGuard)
@@ -56,6 +93,36 @@ export class DocumentsController {
   async setRequirement(@Tenant() context: TenantContext, @Body() body: unknown): Promise<unknown> {
     requireRoles(context, 'hr.write');
     return toJsonSafe(await this.documents.saveRequirement(context, body));
+  }
+
+  /**
+   * Who has not submitted which document.
+   *
+   * Declared BEFORE `:id`, or 'missing' would be read as a document id.
+   */
+  @Get('missing')
+  async missing(
+    @Tenant() context: TenantContext,
+    @Query() query: Record<string, string | undefined>,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.view');
+    return toJsonSafe(await this.documents.missingReport(context, readMissingFilters(query)));
+  }
+
+  /** The same report as a CSV, audited as a download. */
+  @Get('missing.csv')
+  async missingCsv(
+    @Tenant() context: TenantContext,
+    @Query() query: Record<string, string | undefined>,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const report = await this.documents.missingReport(context, readMissingFilters(query), true);
+    response
+      .status(200)
+      .type('text/csv')
+      .setHeader('content-disposition', 'attachment; filename="missing-documents.csv"')
+      .send(missingReportCsv(report));
   }
 
   /** Every document of the tenant. */
