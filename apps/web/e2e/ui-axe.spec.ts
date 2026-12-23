@@ -32,6 +32,7 @@ const ROUTES = [
   '/setup/employee-fields',
   '/setup/documents',
   '/setup/salary-components',
+  '/setup/payroll-cycle',
   '/validation',
   '/reconciliation',
   '/compliance',
