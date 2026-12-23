@@ -33,7 +33,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { bootstrap, closeOwner, owner, type Harness } from './_harness.js';
+import { bootstrap, closeOwner, daysInMonth, owner, type Harness } from './_harness.js';
 
 let h: Harness;
 let runId: string;
@@ -52,7 +52,7 @@ async function makeApprovedRun(month: string): Promise<string> {
     body: {
       period: {
         periodStart: `${month}-01`,
-        periodEnd: `${month}-30`,
+        periodEnd: `${month}-${String(daysInMonth(month)).padStart(2, '0')}`,
         financialYear: '2026-27',
       },
       employeeIds,
@@ -84,7 +84,9 @@ beforeAll(async () => {
     employees: ['ADV-B1', 'ADV-B2'],
     month: '2026-10',
     extraMonths: ['2026-11', '2026-12'],
-    days: 30,
+    // Full month of attendance in each month (capped at the month's days), so
+    // a calendar-month run carries no missing-day blocker before approval.
+    days: 31,
   });
   employeeIds = h.seeded.employeeIds;
 

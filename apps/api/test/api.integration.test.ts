@@ -146,9 +146,11 @@ beforeAll(async () => {
     [tenantA, employeeA, structure, JSON.stringify(COMPONENTS)],
   );
 
-  // 22 present days + 8 weekly offs for each of the two test months.
+  // Every day of each test month on the sheet (present up to day 22, weekly
+  // off after), so a full calendar month is fully covered.
   for (const month of ['2026-10', '2026-11']) {
-  for (let day = 1; day <= 30; day++) {
+  const lastDay = new Date(Date.UTC(2026, Number(month.slice(5, 7)), 0)).getUTCDate();
+  for (let day = 1; day <= lastDay; day++) {
     const date = `${month}-${String(day).padStart(2, '0')}`;
     const status = day <= 22 ? 'PRESENT' : 'WEEKLY_OFF';
     await owner.query(
@@ -341,7 +343,7 @@ describe('payroll API', () => {
       userId: USER_1,
       roles: ['payroll.run'],
       body: {
-        period: { periodStart: '2026-10-01', periodEnd: '2026-10-30', financialYear: '2026-27' },
+        period: { periodStart: '2026-10-01', periodEnd: '2026-10-31', financialYear: '2026-27' },
         employeeIds: [employeeA],
       },
     });

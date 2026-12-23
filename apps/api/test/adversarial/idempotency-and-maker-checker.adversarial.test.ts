@@ -16,7 +16,7 @@
  *      byte, even after the underlying data has moved on.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { bootstrap, closeOwner, owner, type Harness } from './_harness.js';
+import { bootstrap, closeOwner, daysInMonth, owner, type Harness } from './_harness.js';
 
 let h: Harness;
 
@@ -26,7 +26,9 @@ beforeAll(async () => {
     employees: ['ADV-M1'],
     month: '2026-10',
     extraMonths: ['2026-11', '2026-12'],
-    days: 30,
+    // Full-month attendance in each month (31 is capped at the month's
+    // length), so the full-month periods below carry no coverage blocker.
+    days: 31,
   });
 }, 180_000);
 
@@ -43,7 +45,7 @@ async function makeRun(month: string, userId?: string): Promise<any> {
     body: {
       period: {
         periodStart: `${month}-01`,
-        periodEnd: `${month}-30`,
+        periodEnd: `${month}-${String(daysInMonth(month)).padStart(2, '0')}`,
         financialYear: '2026-27',
       },
       employeeIds: h.seeded.employeeIds,
@@ -213,7 +215,10 @@ describe('adversarial: two concurrent approvals', () => {
 describe('adversarial: idempotency and retries', () => {
   it('a FAILED attempt cannot be silently retried with the same key', async () => {
     const key = `adv-idem-${Date.now()}`;
-    const bad = { employeeCode: 'ADV-X1', fullName: 'X', dateOfBirth: '1990-01-01', gender: 'MALE' };
+    // A DRAFT may omit the date of joining and the work location (that is what
+    // a draft is for), so an omitted field is NOT a failed create. An invalid
+    // date is: it must fail validation and leave the key in FAILED state.
+    const bad = { employeeCode: 'ADV-X1', fullName: 'X', dateOfBirth: 'not-a-date', gender: 'MALE' };
     const first = await h.call('/v1/employees', {
       method: 'POST',
       userId: h.seeded.user1,

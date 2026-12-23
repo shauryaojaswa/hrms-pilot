@@ -32,7 +32,7 @@
  * test fails, and the failure IS the defect.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { bootstrap, closeOwner, owner, type Harness } from './_harness.js';
+import { bootstrap, closeOwner, daysInMonth, owner, type Harness } from './_harness.js';
 
 let h: Harness;
 
@@ -59,8 +59,10 @@ function runBody(
 ) {
   return {
     period: {
+      // The real end of the month: October and December have 31 days, and a
+      // company on the calendar-month cycle is not paid on 1..30 October.
       periodStart: `${month}-01`,
-      periodEnd: `${month}-30`,
+      periodEnd: `${month}-${String(daysInMonth(month)).padStart(2, '0')}`,
       financialYear: '2026-27',
     },
     employeeIds,
