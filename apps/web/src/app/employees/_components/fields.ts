@@ -180,7 +180,11 @@ export function initialCustomValues(
   const out: CustomFieldValues = {};
   for (const definition of definitions) {
     if (definition.isSystem) continue;
-    out[definition.fieldKey] = inputValueFor(definition, stored?.[definition.fieldKey]);
+    const raw = stored?.[definition.fieldKey];
+    // A field with no stored value is left ABSENT, not set to an empty
+    // string: otherwise the company's default value could never apply.
+    if (raw === undefined || raw === null) continue;
+    out[definition.fieldKey] = inputValueFor(definition, raw);
   }
   return out;
 }

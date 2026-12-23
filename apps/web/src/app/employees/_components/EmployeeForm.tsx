@@ -250,14 +250,12 @@ export function EmployeeForm({
   onCancel,
 }: EmployeeFormProps) {
   const toast = useToast();
-  const [values, setValues] = useState<EmployeeFormValues>(() =>
-    initial ? fromEmployee(initial) : emptyValues(),
-  );
-  // The company's values live beside the typed ones: the form state is the
-  // same shape for both, and only the payload knows the difference.
-  const [customValues, setCustomValues] = useState<CustomFieldValues>(() =>
-    initialCustomValues(definitions, initial?.customFields),
-  );
+  const [values, setValues] = useState<EmployeeFormValues>(() => ({
+    ...(initial ? fromEmployee(initial) : emptyValues()),
+    // The company's values live in the same form state as the typed ones:
+    // validation and the payload must read ONE map, never two.
+    customFields: initialCustomValues(definitions, initial?.customFields),
+  }));
   // What the employee already had, so a cleared field can be sent as null
   // instead of being silently kept.
   const initialCustom = useRef<CustomFieldValues>(
@@ -277,12 +275,12 @@ export function EmployeeForm({
   useEffect(() => {
     if (definitions.length === 0) return;
     initialCustom.current = initialCustomValues(definitions, initial?.customFields);
-    setCustomValues((previous) => {
-      const merged = { ...previous };
+    setValues((previous) => {
+      const merged = { ...previous.customFields };
       for (const [key, value] of Object.entries(initialCustom.current)) {
         if (!(key in merged)) merged[key] = value;
       }
-      return withDefaults(definitions, merged);
+      return { ...previous, customFields: withDefaults(definitions, merged) };
     });
   }, [definitions, initial]);
 
@@ -297,7 +295,10 @@ export function EmployeeForm({
   };
 
   const updateCustom = (fieldKey: string, value: CustomFieldValue) => {
-    setCustomValues((prev) => ({ ...prev, [fieldKey]: value }));
+    setValues((prev) => ({
+      ...prev,
+      customFields: { ...prev.customFields, [fieldKey]: value },
+    }));
     setErrors((prev) => {
       const key = customErrorKey(fieldKey);
       if (!prev[key]) return prev;
@@ -322,7 +323,7 @@ export function EmployeeForm({
       const payload = toPayload(
         values,
         intent,
-        customFieldsPayload(definitions, customValues, initialCustom.current),
+        customFieldsPayload(definitions, values.customFields, initialCustom.current),
       );
       const saved =
         mode === 'create'
@@ -689,7 +690,7 @@ export function EmployeeForm({
         >
           <CompanyFieldsForm
             definitions={definitions}
-            values={customValues}
+            values={values.customFields}
             errors={errors}
             onChange={updateCustom}
           />
@@ -697,7 +698,7 @@ export function EmployeeForm({
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" loading={saving === 'save'}>
+        <Button type="submit" loading={saving === 'save'} disabled={saving === 'draft'}>
           {mode === 'create' ? 'Create employee' : 'Save changes'}
         </Button>
         {(mode === 'create' || values.status === 'DRAFT') && (
@@ -705,6 +706,7 @@ export function EmployeeForm({
             type="button"
             variant="secondary"
             loading={saving === 'draft'}
+            disabled={saving === 'save'}
             onClick={() => void save('draft')}
           >
             Save as draft

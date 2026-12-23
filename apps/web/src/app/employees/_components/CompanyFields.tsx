@@ -273,7 +273,7 @@ function CompanyField({
   const type =
     definition.dataType === 'DATE'
       ? 'date'
-      : definition.dataType === 'NUMBER'
+      : definition.dataType === 'NUMBER' || definition.dataType === 'MONEY'
         ? 'number'
         : definition.dataType === 'PHONE'
           ? 'tel'
@@ -286,8 +286,13 @@ function CompanyField({
       id={id}
       label={definition.label}
       type={type}
-      inputMode={definition.dataType === 'MONEY' ? 'decimal' : undefined}
-      step={definition.dataType === 'NUMBER' ? 'any' : undefined}
+      step={
+        definition.dataType === 'NUMBER'
+          ? 'any'
+          : definition.dataType === 'MONEY'
+            ? '0.01'
+            : undefined
+      }
       value={typeof value === 'string' ? value : ''}
       onChange={(event) => onChange(event.target.value)}
       error={error}
