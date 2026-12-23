@@ -15,6 +15,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { RunStatusStepper } from '@/components/ui/RunStatusStepper';
 import { TotalsCards } from '../../_components/TotalsCards';
 import { VarianceStrip } from '../../_components/VarianceStrip';
+import { RunExportsCard } from '../../_components/RunExportsCard';
 import { LineTable } from '../../_components/LineTable';
 import { ExceptionList } from '../../_components/ExceptionList';
 import { ExportMenu } from '../../_components/ExportMenu';
@@ -461,6 +462,11 @@ const [classifyNote, setClassifyNote] = useState<Record<string, string>>({});
         current={{ gross: run.totalGrossPaise, deductions: run.totalDeductionsPaise, net: run.totalNetPaise, employer: run.totalEmployerPaise }}
         previous={prevTotals}
       />
+
+      {/* The run's own files (salary register, per-day views). The statutory
+          exports stay in the header's ExportMenu - this adds only what is
+          missing there, never a second copy of it. */}
+      <RunExportsCard runId={id} status={run.status} />
 
       <Card>
         <h2 className="mb-2 font-semibold">Variance vs previous run</h2>
