@@ -44,7 +44,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       "ecr:GetDownloadUrlForLayer",
       "ecr:BatchGetImage",
     ]
-    resources = [aws_ecr_repository.api.arn, aws_ecr_repository.web.arn]
+    resources = [aws_ecr_repository.api.arn, aws_ecr_repository.web.arn, aws_ecr_repository.clamav.arn]
   }
 
   statement {
@@ -59,6 +59,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       "${aws_cloudwatch_log_group.worker.arn}:*",
       "${aws_cloudwatch_log_group.pgbouncer.arn}:*",
       "${aws_cloudwatch_log_group.web.arn}:*",
+      "${aws_cloudwatch_log_group.clamav.arn}:*",
     ]
   }
 
@@ -74,7 +75,7 @@ data "aws_iam_policy_document" "ecs_execution" {
       aws_secretsmanager_secret.database_direct_url.arn,
       aws_secretsmanager_secret.session.arn,
       aws_secretsmanager_secret.identifier_encryption.arn,
-    ], compact([var.smtp_user_secret_arn, var.smtp_password_secret_arn]))
+    ], local.email_secret_arns_for_iam)
   }
 }
 

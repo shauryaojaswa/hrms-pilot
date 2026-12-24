@@ -54,7 +54,54 @@ variable "smtp_password_secret_arn" {
   default     = ""
 }
 
+# Pre-staged, least-privilege IAM user for SES SMTP (ap-south-1).
+# The access key is created out-of-band and converted to an SES SMTP password
+# so the secret NEVER enters Terraform state. Only the secret containers are
+# managed here; secret values are written via Secrets Manager PutSecretValue.
+resource "aws_iam_user" "ses_smtp" {
+  name = "${local.name_prefix}-ses-smtp"
+  path = "/hrms/"
+}
+
+resource "aws_iam_user_policy" "ses_smtp_send" {
+  name = "${local.name_prefix}-ses-smtp-send"
+  user = aws_iam_user.ses_smtp.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "SendRawEmailOnly"
+        Effect   = "Allow"
+        Action   = ["ses:SendRawEmail", "ses:SendEmail"]
+        Resource = "*"
+      },
+    ]
+  })
+}
+
+resource "aws_secretsmanager_secret" "smtp_user" {
+  name                    = "${local.name_prefix}/smtp-user"
+  description             = "SMTP username for notification transport (plaintext secret value, injected as SMTP_USER)"
+  recovery_window_in_days = local.is_prod ? 30 : 0
+}
+
+resource "aws_secretsmanager_secret" "smtp_password" {
+  name                    = "${local.name_prefix}/smtp-password"
+  description             = "SMTP password for notification transport (plaintext secret value, injected as SMTP_PASS)"
+  recovery_window_in_days = local.is_prod ? 30 : 0
+}
+
 locals {
+  effective_smtp_user_secret_arn     = var.smtp_user_secret_arn != "" ? var.smtp_user_secret_arn : aws_secretsmanager_secret.smtp_user.arn
+  effective_smtp_password_secret_arn = var.smtp_password_secret_arn != "" ? var.smtp_password_secret_arn : aws_secretsmanager_secret.smtp_password.arn
+
+  email_secret_arns_for_iam = compact(concat(
+    var.smtp_user_secret_arn != "" ? [var.smtp_user_secret_arn] : [],
+    var.smtp_password_secret_arn != "" ? [var.smtp_password_secret_arn] : [],
+    var.notification_provider != "" ? [local.effective_smtp_user_secret_arn, local.effective_smtp_password_secret_arn] : [],
+  ))
+
   email_container_environment = concat(
     var.notification_provider != "" ? [{ name = "NOTIFICATION_PROVIDER", value = lower(var.notification_provider) }] : [],
     var.notification_email_from != "" ? [{ name = "NOTIFICATION_EMAIL_FROM", value = var.notification_email_from }] : [],
@@ -62,8 +109,10 @@ locals {
     var.notification_provider != "" ? [{ name = "SMTP_PORT", value = tostring(var.smtp_port) }] : [],
   )
 
-  email_container_secrets = concat(
-    var.smtp_user_secret_arn != "" ? [{ name = "SMTP_USER", valueFrom = var.smtp_user_secret_arn }] : [],
-    var.smtp_password_secret_arn != "" ? [{ name = "SMTP_PASS", valueFrom = var.smtp_password_secret_arn }] : [],
-  )
+  # SMTP secrets are attached to task definitions only once a provider is
+  # selected, so pre-staged secrets never gate task startup while email is off.
+  email_container_secrets = var.notification_provider != "" ? [
+    { name = "SMTP_USER", valueFrom = local.effective_smtp_user_secret_arn },
+    { name = "SMTP_PASS", valueFrom = local.effective_smtp_password_secret_arn },
+  ] : []
 }

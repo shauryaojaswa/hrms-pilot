@@ -184,7 +184,7 @@ resource "aws_ecs_task_definition" "api" {
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
-      ], local.email_container_environment)
+      ], local.email_container_environment, local.clamav_api_environment)
 
       secrets = concat([
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
