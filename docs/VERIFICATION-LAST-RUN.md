@@ -3,6 +3,26 @@
 Every number here is what a command printed in this working tree. Nothing is a
 remembered figure. Where a gate was not run, it says so and says why.
 
+## O9 real-workbook convention reconciliation (24 Dec 2026, `627bb4d`)
+
+Run on the lead's machine with `REAL_DATA_DIR` pointing at the owner's Downloads workbooks (never copied or stored):
+
+| Gate | Result |
+|---|---|
+| `npx tsc -b --pretty` after adding `convention-reconcile.ts` | **exit 0** |
+| `npx vitest run packages/payroll-engine` (includes 4 new synthetic comparator tests) | **171 passed** (all engine suites green) |
+| `node --import tsx tests/real-data/reconcile-conventions.mts` | **201/201** rows computed, 0 refused; overlay `UNEXPLAINED` = **0** (`DATA` 4, `RULE` 298, total metric differences 302); statutory house policy `UNEXPLAINED` = **0** (524 differences with 88 extra rounding rules named) |
+| Real-file anomaly counts (measured) | 4 rows without code, 2 rows `P_Days > M_Days`, 3 ESIC rows deviating from owner formula, 10 wide summary count disagreements (474 statements, 79 rows, `errorsReported` 10, `unreadableCells` 0) |
+| Money input hygiene (measured) | 1 sub-paisa fractional fixed formula cell rounded half-up to paisa; 2 text `LWF` cells disclosed; net accounting identity holds on **201/201** rows |
+
+Details and proof conditions: `docs/O9-CONVENTION-RECONCILIATION.md`. Docs commit `0464ec0` confirmed **13/13
+non-Deploy CI jobs green**. At the last CI read on `627bb4d`, zero non-Deploy jobs had failed and semgrep +
+gitleaks, migration lint and unit/property tests were already green (5 jobs — DB verify, Playwright, web build,
+container web, agent readiness — still finishing); AWS STS check confirmed session still expired
+(`aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'.`).
+
+---
+
 ## Multi-company cycle 2 (24 Dec 2026, commits through `8c17e04`)
 
 All subagents ran on `opencode-go/subq-savant-1.4-free`. The lead re-ran every gate below on the
