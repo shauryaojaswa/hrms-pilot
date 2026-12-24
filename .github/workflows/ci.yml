@@ -456,7 +456,10 @@ jobs:
       contents: read
     strategy:
       matrix:
-        app: [api, worker, web]
+        # Two images, not three: api and worker share the api image (worker runs
+        # it with var.worker_command in infra/terraform/ecs.tf); ECR holds only
+        # <prefix>-api and <prefix>-web.
+        app: [api, web]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -464,7 +467,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN || vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
 
       - name: Login to ECR
@@ -474,9 +477,12 @@ jobs:
       - name: Build image
         run: |
           if [ "${{ matrix.app }}" = "web" ]; then
-            docker build -f apps/web/Dockerfile -t hrms-${{ matrix.app }}:${{ github.sha }} .
+            docker build -f apps/web/Dockerfile \
+              --build-arg NEXT_PUBLIC_API_BASE_URL=https://d2fra7jilxrhj8.cloudfront.net \
+              --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
+              -t hrms-web:${{ github.sha }} .
           else
-            docker build --build-arg APP=${{ matrix.app }} -t hrms-${{ matrix.app }}:${{ github.sha }} .
+            docker build --build-arg APP=api -t hrms-api:${{ github.sha }} .
           fi
 
       - name: Tag and push

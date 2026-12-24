@@ -14,27 +14,24 @@ variable "github_repo" {
   default     = ""
 }
 
-data "aws_iam_openid_connect_provider" "github" {
-  count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
-  url   = "https://token.actions.githubusercontent.com"
-}
-
-# Create the OIDC provider only when not already present in the account.
+# The OIDC provider is managed as a resource. A `data` source for the same URL
+# broke first-time creation: Terraform refreshes every data source at plan time
+# before this resource exists, failing with "not found".
 resource "aws_iam_openid_connect_provider" "github" {
   count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
   url   = "https://token.actions.githubusercontent.com"
 
   client_id_list = ["sts:AmazonWebServices.com"]
 
-  thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+  # Both documented GitHub Actions OIDC root CA thumbprints.
+  thumbprint_list = [
+    "6938fd4d98bab03faadb97b34396831e3780aea1",
+    "1c58a3a8518e8759bf075b76b750d4f2df264fcd",
+  ]
 }
 
 locals {
-  github_oidc_provider_arn = (var.github_org != "" && var.github_repo != "") ? (
-    length(aws_iam_openid_connect_provider.github) > 0
-    ? aws_iam_openid_connect_provider.github[0].arn
-    : data.aws_iam_openid_connect_provider.github[0].arn
-  ) : ""
+  github_oidc_provider_arn = (var.github_org != "" && var.github_repo != "") ? aws_iam_openid_connect_provider.github[0].arn : ""
 }
 
 resource "aws_iam_role" "github_deploy" {
