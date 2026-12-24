@@ -15,15 +15,13 @@
  * `source: 'TENANT_CALENDAR_FALLBACK'`, and `POST /v1/payroll/cycles`
  * persists an explicit cycle when the company wants one.
  *
- * WHAT CAN AND CANNOT BE STORED YET
+ * PERIOD IDENTITY (0091 CONTRACT, ADR-022)
  *
- * `payroll_periods` still carries the legacy UNIQUE (tenant_id, year, month)
- * until a later CONTRACT migration. A transition period and the next anchor
- * period can both START in the same month, and then only the first can be
- * stored: the generator returns both windows, and the generate endpoint
- * reports the second honestly as not stored, with the reason. It never
- * silently rewrites the first period and never drops the window from the
- * answer.
+ * `period_key` (start/end) is the identity; the legacy UNIQUE (tenant_id, year,
+ * month) is dropped in 0091. A transition period and the next anchor period
+ * can both START in the same calendar month and BOTH are stored under their
+ * own period_keys. A stored period's dates are never rewritten, and a legacy
+ * row without a period_key is adopted only when its exact dates match.
  */
 import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import type pg from 'pg';
@@ -417,27 +415,18 @@ export class PayrollCyclesService {
           continue;
         }
 
-        // The legacy month unique: report it, never work around it by
-        // rewriting the period that holds the month.
-        const monthRow = await client.query<{
-          id: string;
-          start_date: string;
-          end_date: string;
-          period_key: string | null;
-        }>(
-          `SELECT id, start_date::text AS start_date, end_date::text AS end_date, period_key
-             FROM payroll_periods
-            WHERE tenant_id = $1 AND year = $2 AND month = $3`,
-          [context.tenantId, window.year, window.month],
+        // Adopt a legacy row that has no period_key yet ONLY when its exact
+        // dates are this window; never key by year/month (0091 dropped the
+        // month unique so two windows starting in one month can both store).
+        const legacyExact = await client.query<{ id: string }>(
+          `SELECT id FROM payroll_periods
+            WHERE tenant_id = $1 AND start_date = $2::date AND end_date = $3::date AND period_key IS NULL
+            ORDER BY created_at
+            LIMIT 1`,
+          [context.tenantId, window.periodStart, window.periodEnd],
         );
-        const holder = monthRow.rows[0];
-        if (
-          holder &&
-          holder.period_key === null &&
-          holder.start_date === window.periodStart &&
-          holder.end_date === window.periodEnd
-        ) {
-          // A legacy row for exactly this window: give it its identity.
+        const holder = legacyExact.rows[0];
+        if (holder) {
           await client.query(
             `UPDATE payroll_periods SET period_key = $3
               WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
@@ -447,22 +436,9 @@ export class PayrollCyclesService {
           storedCount += 1;
           continue;
         }
-        if (holder && holder.period_key !== window.periodKey) {
-          skippedCount += 1;
-          periods.push({
-            ...window,
-            id: null,
-            stored: false,
-            skippedReason:
-              `the legacy (year, month) unique for ${window.year}-${String(window.month).padStart(2, '0')} ` +
-              `is held by ${holder.start_date}..${holder.end_date}; it is dropped in the later contract migration`,
-          });
-          continue;
-        }
 
-        // ON CONFLICT (tenant_id, period_key) needs the unique index built in
-        // 0088; a savepoint keeps a legacy-constraint race from aborting the
-        // whole generation.
+        // ON CONFLICT (tenant_id, period_key) uses the unique index from 0088;
+        // a savepoint keeps a concurrent-write race from aborting the batch.
         await client.query('SAVEPOINT generate_period');
         try {
           const inserted = await client.query<{ id: string }>(
@@ -500,15 +476,22 @@ export class PayrollCyclesService {
           await client.query('ROLLBACK TO SAVEPOINT generate_period');
           const code = (error as { code?: string }).code;
           if (code !== '23505') throw error;
-          skippedCount += 1;
-          periods.push({
-            ...window,
-            id: null,
-            stored: false,
-            skippedReason:
-              'a concurrent write holds the legacy (year, month) unique for this window; ' +
-              'it is dropped in the later contract migration',
-          });
+          const again = await client.query<{ id: string }>(
+            `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
+            [context.tenantId, window.periodKey],
+          );
+          if (again.rows.length > 0) {
+            periods.push({ ...window, id: again.rows[0]!.id, stored: true });
+            storedCount += 1;
+          } else {
+            skippedCount += 1;
+            periods.push({
+              ...window,
+              id: null,
+              stored: false,
+              skippedReason: 'a concurrent write conflicted for this period_key; retry generation',
+            });
+          }
         }
       }
 

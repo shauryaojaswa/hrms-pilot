@@ -34,6 +34,13 @@ whose starts fall in one calendar month by `(year, month)` alone.
    loudly (4xx naming the legacy constraint) rather than silently rewriting or silently reusing the other
    period's dates. (For example, the `2026-11-21/2026-12-20` window above shares start month November 2026
    with the transition window and must wait for the contract migration before both can be stored.)
+   **Completed in `0091` (24 Dec 2026):** `0091_payroll_period_key_contract.sql` backfilled any remaining
+   null `period_key` by the exact `start/end` formula, asserted `period_key` non-null and the unique index
+   `payroll_periods_tenant_period_key_uq` valid, dropped `payroll_periods_tenant_id_year_month_key`, and
+   ran `VALIDATE CONSTRAINT payroll_periods_cycle_fk`. The month-holder branches in `PayrollService.resolvePeriod`,
+   `PayrollCyclesService.generatePeriods` and `apps/worker/src/main.ts` are removed (a null-key legacy row is
+   adopted only when its exact start and end dates match), so both `2026-11-01/2026-11-20` and
+   `2026-11-21/2026-12-20` now store side by side.
 4. **`payroll_cycles` is tenant-scoped and effective-dated** (`cycle_kind`, `anchor_day`, `pay_day`,
    `attendance_cutoff_day`, `payroll_start_date`, `effective_from`, `effective_to`), with RLS enabled and
    forced, `PRIMARY KEY (tenant_id, id)`, `GRANT SELECT, INSERT, UPDATE` and **no `DELETE`**: a change is a

@@ -394,7 +394,6 @@ async function runPayrollJob(
       const periodYear = Number(periodStart.slice(0, 4));
       const periodMonth = Number(periodStart.slice(5, 7));
       const periodKey = `${periodStart}/${periodEnd}`;
-      const monthLabel = `${periodYear}-${String(periodMonth).padStart(2, '0')}`;
 
       // 1. The identity first: a period is its start/end, not its month.
       const byKey = await client.query<{ id: string }>(
@@ -403,42 +402,23 @@ async function runPayrollJob(
       );
       let storedPeriodId: string | null = byKey.rows[0]?.id ?? null;
 
-      // 2. The legacy month unique: adopt the row when it IS this range (and
-      //    give it its key), or refuse clearly when it is another one.
+      // 2. A legacy row written without a period_key: adopt only when its exact
+      //    date range matches (0091 dropped the month unique; same rule as API).
       if (!storedPeriodId) {
-        const byMonth = await client.query<{
-          id: string;
-          start_date: string;
-          end_date: string;
-          period_key: string | null;
-        }>(
-          `SELECT id, start_date::text AS start_date, end_date::text AS end_date, period_key
-             FROM payroll_periods
-            WHERE tenant_id = $1 AND year = $2 AND month = $3`,
-          [tenantId, periodYear, periodMonth],
+        const legacyExact = await client.query<{ id: string }>(
+          `SELECT id FROM payroll_periods
+            WHERE tenant_id = $1 AND start_date = $2::date AND end_date = $3::date AND period_key IS NULL
+            ORDER BY created_at
+            LIMIT 1`,
+          [tenantId, periodStart, periodEnd],
         );
-        const monthRow = byMonth.rows[0];
-        if (monthRow) {
-          if (monthRow.start_date === periodStart && monthRow.end_date === periodEnd) {
-            if (monthRow.period_key === null) {
-              await client.query(
-                `UPDATE payroll_periods SET period_key = $3
-                  WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
-                [tenantId, monthRow.id, periodKey],
-              );
-            }
-            storedPeriodId = monthRow.id;
-          } else {
-            // The STORED range wins. A second period in the same month is
-            // refused out loud rather than silently replacing the first one.
-            throw new Error(
-              `payroll period ${monthLabel} already exists with ` +
-                `${monthRow.start_date}..${monthRow.end_date}; this request asks for ` +
-                `${periodStart}..${periodEnd} - periods are identified by period_key (start/end) ` +
-                'and the legacy month uniqueness drops in a later contract migration: ' +
-                'a second period in the same month is not supported yet',
-            );
-          }
+        if (legacyExact.rows.length > 0) {
+          await client.query(
+            `UPDATE payroll_periods SET period_key = $3
+              WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
+            [tenantId, legacyExact.rows[0]!.id, periodKey],
+          );
+          storedPeriodId = legacyExact.rows[0]!.id;
         }
       }
 

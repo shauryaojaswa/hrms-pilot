@@ -501,11 +501,11 @@ describe('worker integration: enqueued payroll run', () => {
     expect(lopLine.rows[0]!.trace.inputs.divisor).toBe(31);
   });
 
-  it('a worker job for a month whose stored period has other dates is refused, and the period is not rewritten', async () => {
-    // The API refuses a second set of dates for an existing month (409). The
-    // worker owns a copy of the same upsert and must follow the same rule: the
-    // stored range wins, and differing dates are an error, never a silent
-    // rewrite under a run that already used the old range.
+  it('gives a job for a second window in a month its own period and never rewrites or borrows the stored period', async () => {
+    // 0091 dropped the month unique. The worker keys on period_key: a period
+    // stored for 2027-02-01..2027-02-26 is NOT borrowed for 2027-02-01..2027-02-28
+    // (dates differ and its legacy period_key is NULL), and its dates are never
+    // rewritten.
     const pending = await owner.query(
       `SELECT count(*)::int AS c FROM jobs WHERE queue=$1 AND status='PENDING'`,
       [QUEUE],
@@ -517,6 +517,15 @@ describe('worker integration: enqueued payroll run', () => {
        VALUES ($1, 2027, 2, '2027-02-01', '2027-02-26')`,
       [tenantA],
     );
+    for (let day = 1; day <= 28; day++) {
+      const date = `2027-02-${String(day).padStart(2, '0')}`;
+      await owner.query(
+        `INSERT INTO attendance_days
+           (tenant_id, employee_id, day_date, status, worked_minutes, ot_minutes, computed_version)
+         VALUES ($1, $2, $3, 'PRESENT', 480, 0, 'test')`,
+        [tenantA, employeeA, date],
+      );
+    }
     const entity = (
       await owner.query(`SELECT id FROM legal_entities WHERE tenant_id=$1 LIMIT 1`, [tenantA])
     ).rows[0].id;
@@ -538,25 +547,42 @@ describe('worker integration: enqueued payroll run', () => {
     );
     const jobId = inserted.rows[0]!.id;
 
-    expect(await processNextJob(workerDb)).toBe(true);
+    let runRow = await owner.query<{ id: string }>(
+      `SELECT r.id FROM payroll_runs r
+         JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+        WHERE r.tenant_id = $1 AND p.period_key = '2027-02-01/2027-02-28'`,
+      [tenantA],
+    );
+    if (runRow.rows.length === 0) {
+      await processNextJob(workerDb);
+      runRow = await owner.query<{ id: string }>(
+        `SELECT r.id FROM payroll_runs r
+           JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
+          WHERE r.tenant_id = $1 AND p.period_key = '2027-02-01/2027-02-28'`,
+        [tenantA],
+      );
+    }
+    expect(runRow.rows.length, `job should have created a run for its period_key; last_error=${JSON.stringify((await owner.query('SELECT last_error FROM jobs WHERE tenant_id=$1 AND id=$2', [tenantA, jobId])).rows[0])}`).toBeGreaterThan(0);
+    await drainUntilComputed(runRow.rows[0]!.id, tenantA, USER_1);
 
-    const job = await owner.query<{ last_error: string | null }>(
+    const period = await owner.query<{ period_key: string | null; start_date: string; end_date: string }>(
+      `SELECT period_key, start_date::text AS start_date, end_date::text AS end_date
+         FROM payroll_periods WHERE tenant_id=$1 AND year=2027 AND month=2 ORDER BY start_date, period_key NULLS FIRST`,
+      [tenantA],
+    );
+    expect(period.rows).toEqual([
+      { period_key: null, start_date: '2027-02-01', end_date: '2027-02-26' },
+      { period_key: '2027-02-01/2027-02-28', start_date: '2027-02-01', end_date: '2027-02-28' },
+    ]);
+    const runStatus = await owner.query<{ status: string }>(
+      `SELECT status FROM payroll_runs WHERE tenant_id=$1 AND id=$2`,
+      [tenantA, runRow.rows[0]!.id],
+    );
+    expect(runStatus.rows[0]!.status).toBe('COMPUTED');
+    const jobRow = await owner.query<{ last_error: string | null }>(
       `SELECT last_error FROM jobs WHERE tenant_id=$1 AND id=$2`,
       [tenantA, jobId],
     );
-    expect(String(job.rows[0]!.last_error ?? '')).toMatch(/already exists with 2027-02-01\.\.2027-02-26/);
-
-    const period = await owner.query<{ start_date: string; end_date: string }>(
-      `SELECT start_date, end_date FROM payroll_periods WHERE tenant_id=$1 AND year=2027 AND month=2`,
-      [tenantA],
-    );
-    expect(period.rows).toEqual([{ start_date: '2027-02-01', end_date: '2027-02-26' }]);
-    const runs = await owner.query(
-      `SELECT count(*)::int AS c FROM payroll_runs r
-         JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
-        WHERE r.tenant_id=$1 AND p.year=2027 AND p.month=2`,
-      [tenantA],
-    );
-    expect(runs.rows[0].c).toBe(0);
+    expect(jobRow.rows[0]!.last_error).toBeNull();
   });
 });

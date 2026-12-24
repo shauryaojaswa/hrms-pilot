@@ -177,8 +177,9 @@ describe("the company's payroll cycle", () => {
 
   it('never re-judges a stored period by a calendar set later', async () => {
     // August was created on a calendar month before the company chose an
-    // anchor. It stays the frame it was; a request for other dates is a 409
-    // about the stored period, not a 400 about the cycle.
+    // anchor. It stays the frame it was (looked up by period_key before the
+    // calendar check); a second window starting in the same month stores under
+    // its own period_key after 0091 and never rewrites the August 1 row.
     await setCalendar({ cycle: { kind: 'CALENDAR_MONTH' } });
     const created = await run('2026-08-01', '2026-08-31');
     expect(created.status, JSON.stringify(created.json)).toBe(201);
@@ -190,7 +191,17 @@ describe("the company's payroll cycle", () => {
     const again = await run('2026-08-01', '2026-08-31');
     expect(again.status, JSON.stringify(again.json)).toBe(201);
     const other = await run('2026-08-26', '2026-09-25');
-    expect(other.status, JSON.stringify(other.json)).toBe(409);
-    expect(String(other.json?.message ?? '')).toMatch(/already exists with 2026-08-01\.\.2026-08-31/);
+    expect(other.status, JSON.stringify(other.json)).toBe(201);
+
+    const rows = await owner.query(
+      `SELECT period_key, start_date::text AS start_date, end_date::text AS end_date
+         FROM payroll_periods WHERE tenant_id = $1 AND year = 2026 AND month = 8
+        ORDER BY period_key`,
+      [tenantId],
+    );
+    expect(rows.rows).toEqual([
+      { period_key: '2026-08-01/2026-08-31', start_date: '2026-08-01', end_date: '2026-08-31' },
+      { period_key: '2026-08-26/2026-09-25', start_date: '2026-08-26', end_date: '2026-09-25' },
+    ]);
   });
 });

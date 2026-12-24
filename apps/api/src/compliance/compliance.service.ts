@@ -59,7 +59,8 @@ export class ComplianceService {
       const [y, m] = period.split('-').map(Number);
       const periodRow = await client.query<{ id: string; start_date: string; end_date: string }>(
         `SELECT id, start_date::text AS start_date, end_date::text AS end_date
-           FROM payroll_periods WHERE tenant_id = $1 AND year = $2 AND month = $3`,
+           FROM payroll_periods WHERE tenant_id = $1 AND year = $2 AND month = $3
+           ORDER BY start_date, id LIMIT 1`,
         [context.tenantId, y, m],
       );
       const p = periodRow.rows[0];

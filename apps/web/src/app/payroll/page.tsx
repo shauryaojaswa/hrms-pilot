@@ -22,6 +22,7 @@ import type { RunSummary } from './_components/types';
 import { periodLabel } from './_components/period';
 import { RUN_STATUSES } from './_components/run-status';
 import { RUN_KIND_OPTIONS, isSettlementRunKind, runKindLabel } from './_components/run-kind';
+import { OneTimeImportCard } from './_components/OneTimeImportCard';
 import {
   SettlementPicker,
   type Leaver,
@@ -682,6 +683,7 @@ export default function PayrollRunsPage() {
           </div>
         )}
       </Modal>
+      <OneTimeImportCard />
     </div>
   );
 }

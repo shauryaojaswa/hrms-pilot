@@ -11,8 +11,8 @@
  *      window starts before `payroll_start_date`;
  *   4. re-generating is idempotent (no duplicate period_key);
  *   5. `resolvePeriod` keys on period_key: the same range twice returns the
- *      same period id and never rewrites its dates; a different range in the
- *      same legacy month is refused with a clean 4xx.
+ *      same period id and never rewrites its dates; after 0091 two windows
+ *      starting in the same calendar month both store under their own keys.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NestFactory } from '@nestjs/core';
@@ -240,20 +240,20 @@ describe('payroll_cycles', () => {
     expect(anchor.cycleId).toBe(anchorCycleId);
     expect(transition.cycleId).not.toBe(anchor.cycleId);
 
-    // The legacy (tenant_id, year, month) unique still exists, so only the
-    // first November window can be stored today: the second says so honestly
-    // instead of rewriting the first one's dates.
+    // 0091 dropped the legacy (tenant_id, year, month) unique, so BOTH November
+    // windows store under their own period_keys without rewriting either.
     expect(transition.stored).toBe(true);
-    expect(anchor.stored).toBe(false);
-    expect(String(anchor.skippedReason)).toMatch(/legacy \(year, month\) unique/);
+    expect(anchor.stored).toBe(true);
 
     const stored = await owner.query(
       `SELECT period_key, start_date::text AS start_date, end_date::text AS end_date
          FROM payroll_periods WHERE tenant_id = $1 AND start_date >= '2026-11-01' ORDER BY start_date`,
       [tenantA],
     );
-    expect(stored.rows.map((row) => row.period_key)).toContain('2026-11-01/2026-11-20');
-    expect(stored.rows.map((row) => row.period_key)).not.toContain('2026-11-21/2026-12-20');
+    const keys = stored.rows.map((row) => row.period_key);
+    expect(keys).toContain('2026-11-01/2026-11-20');
+    expect(keys).toContain('2026-11-21/2026-12-20');
+    expect(transition.id).not.toBe(anchor.id);
   });
 
   it('re-generating is idempotent: same windows, no duplicate period_key', async () => {
@@ -347,21 +347,39 @@ describe('resolvePeriod keys on period_key', () => {
     expect(secondPeriod.end_date).toBe('2026-06-30');
   });
 
-  it('refuses a different range in the same legacy month, and leaves the stored period intact', async () => {
-    const conflict = await runSync('2026-06-01', '2026-06-29');
-    expect(conflict.status, JSON.stringify(conflict.json)).toBe(409);
-    const message = String(conflict.json?.message ?? '');
-    expect(message).toMatch(/already exists with 2026-06-01\.\.2026-06-30/);
-    expect(message).toMatch(/period_key/);
-    expect(message).toMatch(/contract migration/);
+  it('stores two cycle windows starting in the same calendar month and leaves the first intact', async () => {
+    // The transition (2026-11-01..2026-11-20) and anchor (2026-11-21..2026-12-20)
+    // windows generated above BOTH start in November 2026 and are real cycle
+    // windows (periodFromCycles matches them).
+    const createRun = (periodStart: string, periodEnd: string) =>
+      call('/v1/payroll/runs', {
+        method: 'POST',
+        body: {
+          period: { periodStart, periodEnd, financialYear: '2026-27' },
+          employeeIds: [employeeA],
+          runKind: 'OFF_CYCLE',
+        },
+      });
+    const firstRun = await createRun('2026-11-01', '2026-11-20');
+    expect(firstRun.status, JSON.stringify(firstRun.json)).toBe(201);
+    const secondRun = await createRun('2026-11-21', '2026-12-20');
+    expect(secondRun.status, JSON.stringify(secondRun.json)).toBe(201);
+
+    const firstP = await periodOf(firstRun.json.runId);
+    const secondP = await periodOf(secondRun.json.runId);
+    expect(secondP.id).not.toBe(firstP.id);
+    expect(firstP.start_date).toBe('2026-11-01');
+    expect(firstP.end_date).toBe('2026-11-20');
 
     const stored = await owner.query(
-      `SELECT start_date::text AS start_date, end_date::text AS end_date, period_key
-         FROM payroll_periods WHERE tenant_id = $1 AND year = 2026 AND month = 6`,
+      `SELECT period_key FROM payroll_periods
+        WHERE tenant_id = $1 AND year = 2026 AND month = 11 AND period_key LIKE '2026-11-%'
+        ORDER BY period_key`,
       [tenantA],
     );
-    expect(stored.rows).toEqual([
-      { start_date: '2026-06-01', end_date: '2026-06-30', period_key: '2026-06-01/2026-06-30' },
+    expect(stored.rows.map((r) => r.period_key)).toEqual([
+      '2026-11-01/2026-11-20',
+      '2026-11-21/2026-12-20',
     ]);
   });
 });

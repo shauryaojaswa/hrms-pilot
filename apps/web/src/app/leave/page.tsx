@@ -14,6 +14,7 @@ import { Select } from '@/components/ui/Select';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
+import { LeaveImportCard } from './_components/LeaveImportCard';
 
 type LeaveType = {
   id: string;
@@ -337,6 +338,8 @@ export default function LeavePage() {
               </Table>
             )}
           </Card>
+
+          <LeaveImportCard />
         </>
       )}
 

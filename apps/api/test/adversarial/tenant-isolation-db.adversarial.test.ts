@@ -70,11 +70,18 @@ async function seedMoney(
 ): Promise<void> {
   const periodId = (
     await owner.query(
-      `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (tenant_id, year, month) DO UPDATE SET start_date = EXCLUDED.start_date
+      `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date, period_key)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (tenant_id, period_key) DO UPDATE SET period_key = EXCLUDED.period_key
        RETURNING id`,
-      [tenantId, year, month, `${year}-${String(month).padStart(2, '0')}-01`, `${year}-${String(month).padStart(2, '0')}-28`],
+      [
+        tenantId,
+        year,
+        month,
+        `${year}-${String(month).padStart(2, '0')}-01`,
+        `${year}-${String(month).padStart(2, '0')}-28`,
+        `${year}-${String(month).padStart(2, '0')}-01/${year}-${String(month).padStart(2, '0')}-28`,
+      ],
     )
   ).rows[0].id;
   const runId = (

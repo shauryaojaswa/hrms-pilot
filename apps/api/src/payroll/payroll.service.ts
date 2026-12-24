@@ -1825,10 +1825,10 @@ export class PayrollService {
    * identity. The period is looked up by its key, and a stored period is
    * IMMUTABLE: the request's dates never rewrite it.
    *
-   * The legacy UNIQUE (tenant_id, year, month) still exists until a later
-   * CONTRACT migration. When it would collide with a DIFFERENT period, the
-   * request is refused with a 409 that says so - never silently answered with
-   * another date range and never `DO UPDATE`d.
+   * 0091 dropped the legacy UNIQUE (tenant_id, year, month), so a company whose
+   * cycle produces two windows starting in one calendar month stores BOTH under
+   * their own period_keys. A legacy row written without a period_key is adopted
+   * ONLY when its exact start and end dates match.
    *
    * The SAME rule lives in apps/worker/src/main.ts: two writers, one rule.
    */
@@ -1841,7 +1841,6 @@ export class PayrollService {
     const periodKey = `${periodStart}/${periodEnd}`;
     const year = Number(periodStart.slice(0, 4));
     const month = Number(periodStart.slice(5, 7));
-    const monthLabel = `${year}-${String(month).padStart(2, '0')}`;
 
     // 1. The identity first: a period is its start/end, not its month.
     const byKey = await client.query<{ id: string }>(
@@ -1850,39 +1849,22 @@ export class PayrollService {
     );
     if (byKey.rows.length > 0) return byKey.rows[0]!.id;
 
-    // 2. The legacy month unique: only to adopt the row when it IS this range
-    //    (and give it its key), or to refuse clearly when it is another one.
-    const byMonth = await client.query<{
-      id: string;
-      start_date: string;
-      end_date: string;
-      period_key: string | null;
-    }>(
-      `SELECT id, start_date::text AS start_date, end_date::text AS end_date, period_key
-         FROM payroll_periods
-        WHERE tenant_id = $1 AND year = $2 AND month = $3`,
-      [tenantId, year, month],
+    // 2. A legacy row written without a period_key: adopt it only when its
+    //    exact date range IS this period (never by year/month alone).
+    const legacyExact = await client.query<{ id: string }>(
+      `SELECT id FROM payroll_periods
+        WHERE tenant_id = $1 AND start_date = $2::date AND end_date = $3::date AND period_key IS NULL
+        ORDER BY created_at
+        LIMIT 1`,
+      [tenantId, periodStart, periodEnd],
     );
-    const monthRow = byMonth.rows[0];
-    if (monthRow) {
-      if (monthRow.start_date === periodStart && monthRow.end_date === periodEnd) {
-        // A legacy row for exactly this period: give it its identity.
-        if (monthRow.period_key === null) {
-          await client.query(
-            `UPDATE payroll_periods SET period_key = $3
-              WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
-            [tenantId, monthRow.id, periodKey],
-          );
-        }
-        return monthRow.id;
-      }
-      throw new ConflictException(
-        `payroll period ${monthLabel} already exists with ` +
-          `${monthRow.start_date}..${monthRow.end_date}; this request asks for ` +
-          `${periodStart}..${periodEnd} - periods are identified by period_key (start/end) and ` +
-          'the legacy month uniqueness drops in a later contract migration: ' +
-          'a second period in the same month is not supported yet',
+    if (legacyExact.rows.length > 0) {
+      await client.query(
+        `UPDATE payroll_periods SET period_key = $3
+          WHERE tenant_id = $1 AND id = $2 AND period_key IS NULL`,
+        [tenantId, legacyExact.rows[0]!.id, periodKey],
       );
+      return legacyExact.rows[0]!.id;
     }
 
     // 3. A genuinely new period must match the company's frame: the tenant
@@ -1897,9 +1879,8 @@ export class PayrollService {
     const problem = periodProblem(calendar, request.period);
     if (problem && !cycleWindow) throw new BadRequestException(problem);
 
-    // 4. Insert with its identity. ON CONFLICT (tenant_id, period_key) needs
-    //    the unique index built in 0088. A race with the legacy month unique
-    //    is answered with the same 409 as above, never with a rewrite.
+    // 4. Insert with its identity (ON CONFLICT on tenant_id + period_key from
+    //    0088; never a rewrite of an existing period's dates).
     try {
       await client.query(
         `INSERT INTO payroll_periods
@@ -1920,9 +1901,8 @@ export class PayrollService {
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
         throw new ConflictException(
-          `payroll period ${monthLabel} already exists with another range; ` +
-            `this request asks for ${periodStart}..${periodEnd} - a second period in the same ` +
-            'month is not supported yet',
+          `payroll period ${periodStart}..${periodEnd} hit a concurrent unique-key write; ` +
+            'retry to reuse the stored period',
         );
       }
       throw error;
@@ -1933,7 +1913,7 @@ export class PayrollService {
     );
     if (inserted.rows.length === 0) {
       throw new ConflictException(
-        `payroll period ${monthLabel} could not be stored for ${periodStart}..${periodEnd}`,
+        `payroll period ${periodStart}..${periodEnd} could not be stored`,
       );
     }
     return inserted.rows[0]!.id;

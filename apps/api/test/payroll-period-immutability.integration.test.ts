@@ -1,13 +1,13 @@
 /**
  * THE PAYROLL PERIOD IS A FRAME, NOT A DRAFT.
  *
- * A run is computed against the stored range of its month. The old upsert
+ * A run is computed against the stored range of its period. The old upsert
  * (`ON CONFLICT ... DO UPDATE SET start_date = ..., end_date = ...`) rewrote
  * the stored dates under whatever run already existed, so the money of a
- * locked month and the frame it was computed on could disagree. The period row
- * is now written once; a request that asks for other dates in the same month
- * is refused with a 409 that names both ranges, and the stored row is left
- * exactly as it was.
+ * locked run and the frame it was computed on could disagree. Period identity
+ * is `period_key` (0091 CONTRACT, ADR-022): reusing a period_key never rewrites
+ * its dates, and two distinct windows starting in the same calendar month
+ * coexist as separate rows.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NestFactory } from '@nestjs/core';
@@ -94,7 +94,7 @@ afterAll(async () => {
 }, 60_000);
 
 describe('the payroll period frame is immutable', () => {
-  it('reuses a stored period whose dates match, and refuses other dates in the same month', async () => {
+  it('reuses a stored period for the same period_key without rewriting its dates', async () => {
     // September 2026 has no period yet. The first request creates it.
     const first = await call('/v1/payroll/runs', {
       method: 'POST',
@@ -105,27 +105,90 @@ describe('the payroll period frame is immutable', () => {
     });
     expect(first.status, JSON.stringify(first.json)).toBe(201);
 
-    // The period exists with those dates. A second request for the SAME month
-    // asking for a different range is refused, and the stored row is intact.
-    const conflict = await call('/v1/payroll/runs', {
+    const second = await call('/v1/payroll/runs', {
       method: 'POST',
       body: {
-        period: { periodStart: '2026-09-01', periodEnd: '2026-09-29', financialYear: '2026-27' },
+        period: { periodStart: '2026-09-01', periodEnd: '2026-09-30', financialYear: '2026-27' },
         employeeIds: [employeeId],
       },
     });
-    expect(conflict.status, JSON.stringify(conflict.json)).toBe(409);
-    const message = String(conflict.json?.message ?? conflict.json?.error ?? '');
-    expect(message).toMatch(/already exists with 2026-09-01\.\.2026-09-30/);
-    expect(message).toMatch(/2026-09-01\.\.2026-09-29/);
-    expect(message).toMatch(/second period in the same month is not supported yet/);
+    expect(second.status, JSON.stringify(second.json)).toBe(201);
 
     const stored = await owner.query(
-      `SELECT start_date, end_date FROM payroll_periods
-        WHERE tenant_id = $1 AND year = 2026 AND month = 9`,
+      `SELECT start_date, end_date, period_key FROM payroll_periods
+        WHERE tenant_id = $1 AND period_key = '2026-09-01/2026-09-30'`,
       [tenantId],
     );
-    expect(stored.rows).toEqual([{ start_date: '2026-09-01', end_date: '2026-09-30' }]);
+    expect(stored.rows).toEqual([
+      { start_date: '2026-09-01', end_date: '2026-09-30', period_key: '2026-09-01/2026-09-30' },
+    ]);
+  });
+
+  it('0091 dropped month uniqueness and validated cycle FK, so two windows starting in one month both store', async () => {
+    const dropped = await owner.query(
+      `SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'payroll_periods_tenant_id_year_month_key'`,
+    );
+    expect(dropped.rows[0].n).toBe(0);
+    const validated = await owner.query(
+      `SELECT convalidated FROM pg_constraint WHERE conname = 'payroll_periods_cycle_fk'`,
+    );
+    expect(validated.rows[0].convalidated).toBe(true);
+
+    const baseCycle = await call('/v1/payroll/cycles', {
+      method: 'POST',
+      body: { cycleKind: 'CALENDAR_MONTH', effectiveFrom: '2027-01-01' },
+    });
+    expect(baseCycle.status, JSON.stringify(baseCycle.json)).toBe(201);
+
+    const cycle = await call('/v1/payroll/cycles', {
+      method: 'POST',
+      body: {
+        cycleKind: 'ANCHOR_DAY',
+        anchorDay: 21,
+        payDay: 25,
+        attendanceCutoffDay: 20,
+        effectiveFrom: '2027-01-21',
+      },
+    });
+    expect(cycle.status, JSON.stringify(cycle.json)).toBe(201);
+
+    const gen = await call('/v1/payroll/cycles/periods/generate', {
+      method: 'POST',
+      body: { from: '2027-01-01', to: '2027-02-28' },
+    });
+    expect(gen.status, JSON.stringify(gen.json)).toBe(201);
+    const janWindows = (gen.json.periods as any[]).filter(
+      (p) => p.year === 2027 && p.month === 1 && p.stored === true,
+    );
+    expect(janWindows.length, JSON.stringify(gen.json.periods)).toBe(2);
+
+    const periodIds: string[] = [];
+    for (const w of janWindows) {
+      const run = await call('/v1/payroll/runs', {
+        method: 'POST',
+        body: {
+          period: { periodStart: w.periodStart, periodEnd: w.periodEnd, financialYear: '2026-27' },
+          employeeIds: [employeeId],
+        },
+      });
+      expect(run.status, JSON.stringify(run.json)).toBe(201);
+      const r = await owner.query(`SELECT period_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`, [
+        tenantId,
+        run.json.runId,
+      ]);
+      periodIds.push(r.rows[0].period_id);
+    }
+    expect(periodIds[0]).not.toBe(periodIds[1]);
+
+    const janRows = await owner.query(
+      `SELECT period_key FROM payroll_periods
+        WHERE tenant_id = $1 AND year = 2027 AND month = 1 ORDER BY period_key`,
+      [tenantId],
+    );
+    expect(janRows.rows).toEqual([
+      { period_key: '2027-01-01/2027-01-20' },
+      { period_key: '2027-01-21/2027-02-20' },
+    ]);
   });
 
   it('reuses a period that was written outside the API when the dates agree', async () => {
@@ -143,16 +206,21 @@ describe('the payroll period frame is immutable', () => {
       },
     });
     expect(created.status, JSON.stringify(created.json)).toBe(201);
+    // The legacy row got its period_key backfilled from its exact dates.
+    const backfilled = await owner.query(
+      `SELECT period_key FROM payroll_periods WHERE tenant_id = $1 AND year = 2026 AND month = 10`,
+      [tenantId],
+    );
+    expect(backfilled.rows).toEqual([{ period_key: '2026-10-01/2026-10-31' }]);
 
-    // And a differing range for October is refused.
-    const conflict = await call('/v1/payroll/runs', {
+    const again = await call('/v1/payroll/runs', {
       method: 'POST',
       body: {
-        period: { periodStart: '2026-10-01', periodEnd: '2026-10-30', financialYear: '2026-27' },
+        period: { periodStart: '2026-10-01', periodEnd: '2026-10-31', financialYear: '2026-27' },
         employeeIds: [employeeId],
       },
     });
-    expect(conflict.status, JSON.stringify(conflict.json)).toBe(409);
+    expect(again.status, JSON.stringify(again.json)).toBe(201);
     const stored = await owner.query(
       `SELECT start_date, end_date FROM payroll_periods
         WHERE tenant_id = $1 AND year = 2026 AND month = 10`,
