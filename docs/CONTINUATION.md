@@ -6,6 +6,14 @@ updated 24 Dec 2026.
 
 ---
 
+## Production deployment record (24 Dec 2026 — DEPLOYED)
+
+- **Deployed tag:** `v1-20261224-d224215` (`api`/`web`/`worker` ECS task definitions verified running images tagged `v1-20261224-d224215`; db-tools `db-tools-20261224-d224215`), built from clean tree at commit `d224215`.
+- **Migrations in production VPC:** applied all 21 pending migrations **`0070` through `0090`** via `run-db-task.ps1` (`applied 21 migration(s)`, exit code 0).
+- **`deployed-check.mjs`:** **39/40 PASS** — only failing item is `alarm_email` unset (`alarm_email = ""` in gitignored `envs/prod.tfvars`; alarm SNS topic still has no subscriber). Edge HTTPS, `/health` 200, ALB targets healthy, `api`/`worker`/`web`/`pgbouncer` all 1/1 running, 86 migrations in `schema_migrations`, 87 tables, app role no `SUPERUSER`/`BYPASSRLS`, Cognito callback matches deployed URL, 401 deny-by-default, CORS all pass.
+- **Object store in prod:** `S3_BUCKET=hrms-prod-documents-932432120879` is set on the API task definition (check task role S3 prefix grants for `documents/*` separately before bulk document go-live; branding uses `payslips/<tenant>/branding/`). Virus-scan default remains refusing until ClamAV daemon is deployed.
+- **Agent Toolkit for AWS:** set up for profile `default` (advanced experience, region `ap-south-1`): 26 skills installed, `aws-mcp` configured in 4 MCP config files with `AWS_MCP_PROXY_PROFILES=default` (OpenCode `mcp.servers` uses `environment`), catalog verified (`138` skills, exit 0), advanced rules in global `~/.config/opencode/AGENTS.md` (project instructions take precedence).
+
 ## Latest state (24 Dec 2026, additions on top of the 23 Dec table)
 
 All commits below are on `origin/main`. Subagents ran on `opencode-go/subq-savant-1.4-free` only,
