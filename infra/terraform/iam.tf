@@ -62,17 +62,19 @@ data "aws_iam_policy_document" "ecs_execution" {
     ]
   }
 
-  # Only these three secrets exist for the app; nothing else is readable.
+  # App database/encryption secrets, plus explicitly configured SMTP secret
+  # ARNs (empty strings removed by compact() — empty by default so the policy
+  # is unchanged unless SMTP credentials are configured).
   statement {
     sid     = "ReadDatabaseSecretsOnly"
     effect  = "Allow"
     actions = ["secretsmanager:GetSecretValue"]
-    resources = [
+    resources = concat([
       aws_secretsmanager_secret.database_url.arn,
       aws_secretsmanager_secret.database_direct_url.arn,
       aws_secretsmanager_secret.session.arn,
       aws_secretsmanager_secret.identifier_encryption.arn,
-    ]
+    ], compact([var.smtp_user_secret_arn, var.smtp_password_secret_arn]))
   }
 }
 

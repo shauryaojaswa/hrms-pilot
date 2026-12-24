@@ -21,6 +21,8 @@ import { AuthService } from './auth.service.js';
 import {
   SessionService,
   SESSION_COOKIE_NAME,
+  OPERATOR_COOKIE_NAME,
+  SESSION_TTL_MS,
   OAUTH_STATE_COOKIE_NAME,
   parseCookie,
 } from '../session/session.service.js';
@@ -240,7 +242,23 @@ export class AuthController {
         typeof claimed === 'string' ? claimed : null,
       );
       if (!chosen) {
-        throw new UnauthorizedException('this operator has no company to sign in to');
+        // A newly registered operator on a deployment with no companies yet
+        // (or an operator with no granted company yet) must still reach
+        // `/companies` to create or see the first company. Issue a narrow,
+        // HMAC-signed, HttpOnly operator cookie — NOT a tenant session — and
+        // send the browser straight to `/companies`. `/v1/auth/switch-tenant`
+        // exchanges it for an ordinary tenant session once a company exists.
+        const expiresAt = Date.now() + SESSION_TTL_MS;
+        const opValue = this.session.signOperatorCookie(operatorId, String(claims.sub ?? ''), expiresAt);
+        res.cookie(
+          OPERATOR_COOKIE_NAME,
+          opValue,
+          this.session.sessionCookieOptions(expiresAt, this.isSecure(req), this.cookieDomain()),
+        );
+        res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/v1/auth' });
+        const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
+        res.redirect(302, `${appUrl}/companies`);
+        return;
       }
       ctx = {
         tenantId: chosen.tenantId,
@@ -303,6 +321,7 @@ export class AuthController {
       cookieValue,
       this.session.sessionCookieOptions(rec.expiresAt, secure, this.cookieDomain()),
     );
+    this.clearOperatorCookie(res);
     res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/v1/auth' });
 
     const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
@@ -332,6 +351,21 @@ export class AuthController {
     entityId: string | null;
   }> {
     const ctx = await this.session.resolveFromCookie(req.header('cookie'));
+    if (!ctx && this.authMode !== 'dev') {
+      const operatorId = await this.activeOperatorFromCookie(req);
+      if (operatorId) {
+        await this.limitOperator(req, operatorId);
+        return {
+          tenantId: '',
+          userId: operatorId,
+          roles: [],
+          email: null,
+          fullName: null,
+          employeeId: null,
+          entityId: null,
+        };
+      }
+    }
     if (!ctx) throw new UnauthorizedException('no_session');
     await this.limitVerifiedSession(req, ctx);
     // Who the person is, and what they are scoped to - server-authoritative,
@@ -376,6 +410,18 @@ export class AuthController {
   @Get('tenants')
   async tenants(@Req() req: Request): Promise<unknown> {
     const identity = await this.currentIdentity(req);
+    if (!identity && this.authMode !== 'dev') {
+      const operatorId = await this.activeOperatorFromCookie(req);
+      if (operatorId) {
+        await this.limitOperator(req, operatorId);
+        const items = await this.operator.listTenants(operatorId);
+        return toJsonSafe({
+          current: '',
+          operator: true,
+          tenants: items.map((tenant) => ({ ...tenant, current: false })),
+        });
+      }
+    }
     if (!identity) throw new UnauthorizedException('no_session');
     await this.limitVerifiedSession(req, identity);
 
@@ -440,6 +486,49 @@ export class AuthController {
     @Body() body: unknown,
   ): Promise<unknown> {
     const identity = await this.currentIdentity(req);
+    if (!identity && this.authMode !== 'dev') {
+      const bootstrapOperatorId = await this.activeOperatorFromCookie(req);
+      if (bootstrapOperatorId) {
+        await this.limitOperator(req, bootstrapOperatorId);
+        const targetId = String((body as { tenantId?: unknown } | null)?.tenantId ?? '').trim();
+        if (!UUID.test(targetId)) throw new BadRequestException('tenantId must be a uuid');
+        const bootUserId = await this.operator.tenantUserId(bootstrapOperatorId, targetId);
+        if (!bootUserId) throw new ForbiddenException('this account may not enter that company');
+        const bootRoles = await this.operator.rolesOfTenantUser(targetId, bootUserId);
+        if (bootRoles === null) throw new ForbiddenException('this account has no membership in that company');
+        const bootRequestId = req.header('x-request-id') ?? null;
+        await this.db.withTenant(targetId, async (client) => {
+          await writeAuditLog(client, {
+            tenantId: targetId,
+            actorId: bootUserId,
+            action: 'auth.tenant.switch',
+            entity: 'tenant',
+            entityId: targetId,
+            before: { operatorBootstrap: true },
+            after: { to: targetId, actor: bootUserId, requestId: bootRequestId },
+          });
+        });
+        await this.operator.setLastTenant(bootstrapOperatorId, targetId);
+        const bootRec = await this.session.createSession({
+          tenantId: targetId,
+          userId: bootUserId,
+          roles: bootRoles,
+        });
+        const bootCookie = this.session.signSessionCookie(bootRec.id, bootRec.expiresAt);
+        res.cookie(
+          SESSION_COOKIE_NAME,
+          bootCookie,
+          this.session.sessionCookieOptions(bootRec.expiresAt, this.isSecure(req), this.cookieDomain()),
+        );
+        this.clearOperatorCookie(res);
+        return toJsonSafe({
+          tenantId: targetId,
+          userId: bootUserId,
+          roles: bootRoles,
+          switched: true,
+        });
+      }
+    }
     if (!identity) throw new UnauthorizedException('no_session');
     await this.limitVerifiedSession(req, identity);
 
@@ -532,6 +621,40 @@ export class AuthController {
    * user. In dev mode the operator subject is a header, exactly as the other
    * dev headers stand in for a verified identity.
    */
+  /** Verify signed operator cookie and re-check the operator is still ACTIVE. */
+  private async activeOperatorFromCookie(req: Request): Promise<string | null> {
+    const cookie = this.session.resolveOperatorCookie(req.header('cookie'));
+    if (!cookie) return null;
+    const id = await this.operator.operatorIdBySub(cookie.sub);
+    return id && id === cookie.operatorId ? id : null;
+  }
+
+  /** Per-operator rate limit on operator-cookie endpoints (tenant_id NULL bucket). */
+  private async limitOperator(req: Request, operatorId: string): Promise<void> {
+    const decision = await this.limiter.count(null, 'auth', `op:${operatorId}`, 60);
+    if (decision && !decision.allowed) {
+      req.res?.setHeader?.('Retry-After', String(decision.retryAfterSeconds));
+      throw new HttpException(
+        {
+          error: 'rate_limit_exceeded',
+          bucket: decision.bucket,
+          limit: decision.limit,
+          count: decision.count,
+          retryAfter: decision.retryAfterSeconds,
+        },
+        429,
+      );
+    }
+  }
+
+  private clearOperatorCookie(res: Response): void {
+    const domain = this.cookieDomain();
+    res.clearCookie(OPERATOR_COOKIE_NAME, {
+      path: '/',
+      ...(domain && domain.length > 0 ? { domain } : {}),
+    });
+  }
+
   private async operatorFor(req: Request, identity: SignInIdentity): Promise<string | null> {
     const fromUser = await this.operator.operatorIdOfUser(identity.tenantId, identity.userId);
     if (fromUser) return fromUser;

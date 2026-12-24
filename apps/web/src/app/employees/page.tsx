@@ -64,6 +64,20 @@ export default function EmployeesPage() {
   const [reloadTick, setReloadTick] = useState(0);
   const [density, setDensity] = useState<Density>('comfortable');
 
+  // Employee login invites (bulk mint one-time codes).
+  const [inviteCodesText, setInviteCodesText] = useState('');
+  const [inviteExpiry, setInviteExpiry] = useState(168);
+  const [inviteSendEmail, setInviteSendEmail] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [issuedInvites, setIssuedInvites] = useState<
+    Array<{ employeeCode: string; code: string; expiresAt: string; emailStatus: string }>
+  >([]);
+  const [inviteFailures, setInviteFailures] = useState<
+    Array<{ employeeCode: string; message: string }>
+  >([]);
+  const [inviteFillCapped, setInviteFillCapped] = useState(false);
+
   const [data, setData] = useState<ListResponse<Employee> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -179,6 +193,104 @@ export default function EmployeesPage() {
       }
       return next;
     });
+  };
+
+  const issueLoginInvites = async () => {
+    const codes = Array.from(
+      new Set(
+        inviteCodesText
+          .split(/[\\n,]+/)
+          .map((part) => part.trim())
+          .filter(Boolean),
+      ),
+    );
+    // dedupe case-sensitively is already Set; but Set is case-sensitive by default.
+    if (codes.length === 0) {
+      setInviteError('Enter at least one employee code.');
+      return;
+    }
+    if (codes.length > 200) {
+      setInviteError('One batch is limited to 200 invites; issue the next batch after this one.');
+      return;
+    }
+    setInviteBusy(true);
+    setInviteError(null);
+    setIssuedInvites([]);
+    setInviteFailures([]);
+    const issued: Array<{ employeeCode: string; code: string; expiresAt: string; emailStatus: string }> = [];
+    const failures: Array<{ employeeCode: string; message: string }> = [];
+    try {
+      for (const code of codes) {
+        let employee: { id: string; employeeCode: string } | undefined;
+        try {
+          const res = await api.get<{ items?: Array<{ id: string; employeeCode: string }> }>(
+            `/v1/employees?search=${encodeURIComponent(code)}&pageSize=100`,
+          );
+          employee = (res.items ?? []).find((e) => e.employeeCode === code);
+        } catch (e) {
+          failures.push({ employeeCode: code, message: e instanceof Error ? e.message : 'Could not look up employee' });
+          continue;
+        }
+        if (!employee) {
+          failures.push({ employeeCode: code, message: 'No employee with this exact code in this company' });
+          continue;
+        }
+        try {
+          const res = await api.post<{
+            invite?: { expiresAt?: string };
+            code: string;
+            emailDelivery?: { status?: string };
+          }>(`/v1/employees/${employee.id}/invites`, {
+            expiresInHours: inviteExpiry,
+            ...(inviteSendEmail ? { sendEmail: true } : {}),
+          });
+          issued.push({
+            employeeCode: code,
+            code: res.code,
+            expiresAt: res.invite?.expiresAt ?? '',
+            emailStatus: res.emailDelivery?.status ?? 'NOT_REQUESTED',
+          });
+        } catch (e) {
+          failures.push({
+            employeeCode: code,
+            message: e instanceof Error ? e.message : 'Invite could not be issued',
+          });
+        }
+      }
+    } finally {
+      setIssuedInvites(issued);
+      setInviteFailures(failures);
+      setInviteBusy(false);
+    }
+  };
+
+  const fillInviteCodesFromPage = () => {
+    const list = (data?.items ?? []).slice(0, 200).map((e) => e.employeeCode);
+    setInviteCodesText(list.join('\n'));
+    setInviteFillCapped(items.length > 200);
+  };
+
+  const downloadInvitesCsv = () => {
+    const escapeCell = (value: string): string => {
+      let v = value;
+      if (/^[=+\-@]/.test(v)) v = "'" + v;
+      if (/[",\\n]/.test(v)) v = '"' + v.replace(/"/g, '""') + '"';
+      return v;
+    };
+    const header = 'Employee code,Invite code,Expires at';
+    const rows = issuedInvites.map((r) =>
+      [r.employeeCode, r.code, r.expiresAt].map(escapeCell).join(','),
+    );
+    const csv = [header, ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'employee-login-invites.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   const items = data?.items ?? [];
@@ -421,6 +533,146 @@ export default function EmployeesPage() {
           onPage={setPage}
         />
       )}
+
+      <Card title="Employee login invites">
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          Operators can mint one-time login invite codes for a list of employee codes, and add more
+          later at any time (incremental onboarding). Each employee needs an email address on file
+          for a login invite.
+        </p>
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <Link
+            href="/documents/bulk-upload"
+            className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          >
+            Upload employee documents (bulk)
+          </Link>
+          <p className="text-xs text-[var(--muted)]">
+            Upload scans to each employee&apos;s document folder (here or from an employee&apos;s Documents
+            tab). Uploads are not linked to Aadhaar numbers automatically and are never marked
+            verified just because a scan was uploaded.
+          </p>
+        </div>
+
+        <div className="mb-3">
+          <label htmlFor="invite-codes" className="label">
+            Employee codes for invites
+          </label>
+          <textarea
+            id="invite-codes"
+            aria-label="Employee codes for invites"
+            className="input"
+            rows={6}
+            placeholder="One employee code per line, or comma separated"
+            value={inviteCodesText}
+            onChange={(e) => setInviteCodesText(e.target.value)}
+          />
+        </div>
+
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={fillInviteCodesFromPage}>
+            Fill codes from employees on page
+          </Button>
+          {inviteFillCapped && (
+            <span className="text-xs text-[var(--muted)]">
+              More than 200 employees on page; only the first 200 codes were filled.
+            </span>
+          )}
+        </div>
+
+        <div className="mb-3 flex flex-wrap items-end gap-4">
+          <div>
+            <label htmlFor="invite-expiry" className="label">
+              Invite expiry hours
+            </label>
+            <input
+              id="invite-expiry"
+              aria-label="Invite expiry hours"
+              type="number"
+              min={1}
+              max={720}
+              className="input"
+              value={inviteExpiry}
+              onChange={(e) => setInviteExpiry(Number(e.target.value) || 168)}
+            />
+          </div>
+          <label htmlFor="invite-send-email" className="flex cursor-pointer items-start gap-2 text-sm">
+            <input
+              id="invite-send-email"
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+              checked={inviteSendEmail}
+              onChange={(e) => setInviteSendEmail(e.target.checked)}
+            />
+            <span className="font-medium">Also email invite codes (only works if mail server is configured)</span>
+          </label>
+        </div>
+
+        {inviteError && <ErrorBanner message={inviteError} />}
+
+        <div className="mb-4">
+          <Button loading={inviteBusy} onClick={() => void issueLoginInvites()} disabled={inviteBusy}>
+            Issue login invites
+          </Button>
+        </div>
+
+        {(issuedInvites.length > 0 || inviteFailures.length > 0) && (
+          <section aria-label="Issued login invites" className="space-y-3">
+            <p className="text-sm font-medium text-[var(--warning-text)]">
+              Copy or download these codes now. They are shown once and cannot be retrieved later.
+              Codes are never saved in browser storage.
+            </p>
+            <p>
+              Issued: {issuedInvites.length} · Not issued: {inviteFailures.length}
+            </p>
+            {issuedInvites.length > 0 && (
+              <Table>
+                <THead>
+                  <tr>
+                    <th>Employee code</th>
+                    <th>Invite code</th>
+                    <th>Expires</th>
+                    <th>Email status</th>
+                  </tr>
+                </THead>
+                <TBody>
+                  {issuedInvites.map((row) => (
+                    <tr key={row.employeeCode + row.code}>
+                      <td className="mono text-xs">{row.employeeCode}</td>
+                      <td className="mono text-xs">{row.code}</td>
+                      <td className="text-xs">{row.expiresAt}</td>
+                      <td className="text-xs">
+                        {row.emailStatus === 'NOT_REQUESTED' ? '—' : row.emailStatus}
+                      </td>
+                    </tr>
+                  ))}
+                </TBody>
+              </Table>
+            )}
+            {inviteFailures.length > 0 && (
+              <ul className="list-disc pl-5 text-sm">
+                {inviteFailures.map((f, idx) => (
+                  <li key={`${f.employeeCode}-${idx}`}>
+                    {f.employeeCode}: {f.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div>
+              <Button
+                variant="secondary"
+                onClick={downloadInvitesCsv}
+                disabled={issuedInvites.length === 0}
+                disabledReason={
+                  issuedInvites.length === 0 ? 'No issued invites to download.' : undefined
+                }
+              >
+                Download invites CSV
+              </Button>
+            </div>
+          </section>
+        )}
+      </Card>
     </div>
   );
 }

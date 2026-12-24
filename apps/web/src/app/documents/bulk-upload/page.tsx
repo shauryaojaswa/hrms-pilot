@@ -117,6 +117,10 @@ export default function BulkDocumentsUploadPage() {
             <p className="mt-1 text-xs text-[var(--muted)]">
               PDF, PNG or JPEG up to 10 MB each; a ZIP up to 100 MB uncompressed. Aadhaar and PAN uploads still need a recorded consent on the employee and are refused here if they do not have one.
             </p>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              Uploads are stored against the employee code on the file name. Scans are not linked to
+              Aadhaar numbers automatically and are never marked verified automatically.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button loading={busy} disabled={files.length === 0} onClick={() => void upload()}>

@@ -57,8 +57,28 @@ export class PlatformController {
   @Post('tenants')
   async create(@Req() request: Request, @Body() body: unknown): Promise<unknown> {
     const operatorId = await this.requireOperator(request);
+    if (this.authMode !== 'dev' && this.session.resolveOperatorCookie(request.header('cookie'))) {
+      this.assertOperatorCookieOrigin(request);
+    }
     await this.limit(operatorId);
     return toJsonSafe(await this.platform.createCompany(operatorId, body, null));
+  }
+
+  /** Cross-site POST protection for the operator bootstrap cookie. */
+  private assertOperatorCookieOrigin(request: Request): void {
+    const origin = String(request.header('origin') ?? '').trim();
+    const allowed = new Set<string>();
+    const webUrl = String(process.env.WEB_APP_URL ?? '').trim();
+    if (webUrl) {
+      try { allowed.add(new URL(webUrl).origin); } catch { /* ignore */ }
+    }
+    for (const entry of String(process.env.CORS_ORIGINS ?? '').split(',')) {
+      const item = entry.trim();
+      if (item) allowed.add(item);
+    }
+    if (!origin || !allowed.has(origin)) {
+      throw new ForbiddenException('operator session origin is not allowed');
+    }
   }
 
   /**
@@ -91,6 +111,14 @@ export class PlatformController {
     if (session) {
       const id = await this.operator.operatorIdOfUser(session.tenantId, session.userId);
       if (id) return id;
+    }
+
+    // Operator bootstrap cookie (operator has zero companies so far): verify
+    // HMAC signature and expiry, then re-check the operator is still ACTIVE.
+    const opCookie = this.session.resolveOperatorCookie(request.header('cookie'));
+    if (opCookie) {
+      const id = await this.operator.operatorIdBySub(opCookie.sub);
+      if (id && id === opCookie.operatorId) return id;
     }
 
     const authorization = request.header('authorization');

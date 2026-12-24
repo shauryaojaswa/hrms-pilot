@@ -155,7 +155,7 @@ resource "aws_ecs_task_definition" "api" {
         }
       ]
 
-      environment = [
+      environment = concat([
         { name = "NODE_ENV", value = local.node_env },
         { name = "PORT", value = tostring(var.api_container_port) },
         { name = "AWS_REGION", value = var.aws_region },
@@ -184,14 +184,14 @@ resource "aws_ecs_task_definition" "api" {
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
-      ]
+      ], local.email_container_environment)
 
-      secrets = [
+      secrets = concat([
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
         { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
         { name = "SESSION_SECRET", valueFrom = "${aws_secretsmanager_secret.session.arn}:SESSION_SECRET::" },
         { name = "HRMS_IDENTIFIER_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.identifier_encryption.arn}:HRMS_IDENTIFIER_ENCRYPTION_KEY::" },
-      ]
+      ], local.email_container_secrets)
 
       logConfiguration = {
         logDriver = "awslogs"
@@ -231,7 +231,7 @@ resource "aws_ecs_task_definition" "worker" {
       memory    = var.task_memory
       command   = var.worker_command
 
-      environment = [
+      environment = concat([
         { name = "NODE_ENV", value = local.node_env },
         { name = "WORKER_MODE", value = "true" },
         { name = "AWS_REGION", value = var.aws_region },
@@ -239,12 +239,12 @@ resource "aws_ecs_task_definition" "worker" {
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
-      ]
+      ], local.email_container_environment)
 
-      secrets = [
+      secrets = concat([
         { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DIRECT_DATABASE_URL::" },
         { name = "APP_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.database_url.arn}:DATABASE_URL::" },
-      ]
+      ], local.email_container_secrets)
 
       logConfiguration = {
         logDriver = "awslogs"

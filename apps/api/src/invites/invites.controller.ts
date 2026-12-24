@@ -59,8 +59,16 @@ export class EmployeeInvitesController {
     @Body() body: unknown,
   ): Promise<unknown> {
     if (!isUuid(id)) throw new BadRequestException('id must be a uuid');
-    const input = (body && typeof body === 'object' ? body : {}) as { expiresInHours?: unknown };
-    return toJsonSafe(await this.invites.issue(context, id, { expiresInHours: input.expiresInHours }));
+    const input = (body && typeof body === 'object' ? body : {}) as {
+      expiresInHours?: unknown;
+      sendEmail?: unknown;
+    };
+    return toJsonSafe(
+      await this.invites.issue(context, id, {
+        expiresInHours: input.expiresInHours,
+        sendEmail: input.sendEmail,
+      }),
+    );
   }
 
   /** Every invite of this employee, newest first. The code is never in here. */

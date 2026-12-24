@@ -23,6 +23,7 @@ export const AUTH_MODE =
   (process.env.NEXT_PUBLIC_AUTH_MODE ?? 'dev') === 'dev' ? 'dev' : 'jwt';
 
 export const SESSION_COOKIE = 'hrms_session';
+export const OPERATOR_COOKIE = 'hrms_operator';
 
 // Re-exported for callers that used to ask this file where the public surface
 // is. The definition lives in lib/public-paths.ts.
@@ -42,7 +43,10 @@ export async function sessionState(): Promise<SessionState> {
   // simply has no header, so this falls back to the root and the decisions
   // below stay conservative.
   const pathname = hdrs.get('x-pathname') ?? '/';
-  const hasSession = AUTH_MODE === 'dev' || Boolean(jar.get(SESSION_COOKIE));
+  // Operator bootstrap cookie lets a new operator with zero companies read
+  // `/companies`; the API still enforces operator-only endpoints separately.
+  const hasSession =
+    AUTH_MODE === 'dev' || Boolean(jar.get(SESSION_COOKIE) || jar.get(OPERATOR_COOKIE));
   const publicPath = isPublicPath(pathname);
   return {
     pathname,

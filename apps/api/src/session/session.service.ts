@@ -55,6 +55,8 @@ export function sessionSecret(env: NodeJS.ProcessEnv = process.env): string {
   return 'dev-only-session-secret-change-in-production';
 }
 
+export const OPERATOR_COOKIE_NAME = 'hrms_operator';
+
 export class SessionService {
   constructor(private readonly store: SessionStore) {}
 
@@ -136,6 +138,60 @@ export class SessionService {
     }
     if (!ok) return null;
     return { sessionId, expiresAt };
+  }
+
+  /**
+   * Narrow operator-only cookie for an operator who has zero companies so
+   * far. Signed with the same SESSION_SECRET (HMAC-SHA256), never holds any
+   * tenant claim, and is accepted ONLY by platform/auth operator endpoints —
+   * never by `resolveFromCookie` or `TenantGuard`.
+   */
+  signOperatorCookie(operatorId: string, sub: string, expiresAt: number): string {
+    const payload = base64Url(
+      Buffer.from(JSON.stringify({ o: operatorId, s: sub, e: expiresAt }), 'utf8'),
+    );
+    const sig = createHmac('sha256', sessionSecret()).update(`operator:${payload}`).digest('hex');
+    return `${payload}.${sig}`;
+  }
+
+  resolveOperatorCookie(
+    cookieHeader: string | undefined,
+  ): { operatorId: string; sub: string; expiresAt: number } | null {
+    const value = parseCookie(cookieHeader, OPERATOR_COOKIE_NAME);
+    if (!value) return null;
+    const parts = value.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts as [string, string];
+    const expected = createHmac('sha256', sessionSecret()).update(`operator:${payload}`).digest('hex');
+    let ok = false;
+    try {
+      ok = timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));
+    } catch {
+      ok = false;
+    }
+    if (!ok) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        o?: unknown;
+        s?: unknown;
+        e?: unknown;
+      };
+      const operatorId = typeof parsed.o === 'string' ? parsed.o : '';
+      const sub = typeof parsed.s === 'string' ? parsed.s : '';
+      const expiresAt = Number(parsed.e);
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(operatorId) ||
+        sub.length === 0 ||
+        sub.length > 300 ||
+        !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now()
+      ) {
+        return null;
+      }
+      return { operatorId, sub, expiresAt };
+    } catch {
+      return null;
+    }
   }
 
   /**

@@ -44,11 +44,18 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type pg from 'pg';
 import { writeAuditLog } from '../audit/audit-log.js';
 import { log } from '../common/logging.js';
 import { DatabaseService } from '../db/database.service.js';
+import { NotificationConfigurationError } from '../notifications/notification-errors.js';
+import {
+  NOTIFICATION_TRANSPORT,
+  buildNotificationTransport,
+  type NotificationTransport,
+} from '../notifications/notification-transport.js';
 import { requireRoles } from '../tenancy/tenant.guard.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 import {
@@ -97,6 +104,12 @@ export interface IssuedInvite {
   invite: InviteView;
   /** The clear code. It exists here and nowhere else, ever again. */
   code: string;
+  /** Present ONLY when the caller asked for email delivery (`sendEmail: true`). */
+  emailDelivery?: {
+    status: 'SENT' | 'FAILED';
+    providerMessageId?: string;
+    message?: string;
+  };
 }
 
 /** What a redemption produces. */
@@ -143,7 +156,10 @@ export interface EmployeeAccountView {
 
 @Injectable()
 export class InvitesService {
-  constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Optional() @Inject(NOTIFICATION_TRANSPORT) private readonly mailer?: NotificationTransport,
+  ) {}
 
   // ── the administrator's side ────────────────────────────────────────────
 
@@ -155,8 +171,16 @@ export class InvitesService {
    * for it again - which is the point: an administrator who has not delivered
    * it mints a new one.
    */
-  async issue(context: TenantContext, employeeId: string, input: { expiresInHours?: unknown } = {}): Promise<IssuedInvite> {
+  async issue(
+    context: TenantContext,
+    employeeId: string,
+    input: { expiresInHours?: unknown; sendEmail?: unknown } = {},
+  ): Promise<IssuedInvite> {
     this.assertTenantAdministrator(context);
+
+    if (input.sendEmail !== undefined && typeof input.sendEmail !== 'boolean') {
+      throw new BadRequestException('sendEmail must be a boolean');
+    }
 
     const hours = this.expiryHours(input.expiresInHours);
     const code = generateInviteCode();
@@ -164,7 +188,7 @@ export class InvitesService {
     const codeHash = hashInviteCode(normalized);
     const expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 
-    return this.db.withTenant(context.tenantId, async (client) => {
+    const issued = await this.db.withTenant(context.tenantId, async (client) => {
       const employee = await client.query<{ id: string; email: string | null }>(
         `SELECT id, email FROM employees WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, employeeId],
@@ -177,6 +201,7 @@ export class InvitesService {
             'and the account has to be reachable at an address the employer controls.',
         );
       }
+      const employeeEmail = employeeRow.email.trim();
 
       const inserted = await client.query(
         `INSERT INTO employee_invites
@@ -200,8 +225,90 @@ export class InvitesService {
         after: { employeeId, issuedBy: context.userId, expiresAt },
       });
 
-      return { invite, code: formatInviteCode(normalized) };
+      return { invite, code: formatInviteCode(normalized), employeeEmail };
     });
+
+    const { invite, code: issuedCode, employeeEmail } = issued;
+    if (input.sendEmail !== true) {
+      // Default behaviour is byte-for-byte what it always was: the invite and
+      // the code, with no emailDelivery key at all.
+      return { invite, code: issuedCode };
+    }
+
+    // The transaction is COMMITTED before any network I/O happens: an SMTP
+    // timeout must never hold a database transaction (or row locks) open.
+    const transport = this.mailer ?? buildNotificationTransport();
+    const webBase = String(process.env.WEB_APP_URL ?? '').trim().replace(/\/+$/, '');
+    const subject = 'Your employee sign-in invite';
+    const bodyLines = [
+      'Hello,',
+      '',
+      'An invitation has been issued for you to sign in to your employer\'s HRMS portal.',
+      '',
+      `Your invite code is: ${issuedCode}`,
+      '',
+      'How to sign in:',
+      `1. Open the HRMS sign-in page${webBase !== '' ? ` (${webBase}/login)` : ''}.`,
+      '2. Choose "Have an invite code?" and enter the invite code above.',
+      '3. Sign up with your work email address (the email address this invitation was sent to).',
+      '',
+      `This invite expires on ${invite.expiresAt}.`,
+      'This code can be used once. Do not share it with anyone else.',
+    ];
+
+    let emailDelivery: NonNullable<IssuedInvite['emailDelivery']>;
+    try {
+      const sent = await transport.send({
+        id: invite.id,
+        channel: 'EMAIL',
+        recipient: employeeEmail,
+        subject,
+        body: bodyLines.join('\n'),
+        template: 'employee_invite',
+      });
+      emailDelivery = {
+        status: 'SENT',
+        ...(sent && typeof sent.providerMessageId === 'string' && sent.providerMessageId.length > 0
+          ? { providerMessageId: sent.providerMessageId }
+          : {}),
+      };
+    } catch (error) {
+      const fallback =
+        'Email delivery failed; download the invite code and share it directly.';
+      const reason =
+        error instanceof NotificationConfigurationError
+          ? // Even a configuration reason is guarded: a credential never leaves
+            // this method inside an error string.
+            error.message.includes(issuedCode)
+            ? fallback
+            : error.message
+          : fallback;
+      emailDelivery = { status: 'FAILED', message: reason };
+    }
+
+    // Best-effort audit of the delivery attempt, in its own tiny transaction.
+    // Only the outcome status is recorded - never the code, body or error text.
+    try {
+      await this.db.withTenant(context.tenantId, async (client) => {
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'employee_invite.email_delivery',
+          entity: 'employee_invite',
+          entityId: invite.id,
+          after: { status: emailDelivery.status },
+        });
+      });
+    } catch (auditError) {
+      log('warn', 'employee invite email delivery audit could not be written', {
+        tenantId: context.tenantId,
+        inviteId: invite.id,
+        status: emailDelivery.status,
+        errorName: auditError instanceof Error ? auditError.name : 'unknown',
+      });
+    }
+
+    return { invite, code: issuedCode, emailDelivery };
   }
 
   /** Every invite of one employee, newest first. */

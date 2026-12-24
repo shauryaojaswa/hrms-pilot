@@ -67,7 +67,10 @@ export function useBrandingData(): Branding {
     // a 401 here, and that 401 used to trigger a redirect back to /login - a
     // loop. There is nothing to show and nothing to ask for, so ask for
     // nothing.
+    // `/companies` is also readable by a new operator who has no company yet:
+    // a tenant branding fetch there would 401 and bounce them to /login.
     if (isPublicPath(pathname)) return;
+    if (pathname === '/companies') return;
     let cancelled = false;
     let objectUrl: string | null = null;
 

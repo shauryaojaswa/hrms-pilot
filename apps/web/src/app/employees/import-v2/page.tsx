@@ -15,6 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import Link from 'next/link';
 import { API_BASE, AUTH_MODE, api, authHeaders } from '@/lib/api';
 import { Badge, type BadgeTone } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -767,6 +768,30 @@ export default function EmployeeImportV2Page() {
                 </Table>
               </div>
             ) : null}
+
+            <div className="border-t border-[var(--border)] pt-3">
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-[var(--muted)]">
+                Next steps
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/documents/bulk-upload"
+                  className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                >
+                  Upload employee documents
+                </Link>
+                <Link
+                  href="/employees"
+                  className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                >
+                  Issue login invites on the Employees page
+                </Link>
+              </div>
+              <p className="mt-2 text-xs text-[var(--muted)]">
+                Upload scans by employee code (never auto-linked to Aadhaar number) or issue login
+                invites for employees with email on file.
+              </p>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
