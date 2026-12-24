@@ -124,6 +124,26 @@ export class EmployeeImportsController {
     return toJsonSafe(result.body);
   }
 
+  @Post(':id/resolve')
+  async resolve(
+    @Tenant() context: TenantContext,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    requireUnrestricted(context);
+    if (!key) return toJsonSafe(await this.imports.resolveDecisions(context, id, body));
+    const result = await this.idem.run(
+      context.tenantId,
+      key,
+      IdempotencyService.hashRequest('POST', `/v1/employee-imports/${id}/resolve`, body),
+      async () => ({ status: 201, body: await this.imports.resolveDecisions(context, id, body) }),
+      { route: 'POST /v1/employee-imports/:id/resolve', actorId: context.userId },
+    );
+    return toJsonSafe(result.body);
+  }
+
   @Get(':id/rows.xlsx')
   async rows(
     @Tenant() context: TenantContext,

@@ -19,7 +19,7 @@
  *     land in `employee_import_rows`, and an Aadhaar is reduced to its last
  *     four digits and a keyed HMAC the moment it is read.
  */
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, createHmac } from 'node:crypto';
 import type pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
@@ -563,14 +563,20 @@ export class EmployeeImportsService {
       // name may still point at somebody already here: that is a decision for
       // a person, never an automatic merge and never a second employee.
       if (row.pan && existing.byPan.has(row.pan)) {
-        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_PAN', data }, aadhaarIssue };
+        const candidateCode = existing.byPan.get(row.pan)!;
+        const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_PAN', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
       }
       if (row.uan && existing.byUan.has(row.uan)) {
-        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_UAN', data }, aadhaarIssue };
+        const candidateCode = existing.byUan.get(row.uan)!;
+        const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_UAN', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
       }
       const near = nearMatchKey(row.fullName, row.dateOfBirth, row.fatherName);
       if (near && existing.byNearMatch.has(near)) {
-        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'NEAR_MATCH_NAME_DOB_FATHER', data }, aadhaarIssue };
+        const candidateCode = existing.byNearMatch.get(near)!;
+        const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+        return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'NEAR_MATCH_NAME_DOB_FATHER', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
       }
       return { row: { ...base, outcome: 'CREATE', reason: null, data }, aadhaarIssue };
     }
@@ -606,15 +612,15 @@ export class EmployeeImportsService {
           ...base,
           outcome: 'NEEDS_DECISION',
           reason: `WOULD_OVERWRITE:${differs.join(',')}`,
-          data,
+          data: { ...data, candidateEmployeeId: before.id },
         },
         aadhaarIssue,
       };
     }
     if (Object.keys(fill).length > 0) {
-      return { row: { ...base, outcome: 'UPDATE', reason: null, data: { ...data, fill } }, aadhaarIssue };
+      return { row: { ...base, outcome: 'UPDATE', reason: null, data: { ...data, fill, candidateEmployeeId: before.id } }, aadhaarIssue };
     }
-    return { row: { ...base, outcome: 'UNCHANGED', reason: null, data }, aadhaarIssue };
+    return { row: { ...base, outcome: 'UNCHANGED', reason: null, data: { ...data, candidateEmployeeId: before.id } }, aadhaarIssue };
   }
 
   private async existingDirectory(
@@ -662,14 +668,30 @@ export class EmployeeImportsService {
       );
       if (batch.rows.length === 0) throw new NotFoundException('import not found');
       const rows = await client.query(
-        `SELECT sheet_name, sheet_row, outcome, reason, employee_code, full_name, employee_id
+        `SELECT sheet_name, sheet_row, outcome, reason, employee_code, full_name, employee_id, data
            FROM employee_import_rows
           WHERE tenant_id = $1 AND batch_id = $2
           ORDER BY sheet_name, sheet_row
           LIMIT $3`,
         [context.tenantId, importId, ROW_PAGE_LIMIT],
       );
-      return { ...shapeBatch(batch.rows[0]), rows: rows.rows.map(responseRowDb) };
+      const candidateIds = new Set<string>();
+      for (const r of rows.rows) {
+        const cid = (r as any).data?.candidateEmployeeId;
+        if (typeof cid === 'string' && cid.length > 0) candidateIds.add(cid);
+      }
+      const candidateCodeById = new Map<string, string>();
+      if (candidateIds.size > 0) {
+        const candRes = await client.query<{ id: string; employee_code: string }>(
+          `SELECT id, employee_code FROM employees WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [context.tenantId, Array.from(candidateIds)],
+        );
+        for (const c of candRes.rows) candidateCodeById.set(c.id, c.employee_code);
+      }
+      return {
+        ...shapeBatch(batch.rows[0]),
+        rows: rows.rows.map((r) => responseRowDb(r as any, candidateCodeById)),
+      };
     });
   }
 
@@ -691,11 +713,12 @@ export class EmployeeImportsService {
         sheet_name: string;
         sheet_row: number;
         outcome: Outcome;
+        reason: string | null;
         employee_code: string | null;
         data: any;
         employee_id: string | null;
       }>(
-        `SELECT sheet_name, sheet_row, outcome, employee_code, data, employee_id
+        `SELECT sheet_name, sheet_row, outcome, reason, employee_code, data, employee_id
            FROM employee_import_rows
           WHERE tenant_id = $1 AND batch_id = $2
           ORDER BY sheet_name, sheet_row`,
@@ -742,9 +765,38 @@ export class EmployeeImportsService {
           summary.update += 1;
           await client.query('SAVEPOINT import_row');
           try {
-            const employeeId = await this.findEmployeeId(client, context.tenantId, row.employee_code);
-            if (!employeeId) throw new ValidationError('employee not found');
-            await this.employees.patch(context.tenantId, employeeId, row.data.fill ?? {}, client);
+            let employeeId: string | null = null;
+            let patch: Record<string, unknown> = row.data.fill ?? {};
+            if (row.employee_id && row.reason === 'RESOLVED_LINK_BY_OPERATOR') {
+              const verified = await client.query<{
+                id: string;
+                father_name: string | null;
+                mobile: string | null;
+                email: string | null;
+                date_of_birth: string | null;
+              }>(
+                `SELECT id, father_name, mobile, email, date_of_birth::text AS date_of_birth
+                   FROM employees WHERE tenant_id = $1 AND id = $2`,
+                [context.tenantId, row.employee_id],
+              );
+              employeeId = verified.rows[0]?.id ?? null;
+              if (!employeeId) throw new ValidationError('employee not found');
+              const target = verified.rows[0]!;
+              patch = {};
+              const consider = (field: string, incoming: unknown, stored: unknown) => {
+                if (incoming === null || incoming === undefined || incoming === '') return;
+                const storedText = stored === null || stored === undefined ? '' : String(stored);
+                if (storedText === '') patch[field] = incoming;
+              };
+              consider('fatherName', row.data.fatherName, target.father_name);
+              consider('mobile', row.data.mobile, target.mobile);
+              consider('email', row.data.email, target.email);
+              consider('dateOfBirth', row.data.dateOfBirth, target.date_of_birth);
+            } else {
+              employeeId = await this.findEmployeeId(client, context.tenantId, row.employee_code);
+              if (!employeeId) throw new ValidationError('employee not found');
+            }
+            await this.employees.patch(context.tenantId, employeeId, patch, client);
             summary.updated += 1;
             await client.query(
               `UPDATE employee_import_rows SET employee_id = $4
@@ -781,6 +833,196 @@ export class EmployeeImportsService {
         after: summary,
       });
       return { importId, status: 'COMMITTED', alreadyCommitted: false, ...summary, failures };
+    });
+  }
+
+  async resolveDecisions(context: TenantContext, importId: string, body: unknown): Promise<unknown> {
+    requireUuid(importId, 'import id');
+    const raw = (body ?? {}) as { decisions?: unknown };
+    if (!Array.isArray(raw.decisions) || raw.decisions.length < 1 || raw.decisions.length > 500) {
+      throw new BadRequestException('decisions must be an array of 1..500 items');
+    }
+    const decisions: Array<{ sheet: string; row: number; action: string; employeeId: string | null }> = [];
+    for (const item of raw.decisions) {
+      if (!item || typeof item !== 'object') throw new BadRequestException('invalid decision');
+      const d = item as Record<string, unknown>;
+      const sheet = d.sheet;
+      const row = d.row;
+      const action = d.action;
+      if (typeof sheet !== 'string' || sheet.trim() === '') throw new BadRequestException('sheet is required');
+      if (!Number.isInteger(row) || (row as number) < 1) throw new BadRequestException('row must be a positive integer');
+      if (action !== 'CREATE_NEW' && action !== 'LINK_TO_EXISTING' && action !== 'SKIP') {
+        throw new BadRequestException('invalid action');
+      }
+      let employeeId: string | null = null;
+      if (action === 'LINK_TO_EXISTING') {
+        if (typeof d.employeeId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.employeeId)) {
+          throw new BadRequestException('employeeId is required for LINK_TO_EXISTING');
+        }
+        employeeId = d.employeeId;
+      } else if (d.employeeId !== undefined && d.employeeId !== null) {
+        throw new BadRequestException('employeeId is only allowed for LINK_TO_EXISTING');
+      }
+      decisions.push({ sheet, row: row as number, action, employeeId });
+    }
+    const seen = new Set<string>();
+    for (const d of decisions) {
+      const key = `${d.sheet}\\u0000${d.row}`;
+      if (seen.has(key)) throw new BadRequestException('duplicate (sheet, row) in decisions');
+      seen.add(key);
+    }
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const locked = await client.query<{ id: string; status: string; source: string; summary: any }>(
+        `SELECT id, status, source, summary FROM employee_import_batches
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+        [context.tenantId, importId],
+      );
+      if (locked.rows.length === 0) throw new NotFoundException('import not found');
+      const batch = locked.rows[0]!;
+      if (batch.source !== 'ONBOARDING_WORKBOOK') throw new NotFoundException('import not found');
+      if (batch.status === 'COMMITTED') {
+        throw new ConflictException('import is already committed; decisions cannot change a committed batch');
+      }
+      if (batch.status !== 'PREVIEWED') {
+        throw new BadRequestException('import is not in PREVIEWED state');
+      }
+
+      const sheets = decisions.map((d) => d.sheet);
+      const rowNumbers = decisions.map((d) => d.row);
+      const targetRes = await client.query<{
+        sheet_name: string;
+        sheet_row: number;
+        outcome: string;
+        data: any;
+      }>(
+        `SELECT sheet_name, sheet_row, outcome, data
+           FROM employee_import_rows
+          WHERE tenant_id = $1 AND batch_id = $2
+            AND (sheet_name, sheet_row) IN (SELECT * FROM unnest($3::text[], $4::int[]))`,
+        [context.tenantId, importId, sheets, rowNumbers],
+      );
+      const rowByKey = new Map(targetRes.rows.map((r) => [`${r.sheet_name}\\u0000${r.sheet_row}`, r]));
+      for (const d of decisions) {
+        const r = rowByKey.get(`${d.sheet}\\u0000${d.row}`);
+        if (!r) throw new BadRequestException('decision row does not exist');
+        if (r.outcome !== 'NEEDS_DECISION') throw new BadRequestException('decision row is not NEEDS_DECISION');
+      }
+      for (const d of decisions) {
+        if (d.action === 'CREATE_NEW' || d.action === 'LINK_TO_EXISTING') {
+          const r = rowByKey.get(`${d.sheet}\\u0000${d.row}`)!;
+          const data = r.data ?? {};
+          if (!data || typeof data !== 'object' || Object.keys(data).length === 0) {
+            throw new BadRequestException('ROW_DATA_INCOMPLETE_CANNOT_APPLY');
+          }
+          if (!data.employeeCode || !data.fullName) {
+            throw new BadRequestException('ROW_DATA_INCOMPLETE_CANNOT_APPLY');
+          }
+        }
+      }
+      const linkTargets = [...new Set(decisions.filter((d) => d.action === 'LINK_TO_EXISTING').map((d) => d.employeeId!))];
+      if (linkTargets.length > 0) {
+        const targetCheck = await client.query<{ id: string }>(
+          `SELECT id FROM employees WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [context.tenantId, linkTargets],
+        );
+        const found = new Set(targetCheck.rows.map((r) => r.id));
+        for (const d of decisions) {
+          if (d.action === 'LINK_TO_EXISTING' && !found.has(d.employeeId!)) {
+            throw new BadRequestException('TARGET_EMPLOYEE_NOT_FOUND');
+          }
+        }
+      }
+
+      let createNew = 0;
+      let linked = 0;
+      let skipped = 0;
+      for (const d of decisions) {
+        if (d.action === 'SKIP') {
+          skipped += 1;
+          await client.query(
+            `UPDATE employee_import_rows
+                SET outcome = 'REJECT', reason = 'OPERATOR_SKIPPED', employee_id = NULL
+              WHERE tenant_id = $1 AND batch_id = $2 AND sheet_name = $3 AND sheet_row = $4`,
+            [context.tenantId, importId, d.sheet, d.row],
+          );
+        } else if (d.action === 'CREATE_NEW') {
+          createNew += 1;
+          await client.query(
+            `UPDATE employee_import_rows
+                SET outcome = 'CREATE', reason = 'RESOLVED_CREATE_NEW_BY_OPERATOR', employee_id = NULL
+              WHERE tenant_id = $1 AND batch_id = $2 AND sheet_name = $3 AND sheet_row = $4`,
+            [context.tenantId, importId, d.sheet, d.row],
+          );
+        } else if (d.action === 'LINK_TO_EXISTING') {
+          linked += 1;
+          await client.query(
+            `UPDATE employee_import_rows
+                SET outcome = 'UPDATE', reason = 'RESOLVED_LINK_BY_OPERATOR', employee_id = $5
+              WHERE tenant_id = $1 AND batch_id = $2 AND sheet_name = $3 AND sheet_row = $4`,
+            [context.tenantId, importId, d.sheet, d.row, d.employeeId],
+          );
+        }
+      }
+
+      const allRows = await client.query<{ outcome: string }>(
+        `SELECT outcome FROM employee_import_rows WHERE tenant_id = $1 AND batch_id = $2`,
+        [context.tenantId, importId],
+      );
+      const counts = { create: 0, update: 0, unchanged: 0, needsDecision: 0, rejected: 0 };
+      for (const r of allRows.rows) {
+        if (r.outcome === 'CREATE') counts.create += 1;
+        else if (r.outcome === 'UPDATE') counts.update += 1;
+        else if (r.outcome === 'UNCHANGED') counts.unchanged += 1;
+        else if (r.outcome === 'NEEDS_DECISION') counts.needsDecision += 1;
+        else counts.rejected += 1;
+      }
+      await client.query(
+        `UPDATE employee_import_batches SET summary = $3::jsonb WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, importId, JSON.stringify(counts)],
+      );
+
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'employee_import.resolved',
+        entity: 'employee_import',
+        entityId: importId,
+        after: { importId, decidedCount: decisions.length, createNew, linked, skipped },
+      });
+
+      const finalRes = await client.query<{
+        sheet_name: string;
+        sheet_row: number;
+        outcome: string;
+        reason: string | null;
+        employee_code: string | null;
+        full_name: string | null;
+        employee_id: string | null;
+        data: any;
+      }>(
+        `SELECT sheet_name, sheet_row, outcome, reason, employee_code, full_name, employee_id, data
+           FROM employee_import_rows
+          WHERE tenant_id = $1 AND batch_id = $2
+          ORDER BY sheet_name, sheet_row
+          LIMIT $3`,
+        [context.tenantId, importId, ROW_PAGE_LIMIT],
+      );
+      const candIds = new Set<string>();
+      for (const r of finalRes.rows) {
+        const cid = r.data?.candidateEmployeeId;
+        if (typeof cid === 'string' && cid.length > 0) candIds.add(cid);
+      }
+      const codeById = new Map<string, string>();
+      if (candIds.size > 0) {
+        const candRes = await client.query<{ id: string; employee_code: string }>(
+          `SELECT id, employee_code FROM employees WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [context.tenantId, Array.from(candIds)],
+        );
+        for (const c of candRes.rows) codeById.set(c.id, c.employee_code);
+      }
+      const rowsOut = finalRes.rows.map((r) => responseRowDb(r, codeById));
+      return { importId, counts, resolvedCount: decisions.length, rows: rowsOut };
     });
   }
 
@@ -1401,15 +1643,25 @@ function responseRow(row: StagedRow): Record<string, unknown> {
   };
 }
 
-function responseRowDb(row: {
-  sheet_name: string;
-  sheet_row: number;
-  outcome: string;
-  reason: string | null;
-  employee_code: string | null;
-  full_name: string | null;
-  employee_id: string | null;
-}): Record<string, unknown> {
+function responseRowDb(
+  row: {
+    sheet_name: string;
+    sheet_row: number;
+    outcome: string;
+    reason: string | null;
+    employee_code: string | null;
+    full_name: string | null;
+    employee_id: string | null;
+    data?: any;
+  },
+  candidateCodeById: Map<string, string> = new Map(),
+): Record<string, unknown> {
+  const candidateEmployeeId =
+    row.outcome === 'NEEDS_DECISION' &&
+    typeof row.data?.candidateEmployeeId === 'string' &&
+    row.data.candidateEmployeeId.length > 0
+      ? row.data.candidateEmployeeId
+      : null;
   return {
     sheet: row.sheet_name,
     row: row.sheet_row,
@@ -1418,6 +1670,10 @@ function responseRowDb(row: {
     outcome: row.outcome,
     reason: row.reason,
     employeeId: row.employee_id,
+    candidateEmployeeId,
+    candidateEmployeeCode: candidateEmployeeId
+      ? candidateCodeById.get(candidateEmployeeId) ?? null
+      : null,
   };
 }
 

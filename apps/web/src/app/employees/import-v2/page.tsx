@@ -64,6 +64,8 @@ interface ImportRow {
   outcome: Outcome;
   reason: string | null;
   employeeId?: string | null;
+  candidateEmployeeId?: string | null;
+  candidateEmployeeCode?: string | null;
 }
 
 interface ImportCounts {
@@ -96,6 +98,13 @@ interface ImportCommit {
   rejected?: number;
   failed?: number;
   failures?: Array<{ sheet: string; row: number; reason: string }>;
+}
+
+interface ImportResolve {
+  importId: string;
+  counts: ImportCounts;
+  resolvedCount: number;
+  rows: ImportRow[];
 }
 
 const OUTCOME_TONE: Record<Outcome, BadgeTone> = {
@@ -211,6 +220,7 @@ export default function EmployeeImportV2Page() {
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
   const [committing, setCommitting] = useState(false);
+  const [resolving, setResolving] = useState(false);
   const [result, setResult] = useState<ImportCommit | null>(null);
 
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -336,6 +346,42 @@ export default function EmployeeImportV2Page() {
       setCommitting(false);
     }
   }, [preview, idempotencyKey]);
+
+  const resolveDecision = useCallback(
+    async (action: 'CREATE_NEW' | 'LINK_TO_EXISTING' | 'SKIP', decisionRow: ImportRow) => {
+      if (!preview) return;
+      setResolving(true);
+      setError(null);
+      try {
+        const employeeId =
+          action === 'LINK_TO_EXISTING' ? decisionRow.candidateEmployeeId ?? undefined : undefined;
+        const response = await api.post<ImportResolve>(`/v1/employee-imports/${preview.importId}/resolve`, {
+          decisions: [
+            {
+              sheet: decisionRow.sheet,
+              row: decisionRow.row,
+              action,
+              ...(employeeId ? { employeeId } : {}),
+            },
+          ],
+        });
+        setPreview((current) =>
+          current
+            ? {
+                ...current,
+                counts: response.counts,
+                rows: response.rows,
+              }
+            : current,
+        );
+      } catch (reason: unknown) {
+        setError(reason instanceof Error ? reason.message : 'The decision could not be saved.');
+      } finally {
+        setResolving(false);
+      }
+    },
+    [preview],
+  );
 
   const download = useCallback(
     async (kind: 'rows' | 'rejected') => {
@@ -588,6 +634,65 @@ export default function EmployeeImportV2Page() {
               )}
             </details>
 
+            {preview.counts.needsDecision > 0 ? (
+              <div className="rounded-lg border border-[var(--border)] p-3">
+                <p className="mb-2 text-sm font-medium">Rows needing your decision</p>
+                <p className="mb-3 text-xs text-[var(--muted)]">
+                  {preview.counts.needsDecision} row{preview.counts.needsDecision === 1 ? '' : 's'} need a decision.
+                </p>
+                <div className="space-y-3">
+                  {preview.rows
+                    .filter((r) => r.outcome === 'NEEDS_DECISION')
+                    .map((decisionRow) => (
+                      <div
+                        key={`${decisionRow.sheet}-${decisionRow.row}`}
+                        className="flex flex-wrap items-center gap-2 rounded border border-[var(--border)] p-2"
+                      >
+                        <span className="text-xs">
+                          {decisionRow.sheet} row {decisionRow.row} · {decisionRow.employeeCode ?? '—'} ·{' '}
+                          {reasonText(decisionRow.reason)}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={resolving}
+                            onClick={() => void resolveDecision('CREATE_NEW', decisionRow)}
+                          >
+                            Resolve row {decisionRow.row} as new
+                          </Button>
+                          {decisionRow.candidateEmployeeId ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={resolving}
+                              onClick={() => void resolveDecision('LINK_TO_EXISTING', decisionRow)}
+                            >
+                              Link row {decisionRow.row} to{' '}
+                              {decisionRow.candidateEmployeeCode ?? decisionRow.candidateEmployeeId}
+                            </Button>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={resolving}
+                            onClick={() => void resolveDecision('SKIP', decisionRow)}
+                          >
+                            Skip row {decisionRow.row}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            ) : preview.rows.some(
+                (r) =>
+                  r.reason === 'OPERATOR_SKIPPED' ||
+                  r.reason === 'RESOLVED_CREATE_NEW_BY_OPERATOR' ||
+                  r.reason === 'RESOLVED_LINK_BY_OPERATOR',
+              ) ? (
+              <p className="text-xs text-[var(--muted)]">All decision rows resolved</p>
+            ) : null}
             <div className="border-t border-[var(--border)] pt-3">
               <p className="mb-3 text-xs text-[var(--muted)]">{commitNote}</p>
               <div className="flex flex-wrap items-center gap-2">
