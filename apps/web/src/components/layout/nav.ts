@@ -60,6 +60,7 @@ export const NAV: NavItem[] = [
   { href: '/setup', label: 'Setup', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/branding', label: 'Company logo', roles: ['hr.write'], group: 'Settings', shell: 'admin', icon: 'branding' },
   { href: '/setup/employee-fields', label: 'Employee fields', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
+  { href: '/setup/employee-code', label: 'Employee code rule', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/documents', label: 'Document checklist', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'documents' },
   { href: '/setup/salary-components', label: 'Component catalogue', roles: ['hr.view', 'hr.write'], group: 'Settings', shell: 'admin', icon: 'setup' },
   { href: '/setup/payroll-cycle', label: 'Cycle & periods', roles: ['payroll.view', 'payroll.run'], group: 'Settings', shell: 'admin', icon: 'setup' },

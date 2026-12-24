@@ -8,6 +8,7 @@ import { assertSpreadsheetSafeText } from '../common/spreadsheet.js';
 import { validateIfsc } from '../common/ifsc.js';
 import { isPaiseString } from './employees.validation.js';
 import { loadTenantPolicyForDate } from '../payroll/payroll-policy.js';
+import { allocateEmployeeCode, readEmployeeCodePolicy } from './employee-code-policy.js';
 import { esiApplicabilityForMonthly } from '../payroll/esi-applicability.js';
 import { VERIFIED_RULE_PACKS, type ComponentDef } from '@hrms/payroll-engine';
 
@@ -191,10 +192,33 @@ export class EmployeesService {
    * onboarding import commits many rows at once) run this write on its own
    * client, so the rows and the batch that records them land together or not
    * at all. Without it the service opens its own transaction, as before.
+   *
+   * `opts.source` tells code allocation whether the request came from a person
+   * typing a form (`MANUAL`, default) or a staged workbook (`IMPORT`). Allocation
+   * runs inside `run` on the SAME transaction client as the employee insert, so
+   * the sequence increment and the employee commit or roll back together. An
+   * explicit `employeeCode` is never touched.
    */
-  async create(tenantId: string, body: any, existing?: pg.PoolClient) {
-    this.validateEmployee(body, true);
+  async create(
+    tenantId: string,
+    body: any,
+    existing?: pg.PoolClient,
+    opts?: { source?: 'MANUAL' | 'IMPORT' },
+  ) {
     const run = async (c: pg.PoolClient) => {
+      const incomingCode = body?.employeeCode == null ? '' : String(body.employeeCode).trim();
+      if (incomingCode === '') {
+        const source = opts?.source ?? 'MANUAL';
+        const codePolicy = await readEmployeeCodePolicy(c, tenantId);
+        const allowAuto =
+          codePolicy.enabled &&
+          (source === 'IMPORT' ? codePolicy.applyToImport : codePolicy.applyToManualCreate);
+        if (allowAuto) {
+          const allocated = await allocateEmployeeCode(c, tenantId);
+          body = { ...(body ?? {}), employeeCode: allocated };
+        }
+      }
+      this.validateEmployee(body, true);
       // The company's own fields: what they are called and which of them this
       // tenant may still see. One query, and the values are checked against
       // it before anything is written.

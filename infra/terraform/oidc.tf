@@ -14,6 +14,18 @@ variable "github_repo" {
   default     = ""
 }
 
+variable "github_owner_id" {
+  description = "Immutable numeric GitHub owner id used in GitHub's hardened OIDC sub claim (owner@id)."
+  type        = string
+  default     = ""
+}
+
+variable "github_repo_id" {
+  description = "Immutable numeric GitHub repository id used in GitHub's hardened OIDC sub claim (repo@id)."
+  type        = string
+  default     = ""
+}
+
 # The OIDC provider is managed as a resource. A `data` source for the same URL
 # broke first-time creation: Terraform refreshes every data source at plan time
 # before this resource exists, failing with "not found".
@@ -21,10 +33,16 @@ resource "aws_iam_openid_connect_provider" "github" {
   count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
   url   = "https://token.actions.githubusercontent.com"
 
-  client_id_list = ["sts:AmazonWebServices.com"]
+  client_id_list = ["sts.amazonaws.com"]
 
-  # Both documented GitHub Actions OIDC root CA thumbprints.
+  # Measured from a live TLS handshake to token.actions.githubusercontent.com
+  # (currently Let's Encrypt YR1 -> Root YR -> ISRG Root X1) plus the two legacy
+  # GitHub thumbprints in case another edge PoP still serves the older chain.
+  # IAM allows at most 5 thumbprints per OIDC provider.
   thumbprint_list = [
+    "cbcfd09ce3cd22d99d94e58f92e9898fbee51a5e",
+    "ab9d0263244dd0326eb67015705a667e79cfe998",
+    "cabd2a79a1076a31f21d253635cb039d4329a5e8",
     "6938fd4d98bab03faadb97b34396831e3780aea1",
     "1c58a3a8518e8759bf075b76b750d4f2df264fcd",
   ]
@@ -32,6 +50,13 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 locals {
   github_oidc_provider_arn = (var.github_org != "" && var.github_repo != "") ? aws_iam_openid_connect_provider.github[0].arn : ""
+  # GitHub now issues `sub` as repo:owner@ownerId/repo@repoId:... on repos with
+  # hardened OIDC subjects enabled (verified from CloudTrail principalId). Keep
+  # the classic prefix too so both token forms work.
+  github_sub_prefixes = concat(
+    ["repo:${var.github_org}/${var.github_repo}:"],
+    (var.github_owner_id != "" && var.github_repo_id != "") ? ["repo:${var.github_org}@${var.github_owner_id}/${var.github_repo}@${var.github_repo_id}:"] : [],
+  )
 }
 
 resource "aws_iam_role" "github_deploy" {
@@ -49,10 +74,10 @@ resource "aws_iam_role" "github_deploy" {
         Action = "sts:AssumeRoleWithWebIdentity"
         Condition = {
           StringEquals = {
-            "token.actions.githubusercontent.com:aud" = "sts:AmazonWebServices.com"
+            "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
           }
           StringLike = {
-            "token.actions.githubusercontent.com:sub" = "repo:${var.github_org}/${var.github_repo}:*"
+            "token.actions.githubusercontent.com:sub" = [for p in local.github_sub_prefixes : "${p}*"]
           }
         }
       }
@@ -132,12 +157,12 @@ resource "aws_iam_role" "github_deploy_infra" {
         Action = "sts:AssumeRoleWithWebIdentity"
         Condition = {
           StringEquals = {
-            "token.actions.githubusercontent.com:aud" = "sts:AmazonWebServices.com"
+            "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
           }
           # The ENVIRONMENT claim, not the repository claim: a job in the
           # repository is not enough, it has to be in the gated environment.
           StringLike = {
-            "token.actions.githubusercontent.com:sub" = "repo:${var.github_org}/${var.github_repo}:environment:${var.github_deploy_environment}"
+            "token.actions.githubusercontent.com:sub" = [for p in local.github_sub_prefixes : "${p}environment:${var.github_deploy_environment}"]
           }
         }
       }

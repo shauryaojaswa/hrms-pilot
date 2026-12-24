@@ -47,6 +47,7 @@ import {
 import { ValidationError } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import { EmployeesService } from '../employees/employees.service.js';
+import { readEmployeeCodePolicy } from '../employees/employee-code-policy.js';
 import { isValidEmail, isEmploymentType } from '../employees/employees.validation.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
@@ -302,6 +303,8 @@ export class EmployeeImportsService {
         }
       }
 
+      const codePolicy = await readEmployeeCodePolicy(client, context.tenantId);
+      const autoCodeImport = codePolicy.enabled && codePolicy.applyToImport;
       const existing = await this.existingDirectory(client, context.tenantId);
 
       const staged: StagedRow[] = [];
@@ -328,6 +331,7 @@ export class EmployeeImportsService {
             existing,
             (codeCounts.get(row.employeeCode ?? '') ?? 0) > 1,
             seen,
+            autoCodeImport,
           );
           staged.push(result.row);
           if (result.aadhaarIssue) issues.push(result.aadhaarIssue);
@@ -412,6 +416,10 @@ export class EmployeeImportsService {
         },
       });
 
+      const candidateCodeById = new Map<string, string>();
+      for (const [code, emp] of existing.byCode) {
+        if (emp?.id) candidateCodeById.set(emp.id, code);
+      }
       return {
         importId,
         status: 'PREVIEWED',
@@ -425,7 +433,7 @@ export class EmployeeImportsService {
         savedMappingsApplied,
         counts: countsOf(staged),
         issues: issuesForResponse(issues),
-        rows: staged.slice(0, ROW_PAGE_LIMIT).map(responseRow),
+        rows: staged.slice(0, ROW_PAGE_LIMIT).map((r) => responseRow(r, candidateCodeById)),
       };
     });
   }
@@ -443,6 +451,7 @@ export class EmployeeImportsService {
     existing: ExistingDirectory,
     codeIsDuplicated: boolean,
     seen: Set<string>,
+    autoCodeImport = false,
   ): { row: StagedRow; aadhaarIssue: OnboardingIssue | null } {
     const base = {
       sheetName: sheet.name,
@@ -455,6 +464,112 @@ export class EmployeeImportsService {
       return { row: { ...base, outcome: 'REJECT', reason: errors[0]!.code, data: {} }, aadhaarIssue: null };
     }
     if (!row.employeeCode) {
+      if (autoCodeImport) {
+        // Never auto-code a nameless employee.
+        if (!row.fullName) {
+          return { row: { ...base, outcome: 'REJECT', reason: 'NAME_MISSING', data: {} }, aadhaarIssue: null };
+        }
+        // Codeless row staged for auto-allocation at commit: keep the same
+        // field-level checks and encrypted payload a coded CREATE row gets,
+        // but leave `employeeCode` null so commit allocates a fresh code.
+        const duplicateId = row.issues.find((issue) => issue.code.startsWith('DUPLICATE_'));
+        if (duplicateId) {
+          return {
+            row: { ...base, outcome: 'NEEDS_DECISION', reason: duplicateId.code, data: {} },
+            aadhaarIssue: null,
+          };
+        }
+        let aadhaarIssue: OnboardingIssue | null = null;
+        let aadhaarLast4: string | null = null;
+        let aadhaarHmac: string | null = null;
+        if (row.aadhaar) {
+          const scanned = scanAadhaar(row.aadhaar);
+          aadhaarLast4 = scanned.last4;
+          aadhaarHmac = scanned.hmac;
+          if (!scanned.valid) {
+            aadhaarIssue = {
+              severity: 'warning',
+              code: 'AADHAAR_CHECKSUM_INVALID',
+              sheet: sheet.name,
+              row: row.row,
+              column: row.sourceColumns['aadhaar'] ?? null,
+              field: 'aadhaar',
+              message: 'The Aadhaar number in this row does not pass its checksum, so it was kept only as a reference and not trusted.',
+            };
+          }
+        }
+        if (row.pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(row.pan)) {
+          return { row: { ...base, outcome: 'REJECT', reason: 'PAN_FORMAT_INVALID', data: {} }, aadhaarIssue };
+        }
+        if (row.ifsc) {
+          const check = validateIfsc(row.ifsc);
+          if (!check.ok) {
+            return { row: { ...base, outcome: 'REJECT', reason: 'IFSC_INVALID', data: {} }, aadhaarIssue };
+          }
+        }
+        if (row.email && !isValidEmail(row.email)) {
+          return { row: { ...base, outcome: 'REJECT', reason: 'EMAIL_INVALID', data: {} }, aadhaarIssue };
+        }
+        const data: Record<string, unknown> = {
+          employeeCode: null,
+          fullName: row.fullName,
+          fatherName: row.fatherName,
+          dateOfBirth: row.dateOfBirth,
+          gender: row.gender,
+          dateOfJoining: row.dateOfJoining,
+          dateOfExit: row.dateOfExit,
+          mobile: row.mobile,
+          email: row.email,
+          locationId: mapping.locationId,
+          employmentType: mapping.employmentType ?? row.employmentTypeHint ?? 'REGULAR',
+          pan: encrypt(row.pan),
+          uan: encrypt(row.uan),
+          esicNumber: encrypt(row.esicNumber),
+          pfAccountNumber: encrypt(row.pfAccountNumber),
+          bankAccountNumber: encrypt(row.bankAccountNumber),
+          ifsc: row.ifsc,
+          bankName: row.bankName,
+          address: buildAddress(row),
+          designation: row.designation,
+          qualification: row.qualification,
+          aadhaarLast4,
+          aadhaarHmac,
+          apprentice: {
+            contractNumber: row.contractNumber,
+            studentId: row.studentId,
+            stipendPaise: row.stipendPaise,
+          },
+        };
+        // A codeless row is never auto-created when an existing employee in
+        // this company matches by PAN, UAN or name+DOB+father: that is a
+        // human decision (link/skip/create-new), never a duplicate hire.
+        if (row.pan && existing.byPan.has(row.pan)) {
+          const candidateCode = existing.byPan.get(row.pan)!;
+          const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+          return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_PAN', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
+        }
+        if (row.uan && existing.byUan.has(row.uan)) {
+          const candidateCode = existing.byUan.get(row.uan)!;
+          const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+          return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'MATCHES_EXISTING_BY_UAN', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
+        }
+        const near = nearMatchKey(row.fullName, row.dateOfBirth, row.fatherName);
+        if (near && existing.byNearMatch.has(near)) {
+          const candidateCode = existing.byNearMatch.get(near)!;
+          const candidateId = existing.byCode.get(candidateCode)?.id ?? null;
+          return { row: { ...base, outcome: 'NEEDS_DECISION', reason: 'NEAR_MATCH_NAME_DOB_FATHER', data: { ...data, candidateEmployeeId: candidateId } }, aadhaarIssue };
+        }
+        return {
+          row: {
+            ...base,
+            outcome: 'CREATE',
+            reason: 'AUTO_CODE_ON_COMMIT',
+            employeeCode: null,
+            data: { ...data, employeeCode: null },
+          },
+          aadhaarIssue,
+        };
+      }
       return {
         row: {
           ...base,
@@ -742,12 +857,18 @@ export class EmployeeImportsService {
               context.tenantId,
               employeeBody(row.data),
               client,
-            )) as { id: string };
+              { source: 'IMPORT' },
+            )) as { id: string; employeeCode?: string | null; employee_code?: string | null };
             summary.created += 1;
+            const savedCode =
+              created.employeeCode ??
+              created.employee_code ??
+              row.employee_code ??
+              null;
             await client.query(
-              `UPDATE employee_import_rows SET employee_id = $4
-                WHERE tenant_id = $1 AND batch_id = $2 AND sheet_name = $3 AND sheet_row = $5`,
-              [context.tenantId, importId, row.sheet_name, created.id, row.sheet_row],
+              `UPDATE employee_import_rows SET employee_id = $4, employee_code = $5
+                WHERE tenant_id = $1 AND batch_id = $2 AND sheet_name = $3 AND sheet_row = $6`,
+              [context.tenantId, importId, row.sheet_name, created.id, savedCode, row.sheet_row],
             );
             await client.query('RELEASE SAVEPOINT import_row');
           } catch (error) {
@@ -1632,7 +1753,16 @@ function issuesForResponse(issues: OnboardingIssue[]): OnboardingIssue[] {
   return issues.slice(0, 1000);
 }
 
-function responseRow(row: StagedRow): Record<string, unknown> {
+function responseRow(
+  row: StagedRow,
+  candidateCodeById: Map<string, string> = new Map(),
+): Record<string, unknown> {
+  const candidateEmployeeId =
+    row.outcome === 'NEEDS_DECISION' &&
+    typeof row.data?.candidateEmployeeId === 'string' &&
+    row.data.candidateEmployeeId.length > 0
+      ? row.data.candidateEmployeeId
+      : null;
   return {
     sheet: row.sheetName,
     row: row.sheetRow,
@@ -1640,6 +1770,8 @@ function responseRow(row: StagedRow): Record<string, unknown> {
     fullName: row.fullName,
     outcome: row.outcome,
     reason: row.reason,
+    candidateEmployeeId,
+    candidateEmployeeCode: candidateEmployeeId ? candidateCodeById.get(candidateEmployeeId) ?? null : null,
   };
 }
 
