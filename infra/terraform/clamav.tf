@@ -194,3 +194,24 @@ resource "aws_ecs_service" "clamav" {
     registry_arn = aws_service_discovery_service.clamav.arn
   }
 }
+
+# With VIRUS_SCAN_REQUIRED=true, uploads fail closed if clamd is down — so a
+# dead or unscheduled clamd must page immediately rather than silently block HR.
+resource "aws_cloudwatch_metric_alarm" "clamav_down" {
+  alarm_name        = "${local.name_prefix}-clamav-running-tasks-low"
+  alarm_description = "ClamAV service has fewer than 1 running task for 3 minutes - virus scanning is fail-closed"
+  namespace         = "AWS/ECS"
+  metric_name       = "RunningTaskCount"
+  dimensions = {
+    ClusterName = aws_ecs_cluster.main.name
+    ServiceName = aws_ecs_service.clamav.name
+  }
+  statistic           = "Minimum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}

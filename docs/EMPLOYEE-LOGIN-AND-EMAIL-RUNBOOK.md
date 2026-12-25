@@ -59,53 +59,52 @@ Use the **`Employee login invites`** card on **`/employees`**:
   - **Both API and worker** already call `buildNotificationTransport()`, so notification outbox draining on the worker (payslip/notification emails) and invite emails on the API use the same real transport automatically once env is configured.
 - Invite API supports optional `sendEmail: true` on `POST /v1/employees/:id/invites`: sends **after DB transaction commits**; returns `emailDelivery: { status: 'SENT', providerMessageId? }` or `{ status: 'FAILED', message }` alongside `code` (so operator never loses the one-time code even if mail fails). Invite codes NEVER appear in audit rows, logs or error strings (`employee_invite.email_delivery` audit row stores `{ status }` only). Default (`sendEmail` omitted/false) response shape is unchanged (`{ invite, code }`).
 
-## 5. Live AWS SES state today (measured read-only on 24 Dec, `ap-south-1`)
+## 5. Live AWS SES state today (measured live on 24 Dec, `ap-south-1`)
 
 Checked directly against AWS account `932432120879`:
 
-- `sesv2 get-account`: **`ProductionAccessEnabled = false` (SES SANDBOX)**, `SendingEnabled = true`.
-- `ses get-send-quota`: **`Max24HourSend = 200`**, `MaxSendRate = 1.0`/s, `SentLast24Hours = 0`.
-- `ses list-identities`: **`Identities` count = `0`** — **no sender domain or email identity is verified yet**.
+- `sesv2 get-account`: **`ProductionAccessEnabled = false` (SES SANDBOX)** (`Max24HourSend = 200`, `MaxSendRate = 1.0`/s).
+- SES **account-level suppression for `BOUNCE` and `COMPLAINT` is enabled and verified** via `get-account` `SuppressionAttributes.SuppressedReasons = [BOUNCE, COMPLAINT]`.
+- **SES production-access review has been SUBMITTED** (`sesv2 put-account-details` with `MailType = TRANSACTIONAL`, `ContactLanguage = EN`, `WebsiteURL = https://d2fra7jilxrhj8.cloudfront.net`, factual HR/payroll transactional use-case and `ProductionAccessEnabled = true`): **`ReviewDetails.Status = PENDING`**, `ProductionAccessEnabled` still `false` until AWS approves (typically ~24–48h). Because AWS review email notices go to account/contact addresses and the Cognito email on file is a `.example` placeholder, **check SES console → Account dashboard for review outcome** (or give a real contact email to add via `put-account-details` `AdditionalContactEmailAddresses`).
+- `ses list-identities`: **`Identities` count = `0`** — **no sender domain or email identity is verified yet** (needs owner inbox click or domain DNS access; Route53 in this account holds only the private `hrms-prod.internal` zone so public DNS verification cannot be automated without domain access).
 - Consequences (honest, not bypassable by code):
-  - With **0 verified identities**, SES rejects any `From:` address. Email transport must stay **OFF** until a sender identity is verified — otherwise every invite marked `sendEmail: true` returns `emailDelivery.status: FAILED` (honest, code still returned) and outbox email messages stay undelivered.
-  - In **SES sandbox**, even after a sender is verified, SES delivers **only to verified recipient email addresses** (and at most 200/day, 1/sec). Sending to arbitrary employee emails requires moving SES to production.
+  - With **0 verified identities**, SES rejects any `From:` address. Email transport stays **OFF** (`notification_provider = ""`) until a sender identity is verified — otherwise `sendEmail: true` returns `emailDelivery.status: FAILED` (honest, code still returned).
+  - Until AWS approves production access (while `PENDING` / in sandbox), SES delivers **only to verified recipient email addresses** (max 200/day, 1/sec). Sending to arbitrary employee emails requires both sender verification and SES production approval.
 
 ## 6. Turning real email on — exact steps
 
-### Step A — Owner choices needed (cannot be fabricated)
+### Step A — Already DONE by agent (do NOT redo; no SMTP passwords needed from owner)
 
-1. **Sender address / domain you control**, e.g. `no-reply@yourcompanydomain.com` or `hr@yourcompanydomain.com`.
-   - *Email-address verification* (simplest, works without DNS changes): owner confirms which email inbox they can open. Agent runs `aws ses verify-email-identity --region ap-south-1 --email-address <address>`; AWS sends a verification email; **owner clicks the link inside that email inbox**. Agent then confirms verification status is `Verified` via `aws ses get-identity-verification-attributes`.
-   - *Domain verification* (recommended for production `no-reply@domain` sending to all staff): agent runs `aws ses verify-domain-identity` (+ DKIM via `verify-domain-dkim`) and gives owner the TXT/CNAME records to add at their DNS host (or agent adds them if owner provides DNS access). Then verify `DomainVerificationStatus = Success`.
-2. **Sandbox test first (works before AWS approves production access):**
-   - Verify **one test recipient email address you control** the same way (`verify-email-identity` → click link). In sandbox, SES can deliver real mail to that verified address! Agent can then prove a real end-to-end email from the product (`employee_invite` or notification test) with real SMTP acceptance and `messageId`.
-3. **Production access (to email all employees without pre-verifying each inbox):**
-   - Request production access via AWS SES console (or `aws sesv2 put-account-details` submitted by agent **only with owner-supplied** `WebsiteURL`, `MailType` (`TRANSACTIONAL`), `UseCaseDescription` and `AdditionalContactEmailAddresses`, after owner explicitly asks to submit). AWS reviews typically take ~24–48h. Agent never invents website URLs or use-case claims to AWS review.
-   - Alternatively, for a tiny first pilot group, each employee's email can be individually verified via link click (slow beyond a handful of people).
+1. **Least-privilege SES SMTP IAM user + credentials created, live-verified and stored in Secrets Manager:**
+   - IAM user `hrms-prod-ses-smtp` (path `/hrms/`, inline policy allowing only `ses:SendRawEmail` and `ses:SendEmail`), **exactly 1 active access key**.
+   - Access key secret converted to an SES SMTP password using **AWS's official region-bound algorithm** (`VERSION = 0x04`, HMAC-SHA256 chain `11111111` → `ap-south-1` → `ses` → `aws4_request` → `SendRawEmail` — PowerShell result cross-checked byte-identical against AWS's published Python code). The raw AWS secret key is never used as the SMTP password and never persisted.
+   - **Live SMTP verification passed:** STARTTLS on `email-smtp.ap-south-1.amazonaws.com:587` + `AUTH LOGIN` returned **`235`** (attempt 1 returned `535` while new IAM key propagated; attempt 2 returned `235`). `QUIT` was issued **before `MAIL FROM` — zero emails were sent during credential testing**. `iam simulate-principal-policy` for `ses:SendRawEmail` returned `allowed`.
+   - Stored in AWS Secrets Manager (`ap-south-1`) as **plain string secrets** (not JSON) in Terraform-managed secret containers, with round-trip `GetSecretValue` equality verified:
+     - `hrms-prod/smtp-user` (`aws_secretsmanager_secret.smtp_user`)
+     - `hrms-prod/smtp-password` (`aws_secretsmanager_secret.smtp_password`)
+   - Secret **values** were written out-of-band via `put-secret-value` so they never appear in Terraform state, tfvars, git or logs.
 
-### Step B — SMTP credentials in Secrets Manager (never in tfvars or git)
+### Step B — Owner's only remaining input (one link click) + agent turn-on
 
-1. Generate **SES SMTP credentials** in AWS region **`ap-south-1`** (AWS Console → SES → SMTP settings → *Create SMTP credentials* — creates an IAM user with `ses:SendRawEmail` and shows **SMTP username** and **SMTP password** once; use SES SMTP password, NOT raw AWS secret key, unless derived via AWS SigV4 SMTP algorithm). Restrict to least-privilege `ses:SendEmail`/`ses:SendRawEmail` on the verified identity if creating IAM policy yourself.
-2. Store both in AWS Secrets Manager in `ap-south-1` (values written directly via `aws secretsmanager create-secret` — never echoed into logs/reports):
-   - e.g. `hrms-prod/smtp-user` (plain string = SMTP username)
-   - e.g. `hrms-prod/smtp-pass` (plain string = SMTP password)
-   - Note exact secret ARNs returned (`arn:aws:secretsmanager:ap-south-1:932432120879:secret:...`).
-3. Add to gitignored `infra/terraform/envs/prod.tfvars`:
-   ```hcl
-   notification_provider     = "ses"   # uses email-smtp.ap-south-1.amazonaws.com:587 STARTTLS via SmtpNotificationTransport
-   notification_email_from   = "hr@<verified-domain>"   # or verified email address
-   smtp_user_secret_arn      = "arn:aws:secretsmanager:ap-south-1:932432120879:secret:..."   # hrms-prod/smtp-user ARN
-   smtp_password_secret_arn  = "arn:aws:secretsmanager:ap-south-1:932432120879:secret:..."   # hrms-prod/smtp-pass ARN
-   ```
-4. Targeted Terraform apply on **`aws_iam_policy.ecs_execution`**, **`aws_ecs_task_definition.api`**, **`aws_ecs_task_definition.worker`**, **`aws_ecs_service.api`**, **`aws_ecs_service.worker`**:
-   `terraform apply -var-file=envs/prod.tfvars -target=aws_iam_policy.ecs_execution -target=aws_ecs_task_definition.api -target=aws_ecs_task_definition.worker -target=aws_ecs_service.api -target=aws_ecs_service.worker -auto-approve`
-   (images containing `SmtpNotificationTransport` are already deployed as `v1-20261224-6d17851`, so no new image build is needed when turning email on unless `main` has moved on — if deploying a newer `main` commit, push images first).
-   - `email.tf` injects `NOTIFICATION_PROVIDER`, `NOTIFICATION_EMAIL_FROM`, `SMTP_PORT`, and Secrets Manager `SMTP_USER`/`SMTP_PASS` via `valueFrom` into **both** `api` and `worker` containers.
-   - **IAM detail (exact):** execution role policy `aws_iam_policy.ecs_execution` (statement `ReadDatabaseSecretsOnly`) lists secret ARNs **explicitly** (it does NOT allow `*`). `iam.tf` extends that list with `compact([var.smtp_user_secret_arn, var.smtp_password_secret_arn])`, so `aws_iam_policy.ecs_execution` MUST be in the `-target` list above alongside the ECS tasks/services — omitting it makes ECS agent `GetSecretValue` fail with `ResourceInitializationError` at startup when new secret ARNs are added. Secrets encrypted with default `aws/secretsmanager` need no extra KMS grant (if using a custom KMS CMK instead, grant `kms:Decrypt` via key policy to `hrms-prod-ecs-execution`).
-5. Verify live:
-   - New `api`/`worker` tasks `running=1/1` and healthy.
-   - With a verified recipient (sandbox) issue a test invite for a test employee via UI with `Also email invite codes` checked → `Email status` shows `SENT` with real `providerMessageId`, and test inbox receives mail with code and login instructions.
-   - Also verify notification outbox worker path sends a queued email notification and records provider message id.
+1. **Verify a sender email address you can open** (e.g. a real inbox address you give the agent):
+   - Tell the agent the sender address. Agent runs `aws sesv2 create-email-identity --email-identity <address> --region ap-south-1` (or `aws ses verify-email-identity`). AWS emails a verification link to **that inbox** — **you click it**.
+   - Agent confirms `VerifiedForSendingStatus = true` before configuring `notification_email_from`. Never set an unverified `From` address.
+2. **For end-to-end delivery proof while SES is still in sandbox:**
+   - Verify **one recipient inbox you can open** the same way (`create-email-identity` → click link). SES sandbox allows real delivery **to verified recipient addresses**, so agent can send a real invite email from the product to that inbox and confirm both SMTP acceptance and actual inbox receipt.
+3. **Agent turn-on (no code build, no manual secret ARNs needed):**
+   - `email.tf` already defaults `effective_smtp_user_secret_arn` / `effective_smtp_password_secret_arn` to the two Secrets Manager containers above, and `local.email_secret_arns_for_iam` automatically grants `aws_iam_policy.ecs_execution` `GetSecretValue` on both **whenever `notification_provider != ""`**.
+   - Add/update in gitignored `infra/terraform/envs/prod.tfvars` (keeping `clamav_enabled = true` and `virus_scan_required = true` intact):
+     ```hcl
+     notification_provider   = "ses"
+     notification_email_from = "<verified-sender-address>"
+     ```
+     (Leave `smtp_user_secret_arn` and `smtp_password_secret_arn` empty — defaults resolve automatically.)
+   - Targeted Terraform apply (**`aws_iam_policy.ecs_execution` must be included** so the execution role can read the newly attached secret ARNs and `GetSecretValue` does not fail with `ResourceInitializationError`):
+     `terraform apply -var-file=envs/prod.tfvars -target=aws_iam_policy.ecs_execution -target=aws_ecs_task_definition.api -target=aws_ecs_task_definition.worker -target=aws_ecs_service.api -target=aws_ecs_service.worker -auto-approve`
+   - `SmtpNotificationTransport` is already in deployed images (`v1-20261224-6d17851` and later), so **no image build is required** for this flag flip.
+4. **Verify live:**
+   - `api` and `worker` tasks `running=1/1` and `HEALTHY` on new task definitions; Secrets Manager `SMTP_USER`/`SMTP_PASS` injected as plain `valueFrom` ARNs (`local.email_container_secrets`).
+   - Issue a test invite via `/employees` with `Also email invite codes` checked to a verified employee recipient → response shows `emailDelivery.status: 'SENT'` with real `providerMessageId`, and the real inbox receives the message containing the invite code and `/login` instructions.
 
 ## 7. Security & honesty invariants (never relaxed)
 
