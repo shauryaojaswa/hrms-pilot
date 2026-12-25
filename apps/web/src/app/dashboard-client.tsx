@@ -88,7 +88,13 @@ export function DashboardClient() {
   const latestRun = runs.data?.items?.[0];
   const blockers = latestRun?.blockers ?? [];
   const warnings = latestRun?.warnings ?? [];
-  const pendingApprovals = (allRuns.data?.items ?? []).filter((run) => run.status === 'PENDING_APPROVAL').length;
+  // The backend approve endpoint (payroll.service.ts) treats BOTH COMPUTED and
+  // PENDING_APPROVAL as "awaiting approval", and `attention` below lists both.
+  // Counting only PENDING_APPROVAL made the KPI say "0 - Nothing waiting"
+  // while a computed run was sitting in Needs attention.
+  const pendingApprovals = (allRuns.data?.items ?? []).filter(
+    (run) => run.status === 'PENDING_APPROVAL' || run.status === 'COMPUTED',
+  ).length;
   // What needs a person, anywhere: a run waiting for its second signature, a
   // computed run nobody has reviewed, a failed run with a reason to act on.
   // A COMPUTING run joins this list only once it has been there too long -
