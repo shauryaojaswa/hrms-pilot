@@ -17,12 +17,12 @@
 #
 # Usage:
 #   .\tools\session-probe\run.ps1
-#   .\tools\session-probe\run.ps1 -ApiUrl 'https://d2fra7jilxrhj8.cloudfront.net'
+#   .\tools\session-probe\run.ps1 -ApiUrl 'https://api.hrlance.in'
 [CmdletBinding()]
 param(
   [string]$Region = 'ap-south-1',
   [string]$SecretId = 'hrms-prod/session-secret',
-  [string]$ApiUrl = 'https://d2fra7jilxrhj8.cloudfront.net'
+  [string]$ApiUrl = 'https://api.hrlance.in'
 )
 
 $ErrorActionPreference = 'Stop'

@@ -39,7 +39,7 @@ export interface Branding {
 
 /** What the shell shows when the tenant has no branding (or it cannot be read). */
 export const DEFAULT_BRANDING: Branding = {
-  tenantName: 'HRMS',
+  tenantName: 'hrlance',
   logo: null,
   logoSrc: null,
 };
@@ -91,7 +91,7 @@ export function useBrandingData(): Branding {
         }
         if (cancelled) return;
         setBranding({
-          tenantName: meta?.tenantName || 'HRMS',
+          tenantName: meta?.tenantName || 'hrlance',
           logo: meta?.logo ?? null,
           logoSrc,
         });

@@ -41,11 +41,11 @@ function TrustStrip() {
 export default function AboutPage() {
   return (
     <main className={PROSE}>
-      <h1>About HRMS</h1>
+      <h1>About hrlance</h1>
       <TrustStrip />
 
       <p>
-        HRMS is a multi-tenant Human Resources Management System and payroll
+        hrlance is a multi-tenant Human Resources Management System and payroll
         platform for Indian small and medium businesses. It computes statutory
         Indian payroll - provident fund, employees&apos; state insurance, professional
         tax, tax deducted at source, labour welfare fund, bonus and gratuity - from

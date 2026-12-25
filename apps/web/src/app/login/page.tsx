@@ -163,7 +163,7 @@ export default function LoginPage() {
 
           <div className="card p-6">
             <h1 className="text-xl font-semibold">Sign in</h1>
-            {branding.tenantName && branding.tenantName !== 'HRMS' ? (
+            {branding.tenantName && branding.tenantName !== 'hrlance' ? (
               <p className="mt-1 text-xs text-[var(--muted)]">Signing in to {branding.tenantName}</p>
             ) : (
               <p className="mt-1 text-sm text-[var(--muted)]">

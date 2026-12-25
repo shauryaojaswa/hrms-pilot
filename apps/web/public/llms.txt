@@ -1,6 +1,6 @@
-# HRMS — payroll and HR for Indian SMEs
+# hrlance — payroll and HR for Indian SMEs
 
-HRMS is a multi-tenant Human Resources Management System and payroll platform
+hrlance is a multi-tenant Human Resources Management System and payroll platform
 for Indian small and medium businesses. It computes statutory Indian payroll
 (provident fund, employees' state insurance, professional tax, tax deducted at
 source, labour welfare fund, bonus and gratuity) from each employee's salary

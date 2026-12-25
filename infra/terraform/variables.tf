@@ -187,6 +187,18 @@ variable "worker_max_capacity" {
   default     = 2
 }
 
+variable "rate_limit_pool_max" {
+  description = "Per-task direct owner pool size for the single-statement rate limiter (kept small to protect RDS max_connections)."
+
+  type    = number
+  default = 4
+
+  validation {
+    condition     = var.rate_limit_pool_max >= 1 && var.rate_limit_pool_max <= 32 && floor(var.rate_limit_pool_max) == var.rate_limit_pool_max
+    error_message = "rate_limit_pool_max must be an integer between 1 and 32."
+  }
+}
+
 variable "pgbouncer_default_pool_size" {
   description = "PgBouncer server-side connections per database/user pair."
   type        = number

@@ -90,6 +90,11 @@ function statusFor(error: ErrorLike & { code?: string }): number {
       return HttpStatus.CONFLICT;
     case '23503': // foreign_key_violation
     case '22P02': // invalid_text_representation (a malformed uuid or date)
+    case '22021': // character_not_in_repertoire (e.g. NUL byte in a text value)
+    case '22003': // numeric_value_out_of_range
+    case '22008': // datetime_field_overflow (e.g. month 13 or month 00 cast to date)
+    case '22007': // invalid_datetime_format
+    case '22001': // string_data_right_truncation (caller value exceeds column length)
     case '23514': // check_violation
       return HttpStatus.BAD_REQUEST;
     default:

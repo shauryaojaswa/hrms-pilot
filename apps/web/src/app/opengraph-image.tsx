@@ -9,7 +9,7 @@ import { ImageResponse } from 'next/og';
  */
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
-export const alt = 'HRMS - payroll and HR for Indian SMEs';
+export const alt = 'hrlance - payroll and HR for Indian SMEs';
 
 export default function OpengraphImage() {
   return new ImageResponse(
@@ -39,7 +39,7 @@ export default function OpengraphImage() {
             Indian payroll
           </div>
           <div style={{ fontSize: 92, fontWeight: 700, marginTop: 16, lineHeight: 1.05 }}>
-            HRMS
+            hrlance
           </div>
           <div style={{ fontSize: 40, fontWeight: 400, marginTop: 20, opacity: 0.92, lineHeight: 1.25 }}>
             Payroll and HR for Indian SMEs

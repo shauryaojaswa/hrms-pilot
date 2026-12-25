@@ -1,4 +1,4 @@
-# HRMS payroll platform - robots policy.
+# hrlance payroll platform - robots policy.
 #
 # The application is a signed-in product: an agent is welcome to read the
 # public pages and the machine-readable descriptions, and is asked to
@@ -25,4 +25,4 @@ Disallow: /v1/
 Disallow: /setup
 Disallow: /admin
 
-Sitemap: https://d2fra7jilxrhj8.cloudfront.net/sitemap.xml
+Sitemap: https://hrlance.in/sitemap.xml

@@ -478,7 +478,7 @@ jobs:
         run: |
           if [ "${{ matrix.app }}" = "web" ]; then
             docker build -f apps/web/Dockerfile \
-              --build-arg NEXT_PUBLIC_API_BASE_URL=https://d2fra7jilxrhj8.cloudfront.net \
+              --build-arg NEXT_PUBLIC_API_BASE_URL=https://api.hrlance.in \
               --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
               -t hrms-web:${{ github.sha }} .
           else

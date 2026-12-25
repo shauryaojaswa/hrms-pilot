@@ -69,7 +69,13 @@ export function toObjects(rows: string[][]): { headers: string[]; records: Recor
   const records = rows.slice(1).map((r) => {
     const rec: Record<string, string> = {};
     headers.forEach((h, idx) => {
-      rec[h] = (r[idx] ?? '').trim();
+      // Own data property keeps '__proto__' headers as data, never prototype mutation.
+      Object.defineProperty(rec, h, {
+        value: (r[idx] ?? '').trim(),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     });
     return rec;
   });

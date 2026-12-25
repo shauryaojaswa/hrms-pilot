@@ -1,4 +1,4 @@
-# HRMS — agent instructions
+# hrlance — agent instructions
 
 This deployment is a payroll system of record for Indian small and medium
 businesses. An agent working against it is acting on real employment and pay

@@ -32,7 +32,7 @@ const wantE2e = args.includes('--e2e');
 const wantDeployed = args.includes('--deployed');
 const quick = args.includes('--quick');
 
-const DEPLOYED_URL = process.env.DEPLOYED_URL ?? 'https://d2fra7jilxrhj8.cloudfront.net';
+const DEPLOYED_URL = process.env.DEPLOYED_URL ?? 'https://hrlance.in';
 
 /**
  * A gate: a name, the command that runs it, and how to read the counts out of its output.

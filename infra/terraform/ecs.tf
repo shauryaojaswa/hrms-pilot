@@ -246,6 +246,7 @@ resource "aws_ecs_task_definition" "api" {
         { name = "PGBOUNCER_HOST", value = local.pgbouncer_host },
         { name = "PGBOUNCER_PORT", value = tostring(local.pgbouncer_port) },
         { name = "PG_POOL_MAX", value = tostring(var.api_pool_max) },
+        { name = "RATE_LIMIT_POOL_MAX", value = tostring(var.rate_limit_pool_max) },
       ], local.email_container_environment, local.clamav_api_environment)
 
       secrets = concat([

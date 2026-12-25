@@ -1164,13 +1164,21 @@ function countDays(start: string, end: string): number {
  * their rows the same way and the same file gives the same answer whichever
  * way it arrives.
  */
-function parseCsvLocal(csv: string): { headers: string[]; records: Record<string, string>[] } {
+export function parseCsvLocal(csv: string): { headers: string[]; records: Record<string, string>[] } {
   const rows = parseCsvRaw(csv);
   if (rows.length === 0) return { headers: [], records: [] };
   const headers = rows[0]!.map((h) => h.trim());
   const records = rows.slice(1).map((r) => {
     const rec: Record<string, string> = {};
-    headers.forEach((h, idx) => { rec[h] = (r[idx] ?? '').trim(); });
+    headers.forEach((h, idx) => {
+      // Own data property so a '__proto__' header never drops its cell value.
+      Object.defineProperty(rec, h, {
+        value: (r[idx] ?? '').trim(),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    });
     return rec;
   }).filter((rec) => Object.values(rec).some((value) => value !== ''));
   return { headers, records };

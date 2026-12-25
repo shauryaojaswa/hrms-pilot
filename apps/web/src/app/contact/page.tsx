@@ -36,7 +36,7 @@ export default function ContactPage() {
       <TrustStrip />
 
       <p>
-        HRMS is operated for each client tenant by that client&apos;s own
+        hrlance is operated for each client tenant by that client&apos;s own
         administrator. A user of a deployed instance should ask their
         administrator for access; an administrator who needs the platform
         owner should write to the address below.

@@ -96,9 +96,9 @@ const DESCRIPTIONS: Record<string, { title: string; body: string }> = {
 };
 
 const FALLBACK = {
-  title: 'HRMS',
+  title: 'hrlance',
   body:
-    'This route belongs to HRMS, a multi-tenant Human Resources Management System and payroll platform for Indian small and medium businesses. It needs a signed-in session.',
+    'This route belongs to hrlance, a multi-tenant Human Resources Management System and payroll platform for Indian small and medium businesses. It needs a signed-in session.',
 };
 
 export function SessionRequired({ pathname }: { pathname: string }) {
@@ -113,7 +113,7 @@ export function SessionRequired({ pathname }: { pathname: string }) {
       <p>{entry.body}</p>
 
       <p>
-        <strong>This screen needs a signed-in session.</strong> HRMS is a payroll
+        <strong>This screen needs a signed-in session.</strong> hrlance is a payroll
         system of record: every request is resolved to one tenant from the
         session it arrives with, and PostgreSQL row-level security enforces the
         separation again at the data layer. There is no header a caller can use

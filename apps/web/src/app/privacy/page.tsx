@@ -40,7 +40,7 @@ export default function PrivacyPage() {
       <TrustStrip />
 
       <p>
-        HRMS processes the personal data of employees on behalf of the
+        hrlance processes the personal data of employees on behalf of the
         employer that operates the tenant. The employer is the data fiduciary
         under the Digital Personal Data Protection Act, 2023; this platform is
         the processor that keeps that data, computes payroll from it and shows

@@ -1441,9 +1441,9 @@ export class PayrollService {
   /** The policy in force for a date: house defaults + stored company policy. */
   async getPayrollPolicy(context: TenantContext, onDate?: string): Promise<Record<string, unknown>> {
     const date = onDate ?? new Date().toISOString().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      throw new BadRequestException('onDate must be a YYYY-MM-DD date');
-    }
+    // Calendar-valid (not regex-only): month 13 or Feb 29 in a non-leap year is
+    // refused as 400 here rather than failing a SQL ::date cast as 500.
+    requireDate(date, 'onDate');
     const stored = await this.db.withTenant(context.tenantId, (client) =>
       loadTenantPolicyForDate(client, context.tenantId, date),
     );

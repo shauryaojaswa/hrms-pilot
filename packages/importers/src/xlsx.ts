@@ -28,19 +28,26 @@ import type { ImportResult } from './types.js';
  *   • an empty cell becomes an empty string.
  */
 export function cellToString(cell: unknown): string {
-  if (cell === null || cell === undefined) return '';
-  if (cell instanceof Date) {
-    const iso = cell.toISOString();
-    return iso.slice(0, 10);
+  // Total conversion: a malformed date or object cell never aborts a whole
+  // sheet read — it becomes '' and row-level validation reports it cleanly.
+  try {
+    if (cell === null || cell === undefined) return '';
+    if (cell instanceof Date) {
+      if (Number.isNaN(cell.getTime())) return '';
+      const iso = cell.toISOString();
+      return iso.slice(0, 10);
+    }
+    if (typeof cell === 'boolean') return cell ? 'true' : 'false';
+    if (typeof cell === 'number') {
+      if (!Number.isFinite(cell)) return '';
+      // Number#toString is the shortest representation that round-trips, so an
+      // integer amount stays an integer and a paise amount keeps both decimals.
+      return String(cell);
+    }
+    return String(cell).trim();
+  } catch {
+    return '';
   }
-  if (typeof cell === 'boolean') return cell ? 'true' : 'false';
-  if (typeof cell === 'number') {
-    if (!Number.isFinite(cell)) return '';
-    // Number#toString is the shortest representation that round-trips, so an
-    // integer amount stays an integer and a paise amount keeps both decimals.
-    return String(cell);
-  }
-  return String(cell).trim();
 }
 
 /** The rows of a sheet: the header row and the records under it. */
@@ -56,7 +63,14 @@ export function sheetToRecords(
     if (row.every((cell) => cellToString(cell) === '')) continue;
     const record: Record<string, string> = {};
     headers.forEach((header, index) => {
-      record[header] = cellToString(row[index]);
+      // Define an own data property: assigning record['__proto__'] hits the
+      // prototype accessor, silently dropping string values for that header.
+      Object.defineProperty(record, header, {
+        value: cellToString(row[index]),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     });
     records.push(record);
   }

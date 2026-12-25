@@ -107,7 +107,7 @@ export class BrandingService {
       );
       const current = row.rows[0];
       return {
-        tenantName: tenant.rows[0]?.name ?? 'HRMS',
+        tenantName: tenant.rows[0]?.name ?? 'hrlance',
         logo: current ? this.readLogo(current.value, current.recorded_at) : null,
       };
     });

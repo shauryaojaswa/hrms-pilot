@@ -17,7 +17,7 @@ interface Finding {
   missing?: string[];
 }
 
-const PERIOD_RE = /^\d{4}-\d{2}$/;
+const PERIOD_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 function calendarDays(start: string, end: string): string[] {
   const days: string[] = [];
@@ -48,8 +48,10 @@ export class ValidationService {
   ) {}
 
   async runReport(context: TenantContext, period: string): Promise<unknown> {
-    if (!PERIOD_RE.test(period ?? '')) {
-      throw new BadRequestException('period must be YYYY-MM');
+    const match = PERIOD_RE.exec(period ?? '');
+    const year = match ? Number(match[1]) : NaN;
+    if (!match || !Number.isInteger(year) || year < 1900 || year > 2100) {
+      throw new BadRequestException('period must be a valid YYYY-MM (months 01-12, years 1900-2100)');
     }
     const { start, end } = periodBounds(period);
 

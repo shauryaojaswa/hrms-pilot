@@ -39,7 +39,7 @@ const devanagari = localFont({
   preload: false,
 });
 
-const DEFAULT_SITE = 'https://d2fra7jilxrhj8.cloudfront.net';
+const DEFAULT_SITE = 'https://hrlance.in';
 
 /**
  * Where this deployment is being read from.
@@ -65,22 +65,22 @@ export async function generateMetadata(): Promise<Metadata> {
 
   return {
     metadataBase: new URL(SITE),
-    title: 'HRMS - payroll and HR for Indian SMEs',
+    title: 'hrlance - payroll and HR for Indian SMEs',
     description:
-      'Multi-tenant HRMS and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, LWF, bonus, gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail.',
-    applicationName: 'HRMS',
+      'hrlance is a multi-tenant HR and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, LWF, bonus, gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail.',
+    applicationName: 'hrlance',
     alternates: { canonical: '/' },
     openGraph: {
       type: 'website',
       url: SITE,
-      siteName: 'HRMS',
-      title: 'HRMS - payroll and HR for Indian SMEs',
+      siteName: 'hrlance',
+      title: 'hrlance - payroll and HR for Indian SMEs',
       description:
         'Statutory Indian payroll, payslips, attendance and leave for small and medium businesses. Tenant-scoped, with PostgreSQL row-level security.',
     },
     twitter: {
       card: 'summary',
-      title: 'HRMS - payroll and HR for Indian SMEs',
+      title: 'hrlance - payroll and HR for Indian SMEs',
       description: 'Statutory Indian payroll, payslips, attendance and leave.',
     },
     robots: { index: true, follow: true },
@@ -106,10 +106,10 @@ const jsonLd = (SITE: string) => ({
     {
       '@type': 'Organization',
       '@id': `${SITE}/#organization`,
-      name: 'HRMS',
+      name: 'hrlance',
       url: SITE,
       description:
-        'Builds a multi-tenant HRMS and payroll platform for Indian small and medium businesses.',
+        'Builds hrlance, a multi-tenant HR and payroll platform for Indian small and medium businesses.',
       address: { '@type': 'PostalAddress', addressCountry: 'IN' },
       contactPoint: {
         '@type': 'ContactPoint',
@@ -129,12 +129,12 @@ const jsonLd = (SITE: string) => ({
     {
       '@type': 'SoftwareApplication',
       '@id': `${SITE}/#software`,
-      name: 'HRMS Payroll',
+      name: 'hrlance',
       url: SITE,
       applicationCategory: 'BusinessApplication',
       operatingSystem: 'Web',
       description:
-        'Multi-tenant HRMS and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, labour welfare fund, bonus and gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail. Money is stored as integer paise and every tenant is separated by PostgreSQL row-level security.',
+        'hrlance is a multi-tenant HR and payroll platform for Indian small and medium businesses: statutory payroll (PF, ESI, professional tax, TDS, labour welfare fund, bonus and gratuity), payslips, attendance, leave, employee self-service, reconciliation and a hash-chained audit trail. Money is stored as integer paise and every tenant is separated by PostgreSQL row-level security.',
       offers: { '@type': 'Offer', price: '0', priceCurrency: 'INR', description: 'Pilot deployment.' },
       featureList: [
         'Statutory Indian payroll with maker-checker approval',

@@ -14,7 +14,7 @@ import { sessionState } from '@/lib/server-session';
  * The dashboard is a client component: its numbers come from the API with the
  * session cookie, so it cannot be rendered on the server. But the ENTRY page
  * can be - and it must be, because the first thing a visitor (or an agent)
- * sees is otherwise an empty shell that says "HRMS Loading".
+ * sees is otherwise an empty shell that says "hrlance Loading".
  *
  * So the server renders a static, honest description of the product with its
  * routes, and hands the dashboard to the client. A signed-in browser replaces
@@ -44,9 +44,9 @@ export default async function Home() {
               lineHeight: 1.6,
             }}
           >
-            <h1>HRMS - payroll and HR for Indian SMEs</h1>
+            <h1>hrlance - payroll and HR for Indian SMEs</h1>
             <p>
-              This is the tenant dashboard of HRMS, a multi-tenant payroll and HR
+              This is the tenant dashboard of hrlance, a multi-tenant payroll and HR
               platform for Indian small and medium businesses. It computes
               statutory Indian payroll - provident fund, employees' state
               insurance, professional tax, tax deducted at source, labour welfare
@@ -67,10 +67,10 @@ export default async function Home() {
 
   return (
     <main style={{ maxWidth: '52rem', margin: '0 auto', padding: '3rem 1.5rem', lineHeight: 1.6 }}>
-      <h1>HRMS - payroll and HR for Indian SMEs</h1>
+      <h1>hrlance - payroll and HR for Indian SMEs</h1>
 
       <p>
-        HRMS is a multi-tenant Human Resources Management System and payroll
+        hrlance is a multi-tenant Human Resources Management System and payroll
         platform for Indian small and medium businesses. It computes statutory
         Indian payroll - provident fund, employees’ state insurance,
         professional tax, tax deducted at source, labour welfare fund, bonus and

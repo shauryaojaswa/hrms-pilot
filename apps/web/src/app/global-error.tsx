@@ -57,7 +57,7 @@ export default function GlobalError({
         }}
       >
         <div style={{ maxWidth: '36rem', margin: '0 auto' }}>
-          <h1 style={{ fontSize: '1.25rem', margin: '0 0 0.5rem' }}>HRMS could not start this page</h1>
+          <h1 style={{ fontSize: '1.25rem', margin: '0 0 0.5rem' }}>hrlance could not start this page</h1>
           <p style={{ margin: '0 0 0.75rem', color: 'var(--muted)' }}>
             The application shell failed to render. Your data is intact - reload, or sign in again
             if the problem continues.

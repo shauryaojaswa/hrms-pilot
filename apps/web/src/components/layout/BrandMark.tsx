@@ -39,7 +39,7 @@ function Logomark() {
 
 export function BrandMark({ className, showName = true }: BrandMarkProps) {
   const branding = useBranding();
-  const name = branding.tenantName || 'HRMS';
+  const name = branding.tenantName || 'hrlance';
 
   if (branding.logoSrc) {
     return (

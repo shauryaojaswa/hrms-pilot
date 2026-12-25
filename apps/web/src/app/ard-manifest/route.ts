@@ -28,16 +28,16 @@ export function GET(request: NextRequest) {
   const entries = [
     {
       identifier: `urn:air:${publisher}:api:payroll-api`,
-      displayName: 'HRMS Payroll API',
+      displayName: 'hrlance Payroll API',
       type: 'api',
       description:
-        'The tenant-scoped REST API of the HRMS payroll platform: employees, salary versions, attendance, payroll runs, payslips, leave, reconciliation, compliance and the audit trail. Money is integer paise. Every request is resolved to one tenant from the signed session and PostgreSQL row-level security enforces the separation again at the data layer. Mutating calls accept an Idempotency-Key header.',
+        'The tenant-scoped REST API of the hrlance payroll platform: employees, salary versions, attendance, payroll runs, payslips, leave, reconciliation, compliance and the audit trail. Money is integer paise. Every request is resolved to one tenant from the signed session and PostgreSQL row-level security enforces the separation again at the data layer. Mutating calls accept an Idempotency-Key header.',
       mediaType: 'application/json',
       url: `${origin}/v1/`,
     },
     {
       identifier: `urn:air:${publisher}:web:payroll-web`,
-      displayName: 'HRMS Payroll Web App',
+      displayName: 'hrlance Payroll Web App',
       type: 'web',
       description:
         'The human-facing application: the dashboard, the employee master, the payroll run console, the payslip view, employee self-service, the manager view, the pre-flight check, the reconciliation workspace, the compliance calendar, the audit trail and the tenant admin screens.',
@@ -46,7 +46,7 @@ export function GET(request: NextRequest) {
     },
     {
       identifier: `urn:air:${publisher}:docs:agent-guide`,
-      displayName: 'HRMS Agent Guide (llms.txt)',
+      displayName: 'hrlance Agent Guide (llms.txt)',
       type: 'documentation',
       description:
         'Plain-text guide for AI agents: what the product does, when to use it, the API conventions, how access and tenancy work, and the links to the human pages.',
@@ -55,7 +55,7 @@ export function GET(request: NextRequest) {
     },
     {
       identifier: `urn:air:${publisher}:docs:agent-instructions`,
-      displayName: 'HRMS Agent Instructions (agents.md)',
+      displayName: 'hrlance Agent Instructions (agents.md)',
       type: 'documentation',
       description:
         'What an agent may and may not do against this deployment, and what it needs before it can act on a tenant.',
@@ -64,7 +64,7 @@ export function GET(request: NextRequest) {
     },
     {
       identifier: `urn:air:${publisher}:docs:api-contract`,
-      displayName: 'HRMS API Contract',
+      displayName: 'hrlance API Contract',
       type: 'documentation',
       description:
         'The frozen API contract the API and the web app are both built against: every endpoint, its request and response shape, its status codes and its error model.',
@@ -78,7 +78,7 @@ export function GET(request: NextRequest) {
       '@context': 'https://agenticresourcediscovery.org/spec/ard-spec/main/context.jsonld',
       version: '1.0.0',
       publisher: {
-        name: 'HRMS',
+        name: 'hrlance',
         homepage: origin,
         description:
           'Multi-tenant Human Resources Management System and payroll platform for Indian small and medium businesses.',

@@ -127,6 +127,28 @@ export function classifyRequest(path: unknown, method: unknown): string {
   return 'write';
 }
 
+/**
+ * Pool sizing for the single-statement rate-limit counter. Each check is one
+ * UPSERT round trip (~1-3 ms), so 4 connections serve thousands of checks per
+ * second per task without hoarding direct owner connections on RDS (where
+ * max_connections is only 79 on db.t4g.micro). A bounded checkout timeout
+ * makes overload fail closed with 503 inside count() rather than hang forever.
+ */
+export function rateLimitPoolOptions(
+  env: NodeJS.ProcessEnv = process.env,
+): { max: number; connectionTimeoutMillis: number } {
+  const raw = env.RATE_LIMIT_POOL_MAX;
+  if (raw === undefined || raw === '') return { max: 4, connectionTimeoutMillis: 5000 };
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`RATE_LIMIT_POOL_MAX must be an integer between 1 and 32 (got '${raw}')`);
+  }
+  const max = Number(raw);
+  if (!Number.isInteger(max) || max < 1 || max > 32) {
+    throw new Error(`RATE_LIMIT_POOL_MAX must be an integer between 1 and 32 (got '${raw}')`);
+  }
+  return { max, connectionTimeoutMillis: 5000 };
+}
+
 @Injectable()
 export class RateLimitService {
   /**
@@ -141,7 +163,7 @@ export class RateLimitService {
   constructor() {
     this.pool = new pg.Pool({
       connectionString: loadConfig().ownerDatabaseUrl,
-      max: 10,
+      ...rateLimitPoolOptions(process.env),
       application_name: 'hrms-api-ratelimit',
     });
   }

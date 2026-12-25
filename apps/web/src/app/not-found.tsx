@@ -20,7 +20,7 @@ export default function NotFound() {
       <h1 className="text-2xl font-semibold">404 - that address does not exist</h1>
 
       <p className="mt-3 max-w-[75ch] text-sm leading-relaxed">
-        The address you asked for is not a page of this product. HRMS is a
+        The address you asked for is not a page of this product. hrlance is a
         multi-tenant payroll and HR platform for Indian small and medium
         businesses; these are its routes, and everything else needs a signed-in
         session.

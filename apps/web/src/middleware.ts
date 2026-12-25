@@ -82,7 +82,7 @@ const MARKDOWN_404 = `# 404 - that address does not exist
 
 The address you asked for is not a page of this product.
 
-HRMS is a multi-tenant HRMS and payroll platform for Indian small and medium
+hrlance is a multi-tenant HR and payroll platform for Indian small and medium
 businesses. It computes statutory Indian payroll from each employee's salary
 structure and their attendance, produces payslips and statutory exports, and
 keeps every tenant's data separated with PostgreSQL row-level security.
