@@ -14,6 +14,8 @@ This folder contains a **safe, ready-to-run-later kit** to move the production s
   - Web bundle was built with `NEXT_PUBLIC_AUTH_MODE=jwt` and `NEXT_PUBLIC_API_BASE_URL=https://hrlance.in` (one canonical origin: web pages on `hrlance.in`, API on `hrlance.in/v1/*` and `hrlance.in/health*` via ALB path rules; `api.hrlance.in` also routes to API). `www.hrlance.in` 301-redirects to `https://hrlance.in`.
   - Site headings, title, metadata, logo fallback, public text files, and JSON-LD all say **`hrlance`**.
 
+> **New to using the hrlance HR/payroll website itself?** Read the plain-English, non-technical training guide with exact button names and click steps: **`docs/HRLANCE-USER-TRAINING-GUIDE.md`**.
+
 ---
 
 ## 1. Logging in with `amit@hrlance.in` (your email)
