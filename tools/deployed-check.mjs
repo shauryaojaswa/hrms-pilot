@@ -189,19 +189,64 @@ console.log('\n2. THE ORIGIN (the load balancer, with no edge in front)');
   if (!alb) {
     record('origin', 'the load balancer has a name', false, lb.err?.slice(0, 120) ?? 'none found');
   } else {
-    const viaAlb = await probe(`http://${alb}/health`);
-    let ok = false;
+    const viaAlbHttp = await probe(`http://${alb}/health`);
+    let httpOk = false;
     try {
-      ok = JSON.parse(viaAlb.preview).status === 'ok';
+      if (viaAlbHttp.status === 301) {
+        httpOk = (viaAlbHttp.headers.get('location') ?? '').startsWith('https:');
+      } else if (viaAlbHttp.status === 200) {
+        httpOk = JSON.parse(viaAlbHttp.preview).status === 'ok';
+      }
     } catch {
-      ok = false;
+      httpOk = false;
     }
     record(
       'origin',
-      'the API answers through the load balancer directly',
-      viaAlb.status === 200 && ok,
-      `HTTP ${viaAlb.status} via ${alb}`,
+      'the load balancer answers directly over HTTP (200 or 301 to HTTPS)',
+      httpOk,
+      `HTTP ${viaAlbHttp.status} via ${alb}`,
     );
+
+    // Direct ALB HTTPS origin with full TLS chain and hostname verification on:
+    // SNI and certificate CN/SAN checked against this host while lookup resolves
+    // the ALB's own IP addresses directly. Never disables certificate checks.
+    try {
+      const { default: https } = await import('node:https');
+      const { default: dnsMod } = await import('node:dns');
+      const ips = await new Promise((resolve, reject) =>
+        dnsMod.lookup(alb, { all: true }, (err, list) => (err ? reject(err) : resolve(list.map((x) => x.address)))),
+      );
+      const viaAlbTls = await new Promise((resolve, reject) => {
+        const req = https.get(
+          {
+            hostname: host,
+            path: '/health',
+            headers: { Host: host },
+            lookup: (_hn, opts, cb) => {
+              if (opts && opts.all) cb(null, ips.map((ip) => ({ address: ip, family: 4 })));
+              else cb(null, ips[0], 4);
+            },
+            timeout: 15000,
+          },
+          (res) => {
+            let body = '';
+            res.on('data', (d) => { body += d; });
+            res.on('end', () => resolve({ status: res.statusCode, body, authorized: Boolean(res.socket?.authorized) }));
+          },
+        );
+        req.on('timeout', () => req.destroy(new Error('ALB HTTPS timeout')));
+        req.on('error', reject);
+      });
+      const tlsOk = viaAlbTls.status === 200 && viaAlbTls.authorized === true && JSON.parse(viaAlbTls.body).status === 'ok';
+      record(
+        'origin',
+        'the API answers over verified HTTPS on the ALB origin for this host',
+        tlsOk,
+        `HTTPS ${viaAlbTls.status} tlsAuthorized=${viaAlbTls.authorized}`,
+      );
+    } catch (e) {
+      record('origin', 'the API answers over verified HTTPS on the ALB origin for this host', false, String(e?.message ?? e).slice(0, 120));
+    }
 
     const health = aws([
       'elbv2',
