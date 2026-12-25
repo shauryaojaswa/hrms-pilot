@@ -48,8 +48,8 @@ function monthlyValues(spec: {
 }
 
 describe('loss-of-pay arithmetic', () => {
-  it('prorates by (30 − 2·absent − half-days) ÷ 30', () => {
-    fc.assert(
+  it('prorates by (30 − 2·absent − half-days) ÷ 30', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const factor = new Decimal(r.factor);
@@ -66,8 +66,8 @@ describe('loss-of-pay arithmetic', () => {
     );
   });
 
-  it('rounds every prorated component to the paisa, and reconciles the sum exactly', () => {
-    fc.assert(
+  it('rounds every prorated component to the paisa, and reconciles the sum exactly', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const monthly = monthlyValues(spec);
@@ -115,8 +115,8 @@ describe('loss-of-pay arithmetic', () => {
     );
   });
 
-  it('reports the loss-of-pay impact as the exact total reduction it caused', () => {
-    fc.assert(
+  it('reports the loss-of-pay impact as the exact total reduction it caused', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const monthly = monthlyValues(spec);
@@ -134,8 +134,8 @@ describe('loss-of-pay arithmetic', () => {
     );
   });
 
-  it('loses nothing when there is no loss of pay', () => {
-    fc.assert(
+  it('loses nothing when there is no loss of pay', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(withoutLop(snapshotFrom(spec)));
         expect(r.factor).toBe('1');
@@ -146,8 +146,8 @@ describe('loss-of-pay arithmetic', () => {
     );
   });
 
-  it('never lets a loss of pay exceed the whole month', () => {
-    fc.assert(
+  it('never lets a loss of pay exceed the whole month', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         // The payable days can never exceed the days in the period.
@@ -160,8 +160,8 @@ describe('loss-of-pay arithmetic', () => {
 });
 
 describe('overtime arithmetic', () => {
-  it('pays (wages ÷ 26 ÷ 8 × multiplier × hours), rounded to the paisa', () => {
-    fc.assert(
+  it('pays (wages ÷ 26 ÷ 8 × multiplier × hours), rounded to the paisa', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         if (spec.otMinutes === 0) return;
         const r = runPayroll(snapshotFrom(spec));
@@ -180,8 +180,8 @@ describe('overtime arithmetic', () => {
     );
   });
 
-  it('pays a rate that does not depend on how many hours were worked', () => {
-    fc.assert(
+  it('pays a rate that does not depend on how many hours were worked', async () => {
+    await fc.assert(
       fc.property(
         snapshotSpecArb.map((spec) => ({ ...spec, otMinutes: spec.otMinutes })),
         (spec) => {
@@ -202,8 +202,8 @@ describe('overtime arithmetic', () => {
     );
   });
 
-  it('never pays more overtime than the statutory wages', () => {
-    fc.assert(
+  it('never pays more overtime than the statutory wages', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const ot = r.lines.find((l) => l.code === 'OVERTIME')?.amountPaise ?? 0n;
@@ -214,8 +214,8 @@ describe('overtime arithmetic', () => {
     );
   });
 
-  it('records the overtime hours it paid for', () => {
-    fc.assert(
+  it('records the overtime hours it paid for', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const otLine = r.lines.find((l) => l.code === 'OVERTIME');

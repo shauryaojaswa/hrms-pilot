@@ -221,8 +221,8 @@ function amountOf(result: PayrollResult, code: string): bigint {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: money is always an integer bigint', () => {
-  it('every line amount, total and hash input is a bigint — never a float', () => {
-    fc.assert(
+  it('every line amount, total and hash input is a bigint — never a float', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 1n, max: 8_000_000n }),
         fc.integer({ min: 0, max: 4 }),
@@ -254,8 +254,8 @@ describe('adversarial: money is always an integer bigint', () => {
     );
   });
 
-  it('net pay is exactly gross minus deductions — never one paisa off', () => {
-    fc.assert(
+  it('net pay is exactly gross minus deductions — never one paisa off', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 1n, max: 8_000_000n }),
         fc.integer({ min: 0, max: 4 }),
@@ -271,8 +271,8 @@ describe('adversarial: money is always an integer bigint', () => {
     );
   });
 
-  it('the reported totals are exactly the sum of the lines behind them', () => {
-    fc.assert(
+  it('the reported totals are exactly the sum of the lines behind them', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 1n, max: 8_000_000n }),
         fc.integer({ min: 0, max: 4 }),
@@ -304,7 +304,7 @@ describe('adversarial: money is always an integer bigint', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: the September 2026 PF ceiling split month', () => {
-  it('splits the month at 17 Sep and applies each ceiling to its own segment', () => {
+  it('splits the month at 17 Sep and applies each ceiling to its own segment', async () => {
     // ₹30,000 of wages, no LOP: 16 days at the ₹15,000 ceiling and 14 days
     // at the ₹25,000 ceiling.
     const result = compute(
@@ -343,8 +343,8 @@ describe('adversarial: the September 2026 PF ceiling split month', () => {
     expect(seg1 + seg2).toBeGreaterThan(flat);
   });
 
-  it('rounds each PF segment to a whole rupee, never to a fraction', () => {
-    fc.assert(
+  it('rounds each PF segment to a whole rupee, never to a fraction', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 100_000n, max: 9_000_000n }), (basic) => {
         const result = compute(
           makeSnapshot({ basicPaise: basic, epsEligible: false }),
@@ -359,7 +359,7 @@ describe('adversarial: the September 2026 PF ceiling split month', () => {
     );
   });
 
-  it('gives an above-ceiling employee no EPS and routes the whole employer share to EPF', () => {
+  it('gives an above-ceiling employee no EPS and routes the whole employer share to EPF', async () => {
     const result = compute(
       makeSnapshot({ basicPaise: 3_000_000n, epsEligible: false }),
       SEPT_2026,
@@ -377,8 +377,8 @@ describe('adversarial: the September 2026 PF ceiling split month', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: statutory thresholds', () => {
-  it('PF contributes on the ceiling, not on the whole wage, when the basis is CEILING', () => {
-    fc.assert(
+  it('PF contributes on the ceiling, not on the whole wage, when the basis is CEILING', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 100_000n, max: 9_000_000n }), (basic) => {
         const capped = compute(
           makeSnapshot({ basicPaise: basic, wageBasis: 'CEILING', epsEligible: false }),
@@ -404,8 +404,8 @@ describe('adversarial: statutory thresholds', () => {
     );
   });
 
-  it('ESI rounds each share UP to the next whole rupee', () => {
-    fc.assert(
+  it('ESI rounds each share UP to the next whole rupee', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 1_000_00n, max: 15_000_00n }), (basic) => {
         const result = compute(
           makeSnapshot({ basicPaise: basic, esiApplicable: true, pfApplicable: false }),
@@ -425,7 +425,7 @@ describe('adversarial: statutory thresholds', () => {
     );
   });
 
-  it('raises the ESI limit warning only above ₹21,000 of wages', () => {
+  it('raises the ESI limit warning only above ₹21,000 of wages', async () => {
     const at = compute(
       makeSnapshot({ basicPaise: 2_100_000n, esiApplicable: true, pfApplicable: false }),
       NOV_2026,
@@ -440,7 +440,7 @@ describe('adversarial: statutory thresholds', () => {
     expect(hasLimitWarning(over)).toBe(true);
   });
 
-  it('never deducts professional tax from an exempt employee', () => {
+  it('never deducts professional tax from an exempt employee', async () => {
     const exempt = compute(
       makeSnapshot({ basicPaise: 3_000_000n, ptExempt: true, pfApplicable: false }),
       NOV_2026,
@@ -454,7 +454,7 @@ describe('adversarial: statutory thresholds', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: negative net pay and the deduction cap', () => {
-  it('refuses to pay a negative net — it is a BLOCKER, not a silent negative wage', () => {
+  it('refuses to pay a negative net — it is a BLOCKER, not a silent negative wage', async () => {
     const result = compute(
       makeSnapshot({
         basicPaise: 100_000n,
@@ -469,7 +469,7 @@ describe('adversarial: negative net pay and the deduction cap', () => {
     expect(blocker!.severity).toBe('BLOCKER');
   });
 
-  it('a run with a negative net pay reports the employee as blocked', () => {
+  it('a run with a negative net pay reports the employee as blocked', async () => {
     const run = computePayrollRun(
       [
         {
@@ -491,7 +491,7 @@ describe('adversarial: negative net pay and the deduction cap', () => {
     expect(run.totalNetPaise).toBeLessThan(0n);
   });
 
-  it('flags deductions over the cap but never silently reduces the pay', () => {
+  it('flags deductions over the cap but never silently reduces the pay', async () => {
     const result = compute(
       makeSnapshot({
         basicPaise: 1_000_000n,
@@ -527,7 +527,7 @@ describe('adversarial: full-and-final settlement', () => {
   const computeSettlement = (snapshot: EmployeeSnapshot) =>
     compute(snapshot, NOV_2026, POLICY, 'FULL_AND_FINAL');
 
-  it('pays gratuity as wages × 15 ÷ 26 × completed years', () => {
+  it('pays gratuity as wages × 15 ÷ 26 × completed years', async () => {
     const result = computeSettlement(settlementSnapshot());
     // lastDrawnWages = the full monthly wages (basic ₹3,000). The engine
     // rounds the result to the PAISE (fromDecimal HALF_UP), so the reference
@@ -536,13 +536,13 @@ describe('adversarial: full-and-final settlement', () => {
     expect(amountOf(result, 'GRATUITY')).toBe(expected);
   });
 
-  it('rounds the completed years UP at exactly half a year, per the rule', () => {
+  it('rounds the completed years UP at exactly half a year, per the rule', async () => {
     const half = computeSettlement(settlementSnapshot({ yearsOfService: '5.5' }));
     const full = computeSettlement(settlementSnapshot({ yearsOfService: '6' }));
     expect(amountOf(half, 'GRATUITY')).toBe(amountOf(full, 'GRATUITY'));
   });
 
-  it('pays leave encashment and notice pay on the same wage base', () => {
+  it('pays leave encashment and notice pay on the same wage base', async () => {
     const result = computeSettlement(settlementSnapshot());
     // leave encashment = wages / 30 × 15 days (the policy's fixed divisor).
     const leave = (300_000n * 15n) / 30n;
@@ -551,7 +551,7 @@ describe('adversarial: full-and-final settlement', () => {
     expect(amountOf(result, 'NOTICE_PAY')).toBe(notice);
   });
 
-  it('raises a WARNING (never a silent zero) when the settlement data is missing', () => {
+  it('raises a WARNING (never a silent zero) when the settlement data is missing', async () => {
     const result = computeSettlement(
       makeSnapshot({
         basicPaise: 300_000n,
@@ -572,8 +572,8 @@ describe('adversarial: full-and-final settlement', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: determinism', () => {
-  it('the same facts always produce byte-identical money and hashes', () => {
-    fc.assert(
+  it('the same facts always produce byte-identical money and hashes', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 100_000n, max: 6_000_000n }), fc.integer({ min: 0, max: 3 }), (basic, absent) => {
         const snapshot = makeSnapshot({ basicPaise: basic, absentDays: absent });
         const a = compute(snapshot);
@@ -586,7 +586,7 @@ describe('adversarial: determinism', () => {
     );
   });
 
-  it('a run hash does not depend on the order the employees were processed in', () => {
+  it('a run hash does not depend on the order the employees were processed in', async () => {
     const inputs = [
       { code: 'E1', basic: 1_000_000n },
       { code: 'E2', basic: 2_000_000n },
@@ -631,8 +631,8 @@ describe('adversarial: determinism', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: statutory rounding references', () => {
-  it('the engine\'s rupee rounding agrees with the integer reference', () => {
-    fc.assert(
+  it('the engine\'s rupee rounding agrees with the integer reference', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: -50_000_000n, max: 50_000_000n }), (amount) => {
         const direct = refRoundToRupeeHalfUp(amount);
         const viaDecimal = fromDecimal(
@@ -645,8 +645,8 @@ describe('adversarial: statutory rounding references', () => {
     );
   });
 
-  it('the engine\'s ₹10 rounding agrees with the integer reference', () => {
-    fc.assert(
+  it('the engine\'s ₹10 rounding agrees with the integer reference', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: -50_000_000n, max: 50_000_000n }), (amount) => {
         const direct = refRoundToTenRupeesHalfUp(amount);
         const viaDecimal = fromDecimal(
@@ -665,8 +665,8 @@ describe('adversarial: statutory rounding references', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('adversarial: money survives JSON serialisation', () => {
-  it('bigint paise round-trip through JSON.stringify/parse as exact strings', () => {
-    fc.assert(
+  it('bigint paise round-trip through JSON.stringify/parse as exact strings', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: -10_000_000_000n, max: 10_000_000_000n }), (amount) => {
         const encoded = JSON.stringify({ amount }, (_k, v) =>
           typeof v === 'bigint' ? v.toString() : v,
@@ -681,7 +681,7 @@ describe('adversarial: money survives JSON serialisation', () => {
     );
   });
 
-  it('a paise amount above 2^53 cannot be represented as a JS number at all', () => {
+  it('a paise amount above 2^53 cannot be represented as a JS number at all', async () => {
     const huge = 9_007_199_254_740_993n; // 2^53 + 1
     const asNumber = Number(huge);
     expect(BigInt(asNumber)).not.toBe(huge);

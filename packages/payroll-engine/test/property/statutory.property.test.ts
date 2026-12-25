@@ -58,8 +58,8 @@ const RUNS = 500;
 const NOVEMBER = { from: '2026-11-01', to: '2026-11-30' };
 
 describe('provident fund', () => {
-  it('contributes 12% of the contribution wage, rounded to the nearest rupee', () => {
-    fc.assert(
+  it('contributes 12% of the contribution wage, rounded to the nearest rupee', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 8_000_000n }),
         fc.constantFrom('CEILING', 'ACTUAL'),
@@ -84,7 +84,7 @@ describe('provident fund', () => {
     );
   });
 
-  it('caps the contribution wage at the ceiling, to the paisa', () => {
+  it('caps the contribution wage at the ceiling, to the paisa', async () => {
     const ceiling = PF_2026.payload.wageCeilingPaise;
     const at = computePf({
       applicable: true,
@@ -114,7 +114,7 @@ describe('provident fund', () => {
     expect(at.employeePaise).toBe(300_000n);
   });
 
-  it('splits the September 2026 month across both wage ceilings', () => {
+  it('splits the September 2026 month across both wage ceilings', async () => {
     // 1–16 September: ₹15,000 ceiling. 17–30 September: ₹25,000 ceiling.
     const segments = [
       { from: '2026-09-01', to: '2026-09-16', wagesPaise: paise(1_600_000), pack: PF_PRE_2026 },
@@ -134,8 +134,8 @@ describe('provident fund', () => {
     expect(expected).toBe(180_000n + 216_000n);
   });
 
-  it('gives EPS 8.33% of the EPS-capped wages, never more than the employer share', () => {
-    fc.assert(
+  it('gives EPS 8.33% of the EPS-capped wages, never more than the employer share', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 8_000_000n }), fc.boolean(), (wages, epsEligible) => {
         const result = computePf({
           applicable: true,
@@ -162,8 +162,8 @@ describe('provident fund', () => {
     );
   });
 
-  it('charges EDLI 0.5% of the EDLI-capped wages, rounded to the nearest rupee', () => {
-    fc.assert(
+  it('charges EDLI 0.5% of the EDLI-capped wages, rounded to the nearest rupee', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 8_000_000n }), (wages) => {
         const result = computePf({
           applicable: true,
@@ -180,8 +180,8 @@ describe('provident fund', () => {
     );
   });
 
-  it('contributes nothing when the employee is not covered', () => {
-    fc.assert(
+  it('contributes nothing when the employee is not covered', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 8_000_000n }), (wages) => {
         const result = computePf({
           applicable: false,
@@ -200,8 +200,8 @@ describe('provident fund', () => {
 });
 
 describe('employees state insurance', () => {
-  it('charges 0.75% to the employee and 3.25% to the employer, each rounded UP to the rupee', () => {
-    fc.assert(
+  it('charges 0.75% to the employee and 3.25% to the employer, each rounded UP to the rupee', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 5_000_000n }), (wages) => {
         const result = computeEsi({
           applicable: true,
@@ -219,7 +219,7 @@ describe('employees state insurance', () => {
     );
   });
 
-  it('ends coverage at exactly ₹21,000 of wages', () => {
+  it('ends coverage at exactly ₹21,000 of wages', async () => {
     const limit = ESI_PACK.payload.wageLimitPaise;
     const at = computeEsi({
       applicable: true,
@@ -235,7 +235,7 @@ describe('employees state insurance', () => {
     expect(at.employeePaise).toBe(15_800n);
   });
 
-  it('charges nothing when the employee is not covered', () => {
+  it('charges nothing when the employee is not covered', async () => {
     const result = computeEsi({
       applicable: false,
       segments: [{ ...NOVEMBER, wagesPaise: paise(1_000_000), pack: ESI_PACK }],
@@ -247,8 +247,8 @@ describe('employees state insurance', () => {
 });
 
 describe('income tax', () => {
-  it('rounds the annual tax to the nearest ten rupees (s.516 ITA 2025)', () => {
-    fc.assert(
+  it('rounds the annual tax to the nearest ten rupees (s.516 ITA 2025)', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 600_000_000n }),
         fc.constantFrom('NEW', 'OLD'),
@@ -268,8 +268,8 @@ describe('income tax', () => {
     );
   });
 
-  it('never taxes more as the taxable income rises', () => {
-    fc.assert(
+  it('never taxes more as the taxable income rises', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 500_000_000n }),
         fc.constantFrom('NEW', 'OLD'),
@@ -292,7 +292,7 @@ describe('income tax', () => {
     );
   });
 
-  it('applies the rebate AT the threshold and stops one paise above it', () => {
+  it('applies the rebate AT the threshold and stops one paise above it', async () => {
     const threshold = TDS_PACK.payload.regimes.NEW.rebate!.thresholdPaise;
     const at = computeAnnualTax({
       regime: 'NEW',
@@ -313,7 +313,7 @@ describe('income tax', () => {
     expect(above.taxAfterReliefPaise).toBe(1n);
   });
 
-  it('computes the new-regime slab tax to the paisa', () => {
+  it('computes the new-regime slab tax to the paisa', async () => {
     // ₹6,00,000: the whole ₹2,00,000 above ₹4,00,000 at 5%.
     const sixLakh = computeAnnualTax({
       regime: 'NEW',
@@ -337,7 +337,7 @@ describe('income tax', () => {
     expect(thirteenLakh.totalTaxPaise).toBe(7_800_000n); // + 4% cess
   });
 
-  it('deducts a whole number of rupees, and never a negative amount, every month', () => {
+  it('deducts a whole number of rupees, and never a negative amount, every month', async () => {
     const inputArb = fc.record({
       regime: fc.constantFrom('NEW', 'OLD'),
       monthsElapsedBefore: fc.integer({ min: 0, max: 11 }),
@@ -352,7 +352,7 @@ describe('income tax', () => {
       annualClaims: fc.constant({}),
       annualEmployerNpsPaise: fc.bigInt({ min: 0n, max: 5_000_000n }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(
         inputArb,
         fc.bigInt({ min: 0n, max: 5_000_000n }),
@@ -377,8 +377,8 @@ describe('income tax', () => {
 });
 
 describe('deductions that exceed earnings', () => {
-  it('raises a BLOCKER and never silently reduces the deduction', () => {
-    fc.assert(
+  it('raises a BLOCKER and never silently reduces the deduction', async () => {
+    await fc.assert(
       fc.property(snapshotArb, fc.bigInt({ min: 1n, max: 100_000_000n }), (snapshot, emi) => {
         const withLoan = {
           ...snapshot,

@@ -15,6 +15,22 @@ const nextConfig = {
       },
     ];
   },
+  // Baseline browser security headers on every route (verified on live web via
+  // OWASP-style header probe: HSTS, nosniff, clickjacking protection and referrer policy).
+  // CSP is intentionally NOT set to a breaking policy without nonces.
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

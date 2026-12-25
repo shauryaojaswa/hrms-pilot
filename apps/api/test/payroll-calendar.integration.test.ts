@@ -147,6 +147,61 @@ describe("the company's payroll cycle", () => {
     expect(early.status, JSON.stringify(early.json)).toBe(400);
   });
 
+  it('accepts a floor-shifted first window whose payrollStartDate falls in the next calendar month (no payroll_cycles rows)', async () => {
+    // Own tenant + user keep this test independent of the per-tenant+user
+    // payroll_run rate-limit bucket (10/min) shared by other cases in this file.
+    const savedTenant = tenantId;
+    const savedUser = userId;
+    const savedEmployee = employeeId;
+    const extraTenant = (
+      await owner.query(`SELECT provision_tenant($1) AS id`, [`it_calendar_floor_${Date.now()}`])
+    ).rows[0].id;
+    try {
+      tenantId = extraTenant;
+      userId = testUserId(extraTenant, 1);
+      const entityId = (
+        await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1, 'Floor Ltd') RETURNING id`, [tenantId])
+      ).rows[0].id;
+      const locationId = (
+        await owner.query(
+          `INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1, $2, 'Pune', 'MH') RETURNING id`,
+          [tenantId, entityId],
+        )
+      ).rows[0].id;
+      employeeId = (
+        await owner.query(
+          `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+           VALUES ($1, 'FLR-1', 'Floor Employee', '1990-01-01', 'MALE', '2020-01-01', $2) RETURNING id`,
+          [tenantId, locationId],
+        )
+      ).rows[0].id;
+
+      // Natural Nov anchor-20 frame is 2026-11-20..2026-12-19; floor 2026-12-05
+      // shortens it to 2026-12-05..2026-12-19 (periodStart in Dec, frame month Nov).
+      // provision_tenant creates no payroll_cycles rows -> periodFromCycles is null.
+      await setCalendar({
+        cycle: { kind: 'ANCHOR_DAY', anchorDay: 20 },
+        payrollStartDate: '2026-12-05',
+      });
+      const range = expectedPeriodRange(
+        { cycle: { kind: 'ANCHOR_DAY', anchorDay: 20 }, payrollStartDate: '2026-12-05' },
+        '2026-11-01',
+      );
+      expect(range).toEqual({ periodStart: '2026-12-05', periodEnd: '2026-12-19' });
+      const res = await run(range.periodStart, range.periodEnd);
+      expect(res.status, JSON.stringify(res.json)).toBe(201);
+
+      // Wrong start inside that same frame must still be refused with 400.
+      const wrong = await run('2026-12-06', '2026-12-19');
+      expect(wrong.status, JSON.stringify(wrong.json)).toBe(400);
+    } finally {
+      tenantId = savedTenant;
+      userId = savedUser;
+      employeeId = savedEmployee;
+      await owner.query(`SELECT purge_tenant($1)`, [extraTenant]);
+    }
+  });
+
   it('refuses a period that ends before the payroll start date', async () => {
     await setCalendar({
       cycle: { kind: 'CALENDAR_MONTH' },

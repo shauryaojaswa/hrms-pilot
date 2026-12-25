@@ -42,8 +42,8 @@ const decimalAmountArb = fc
 const paiseArb = fc.bigInt({ min: 0n, max: 100_000_000_000n }).map((n) => paise(n));
 
 describe('money properties', () => {
-  it('parses a rupee string into paise exactly, with no float anywhere', () => {
-    fc.assert(
+  it('parses a rupee string into paise exactly, with no float anywhere', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 10_000_000 }),
         fc.integer({ min: 0, max: 99 }),
@@ -60,8 +60,8 @@ describe('money properties', () => {
     );
   });
 
-  it('round-trips every paise amount through its rupee string', () => {
-    fc.assert(
+  it('round-trips every paise amount through its rupee string', async () => {
+    await fc.assert(
       fc.property(paiseArb, (amount) => {
         const text = paiseToRupeeString(amount);
         expect(rupeesToPaise(text)).toBe(amount);
@@ -73,8 +73,8 @@ describe('money properties', () => {
     );
   });
 
-  it('rounds a half-paisa away from zero, and never below the exact value', () => {
-    fc.assert(
+  it('rounds a half-paisa away from zero, and never below the exact value', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 10_000_000 }), (whole) => {
         const exact = new Decimal(whole);
         const half = exact.plus('0.5');
@@ -92,8 +92,8 @@ describe('money properties', () => {
     );
   });
 
-  it('rounds to a rupee without double-rounding', () => {
-    fc.assert(
+  it('rounds to a rupee without double-rounding', async () => {
+    await fc.assert(
       fc.property(decimalAmountArb, (amount) => {
         const direct = roundDecimalToRupee(amount);
         // The direct route: round to the rupee in one step.
@@ -113,8 +113,8 @@ describe('money properties', () => {
     );
   });
 
-  it('rounds to a whole rupee or a whole ten rupees, never to anything else', () => {
-    fc.assert(
+  it('rounds to a whole rupee or a whole ten rupees, never to anything else', async () => {
+    await fc.assert(
       fc.property(paiseArb, (amount) => {
         expect(roundToRupee(amount) % 100n).toBe(0n);
         expect(roundToTenRupees(amount) % 1000n).toBe(0n);
@@ -130,8 +130,8 @@ describe('money properties', () => {
     );
   });
 
-  it('sums money exactly, whatever order it arrives in', () => {
-    fc.assert(
+  it('sums money exactly, whatever order it arrives in', async () => {
+    await fc.assert(
       fc.property(fc.array(fc.bigInt({ min: -1_000_000_000n, max: 1_000_000_000n }), { maxLength: 40 }), (amounts) => {
         const forwards = sum(amounts.map((a) => paise(a)));
         const backwards = sum([...amounts].reverse().map((a) => paise(a)));
@@ -146,8 +146,8 @@ describe('money properties', () => {
     );
   });
 
-  it('refuses to build money out of a fractional number', () => {
-    fc.assert(
+  it('refuses to build money out of a fractional number', async () => {
+    await fc.assert(
       fc.property(fc.double({ min: 0.01, max: 1000, noNaN: true }), (value) => {
         // Whatever the double, `paise()` must not silently truncate it.
         const truncated = Math.trunc(value);
@@ -165,8 +165,8 @@ describe('money properties', () => {
     );
   });
 
-  it('refuses a JS number as a rate, so a float can never become a rate', () => {
-    fc.assert(
+  it('refuses a JS number as a rate, so a float can never become a rate', async () => {
+    await fc.assert(
       fc.property(fc.double({ min: 0.0001, max: 2, noNaN: true }), (rate) => {
         // @ts-expect-error — the type forbids numbers; the runtime guard backs it up.
         expect(() => mulRate(paise(100_00), rate)).toThrow(MoneyError);
@@ -178,11 +178,11 @@ describe('money properties', () => {
     );
   });
 
-  it('keeps a rate multiplication in Decimal, never in a float', () => {
+  it('keeps a rate multiplication in Decimal, never in a float', async () => {
     const rateStringArb = fc
       .tuple(fc.integer({ min: 0, max: 1000 }), fc.integer({ min: 0, max: 9999 }))
       .map(([whole, frac]) => `${whole}.${frac.toString().padStart(4, '0')}`);
-    fc.assert(
+    await fc.assert(
       fc.property(paiseArb, rateStringArb, (amount, rate) => {
         const result = mulRate(paise(amount), rate);
         expect(result).toBeInstanceOf(Decimal);
@@ -193,8 +193,8 @@ describe('money properties', () => {
     );
   });
 
-  it('keeps exactness through a long division chain', () => {
-    fc.assert(
+  it('keeps exactness through a long division chain', async () => {
+    await fc.assert(
       fc.property(fc.bigInt({ min: 1n, max: 1_000_000n }), (divisor) => {
         const amount = paise(100_000n);
         const third = toDecimal(amount).div(divisor.toString());

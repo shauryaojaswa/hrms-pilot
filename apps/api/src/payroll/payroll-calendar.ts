@@ -98,10 +98,30 @@ export function periodProblem(calendar: PayrollCalendar, requested: PeriodRange)
       `payroll start date ${payrollStartDate}`
     );
   }
-  const expected = expectedPeriodRange(calendar, requested.periodStart);
-  if (expected.periodStart === requested.periodStart && expected.periodEnd === requested.periodEnd) {
+  // `expectedPeriodRange` takes a frame's month start (1st of month), and a
+  // payrollStartDate floor can roll a frame's periodStart into the NEXT calendar
+  // month (e.g. anchor 20 Nov frame 2026-11-20..2026-12-19 with floor 2026-12-05
+  // becomes 2026-12-05..2026-12-19). Recomputing from requested.periodStart would
+  // then look up December's frame and reject the calendar's own shortened first
+  // window. Match by exact (periodStart, periodEnd) identity against the current
+  // and preceding month frame candidates (the at most one-month shift a floor
+  // can produce); floor refusal above still guards periods ending before floor.
+  const y = Number(requested.periodStart.slice(0, 4));
+  const m = Number(requested.periodStart.slice(5, 7));
+  const curMonthStart = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-01`;
+  const prevY = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevMonthStart = `${String(prevY).padStart(4, '0')}-${String(prevM).padStart(2, '0')}-01`;
+  const currentExpected = expectedPeriodRange(calendar, curMonthStart);
+  const previousExpected = expectedPeriodRange(calendar, prevMonthStart);
+  if (
+    [currentExpected, previousExpected].some(
+      (range) => range.periodStart === requested.periodStart && range.periodEnd === requested.periodEnd,
+    )
+  ) {
     return null;
   }
+  const expected = currentExpected;
   const cycle = calendar.cycle ?? { kind: 'CALENDAR_MONTH', anchorDay: null };
   const described =
     cycle.kind === 'ANCHOR_DAY' && cycle.anchorDay !== null

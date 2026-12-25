@@ -47,8 +47,8 @@ function lineAmount(result: PayrollResult, code: string): bigint {
 }
 
 describe('engine property invariants (fast-check)', () => {
-  it('totals reconcile exactly, in paise', () => {
-    fc.assert(
+  it('totals reconcile exactly, in paise', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         const earnSum = r.lines
@@ -69,8 +69,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('is deterministic: the same snapshot gives the same hashes and the same lines', () => {
-    fc.assert(
+  it('is deterministic: the same snapshot gives the same hashes and the same lines', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r1 = runPayroll(snapshot);
         const r2 = runPayroll(snapshot);
@@ -85,8 +85,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('never turns money into a float', () => {
-    fc.assert(
+  it('never turns money into a float', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         for (const l of r.lines) {
@@ -102,8 +102,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('never produces a negative earning, deduction or employer contribution', () => {
-    fc.assert(
+  it('never produces a negative earning, deduction or employer contribution', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         for (const l of r.lines) {
@@ -116,8 +116,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('gives every line a trace with a rule', () => {
-    fc.assert(
+  it('gives every line a trace with a rule', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         for (const l of r.lines) {
@@ -129,8 +129,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('records every rule-pack version that was applied', () => {
-    fc.assert(
+  it('records every rule-pack version that was applied', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         for (const k of ['WAGES', 'TDS', 'PT', 'LWF', 'PF', 'ESI', 'GRATUITY', 'BONUS']) {
@@ -141,8 +141,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('pays overtime only when there was overtime, and pays more than zero when there was', () => {
-    fc.assert(
+  it('pays overtime only when there was overtime, and pays more than zero when there was', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         const otLine = r.lines.find((l) => l.code === 'OVERTIME');
@@ -157,8 +157,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('contributes exactly 12% of the contribution wage, rounded to the nearest rupee', () => {
-    fc.assert(
+  it('contributes exactly 12% of the contribution wage, rounded to the nearest rupee', async () => {
+    await fc.assert(
       fc.property(snapshotSpecArb, (spec) => {
         const r = runPayroll(snapshotFrom(spec));
         const pfEmp = lineAmount(r, 'PF_EMPLOYEE');
@@ -184,8 +184,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('never lets loss of pay increase gross pay or statutory wages', () => {
-    fc.assert(
+  it('never lets loss of pay increase gross pay or statutory wages', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const withLop = runPayroll(snapshot);
         const noLop = runPayroll(withoutLop(snapshot));
@@ -196,8 +196,8 @@ describe('engine property invariants (fast-check)', () => {
     );
   });
 
-  it('raises a BLOCKER whenever net pay would go negative', () => {
-    fc.assert(
+  it('raises a BLOCKER whenever net pay would go negative', async () => {
+    await fc.assert(
       fc.property(snapshotArb, (snapshot) => {
         const r = runPayroll(snapshot);
         if (r.netPaise < 0n) {
@@ -212,7 +212,7 @@ describe('engine property invariants (fast-check)', () => {
 });
 
 describe('the property generator itself', () => {
-  it('keeps the November period, the policy and the salary structure fixed', () => {
+  it('keeps the November period, the policy and the salary structure fixed', async () => {
     expect(PERIOD.periodStart).toBe('2026-11-01');
     expect(PERIOD.periodEnd).toBe('2026-11-30');
     expect(POLICY.lopDivisor).toBe(30);
