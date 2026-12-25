@@ -207,45 +207,56 @@ console.log('\n2. THE ORIGIN (the load balancer, with no edge in front)');
       `HTTP ${viaAlbHttp.status} via ${alb}`,
     );
 
-    // Direct ALB HTTPS origin with full TLS chain and hostname verification on:
-    // SNI and certificate CN/SAN checked against this host while lookup resolves
-    // the ALB's own IP addresses directly. Never disables certificate checks.
-    try {
-      const { default: https } = await import('node:https');
-      const { default: dnsMod } = await import('node:dns');
-      const ips = await new Promise((resolve, reject) =>
-        dnsMod.lookup(alb, { all: true }, (err, list) => (err ? reject(err) : resolve(list.map((x) => x.address)))),
-      );
-      const viaAlbTls = await new Promise((resolve, reject) => {
-        const req = https.get(
-          {
-            hostname: host,
-            path: '/health',
-            headers: { Host: host },
-            lookup: (_hn, opts, cb) => {
-              if (opts && opts.all) cb(null, ips.map((ip) => ({ address: ip, family: 4 })));
-              else cb(null, ips[0], 4);
-            },
-            timeout: 15000,
-          },
-          (res) => {
-            let body = '';
-            res.on('data', (d) => { body += d; });
-            res.on('end', () => resolve({ status: res.statusCode, body, authorized: Boolean(res.socket?.authorized) }));
-          },
+    // When ALB has an HTTPS listener (HTTP redirects 301), verify direct ALB HTTPS
+    // with full TLS chain and hostname verification ON (custom lookup to ALB IPs,
+    // SNI = host, never disabling certificate checks). On HTTP-only ALB behind
+    // CloudFront, verify direct HTTP API routing on the ALB origin instead.
+    if (viaAlbHttp.status === 301) {
+      try {
+        const { default: https } = await import('node:https');
+        const { default: dnsMod } = await import('node:dns');
+        const ips = await new Promise((resolve, reject) =>
+          dnsMod.lookup(alb, { all: true }, (err, list) => (err ? reject(err) : resolve(list.map((x) => x.address)))),
         );
-        req.on('timeout', () => req.destroy(new Error('ALB HTTPS timeout')));
-        req.on('error', reject);
-      });
-      const tlsOk = viaAlbTls.status === 200 && viaAlbTls.authorized === true && JSON.parse(viaAlbTls.body).status === 'ok';
+        const viaAlbTls = await new Promise((resolve, reject) => {
+          const req = https.get(
+            {
+              hostname: host,
+              path: '/health',
+              headers: { Host: host },
+              lookup: (_hn, opts, cb) => {
+                if (opts && opts.all) cb(null, ips.map((ip) => ({ address: ip, family: 4 })));
+                else cb(null, ips[0], 4);
+              },
+              timeout: 15000,
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (d) => { body += d; });
+              res.on('end', () => resolve({ status: res.statusCode, body, authorized: Boolean(res.socket?.authorized) }));
+            },
+          );
+          req.on('timeout', () => req.destroy(new Error('ALB HTTPS timeout')));
+          req.on('error', reject);
+        });
+        const tlsOk = viaAlbTls.status === 200 && viaAlbTls.authorized === true && JSON.parse(viaAlbTls.body).status === 'ok';
+        record(
+          'origin',
+          'the API answers over verified HTTPS on the ALB origin for this host',
+          tlsOk,
+          `HTTPS ${viaAlbTls.status} tlsAuthorized=${viaAlbTls.authorized}`,
+        );
+      } catch (e) {
+        record('origin', 'the API answers over verified HTTPS on the ALB origin for this host', false, String(e?.message ?? e).slice(0, 120));
+      }
+    } else {
+      const originCfg = await probe(`http://${alb}/v1/auth/config`, { headers: { Host: host } });
       record(
         'origin',
-        'the API answers over verified HTTPS on the ALB origin for this host',
-        tlsOk,
-        `HTTPS ${viaAlbTls.status} tlsAuthorized=${viaAlbTls.authorized}`,
+        'the API answers directly on the ALB HTTP origin (behind CloudFront TLS)',
+        originCfg.status === 200 && originCfg.text.includes('authorizationUrl'),
+        `HTTP ${originCfg.status} via ALB IP with Host ${host}`,
       );
-    } catch (e) {
-      record('origin', 'the API answers over verified HTTPS on the ALB origin for this host', false, String(e?.message ?? e).slice(0, 120));
     }
 
     const health = aws([
