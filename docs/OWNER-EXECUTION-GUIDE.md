@@ -6,6 +6,8 @@
 
 **Live deployment base URL:** `https://d2fra7jilxrhj8.cloudfront.net`
 
+**Your domain `hrlance.in` and brand `hrlance` (prepared, cutover run later by you):** site branding `hrlance` is built into CI-verified images on commit `9624f22`, and the Route 53 zone, ACM SSL certificate, and mirrored Google Workspace mail records (`amit@hrlance.in` mail stays intact) are already created on AWS. Live cutover has **not** run yet and prod stays on the URL above until you run it. Full `amit@hrlance.in` login steps, the 4 Route 53 nameservers, and the one-command runner are in **`tools/domain-cutover/README.md`**. Do not share your registrar/Google password or reset links with anyone — type them only on the official site in your browser.
+
 ---
 
 ## 1. What your 12 attached files actually are

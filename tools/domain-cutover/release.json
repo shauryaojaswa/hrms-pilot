@@ -1,0 +1,23 @@
+{
+  "brand": "hrlance",
+  "canonicalOrigin": "https://hrlance.in",
+  "verifiedCommitSha": "9624f22302da9b083bffd4709e22fcadfe9036ae",
+  "ciRunId": 51820134607,
+  "ciJobsSucceeded": "15/15",
+  "route53ZoneId": "Z075989228NA7GUEYHLU1",
+  "route53Nameservers": [
+    "ns-1302.awsdns-34.org",
+    "ns-18.awsdns-02.com",
+    "ns-1985.awsdns-56.co.uk",
+    "ns-710.awsdns-24.net"
+  ],
+  "acmCertificateArn": "arn:aws:acm:ap-south-1:932432120879:certificate/561ad451-9d61-4c67-8c19-a316ad7b94cc",
+  "expectedMailMx": [
+    { "priority": 1, "host": "aspmx.l.google.com" },
+    { "priority": 5, "host": "alt1.aspmx.l.google.com" },
+    { "priority": 5, "host": "alt2.aspmx.l.google.com" },
+    { "priority": 10, "host": "alt3.aspmx.l.google.com" },
+    { "priority": 10, "host": "alt4.aspmx.l.google.com" }
+  ],
+  "expectedSpf": "v=spf1 include:_spf.google.com ~all"
+}
