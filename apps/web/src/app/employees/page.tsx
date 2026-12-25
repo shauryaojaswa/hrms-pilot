@@ -199,12 +199,13 @@ export default function EmployeesPage() {
     const codes = Array.from(
       new Set(
         inviteCodesText
-          .split(/[\\n,]+/)
+          // Newlines (LF or CRLF) and commas separate codes; never letters like 'n'.
+          .split(/[\r\n,]+/)
           .map((part) => part.trim())
           .filter(Boolean),
       ),
     );
-    // dedupe case-sensitively is already Set; but Set is case-sensitive by default.
+    // Deduplicate exact codes while preserving first-seen order.
     if (codes.length === 0) {
       setInviteError('Enter at least one employee code.');
       return;
