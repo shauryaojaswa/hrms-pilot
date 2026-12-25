@@ -312,18 +312,28 @@ console.log('\n3. THE SERVICES (ECS)');
       '--output',
       'text',
     ]);
-    const lines = (subs.out ?? '')
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    record(
-      'alerts',
-      'the alerts topic has a subscriber somebody will read',
-      lines.length > 0,
-      lines.length > 0
-        ? `${lines.length} subscriber(s)`
-        : 'NO SUBSCRIBER - an alarm would fire into a void. Set alarm_email in envs/prod.tfvars',
-    );
+    if (subs.code !== 0) {
+      // An API/auth failure is NOT "no subscribers" — say what actually failed.
+      record(
+        'alerts',
+        'the alerts topic subscriptions could be listed',
+        false,
+        `aws list-subscriptions-by-topic failed (exit ${subs.code}): ${(subs.err ?? '').slice(0, 120)}`,
+      );
+    } else {
+      const lines = (subs.out ?? '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      record(
+        'alerts',
+        'the alerts topic has a subscriber somebody will read',
+        lines.length > 0,
+        lines.length > 0
+          ? `${lines.length} subscriber(s)`
+          : 'NO SUBSCRIBER - an alarm would fire into a void. Set alarm_email in envs/prod.tfvars',
+      );
+    }
   }
 }
 

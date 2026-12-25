@@ -3,25 +3,34 @@ name: Deploy infrastructure
 # The infrastructure of a payroll system is not changed by a push. It is
 # changed by a plan a human read, and applied by a human who approved it.
 #
-#   plan   - runs on every push to main, and writes the plan as an artifact.
-#            Nothing is changed.
-#   apply  - runs only from the `production` GitHub Environment, which must
-#            have a required reviewer. That reviewer IS the approval gate.
+#   plan   - manual workflow_dispatch only, inside the `production`
+#            environment, writes the plan as an artifact and changes nothing.
+#   apply  - manual workflow_dispatch with apply=true, re-runs after plan
+#            inside the `production` environment (reviewer gate applies again).
+#
+# Why there is NO push trigger here:
+#   - Every push touching infra/** already gets offline Terraform fmt/validate,
+#     squawk migration lint, DB/RLS verify and semgrep/gitleaks in `CI` (ci.yml).
+#   - The infra IAM role trust policy requires OIDC sub
+#     `...:environment:production` (infra/terraform/oidc.tf), and the
+#     `production` environment has a required reviewer. Running plan on push
+#     without `environment:` fails OIDC AssumeRole; running it WITH
+#     `environment: production` on push leaves every infra push hanging on a
+#     reviewer prompt and failing on unconfigured push vars. Manual dispatch
+#     keeps push CI green and preserves the human reviewer gate 100%.
 #
 # The role it assumes is NOT the image-push role: this job can replace the
 # database, the keys and the secrets, so it is a separate, environment-gated
 # grant (see infra/terraform/oidc.tf).
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'infra/**'
-      - '.github/workflows/deploy-infra.yml'
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Environment to plan (apply only happens in the gated one)'
+        description: 'Terraform tfvars environment (only prod is configured in GitHub vars/secrets)'
+        type: choice
+        options:
+          - prod
         required: true
         default: 'prod'
       apply:
@@ -48,6 +57,10 @@ jobs:
   plan:
     name: Plan (no changes)
     runs-on: ubuntu-latest
+    # Both plan and apply run inside the reviewer-gated environment because
+    # github_deploy_infra trusts ONLY sub ending `environment:production`.
+    environment:
+      name: production
     outputs:
       exitcode: ${{ steps.plan.outputs.exitcode }}
     steps:

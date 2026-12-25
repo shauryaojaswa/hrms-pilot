@@ -19,6 +19,16 @@ resource "aws_ecr_repository" "api" {
   }
 }
 
+# Why three rules instead of "last 10 images":
+# Each Docker build push uploads one tagged manifest list plus TWO untagged
+# child/attestation manifests. A single `tagStatus = "any", countNumber = 10`
+# rule counts those untagged manifests against the 10, leaving only ~3 tagged
+# images and letting ECR's daily sweep expire `db-tools-*` or `v1-*` tags that
+# production task definitions still reference (observed live on 25 Dec when
+# `db-tools-20261224-69e3704` vanished from ECR and db-tools tasks failed with
+# CannotPullContainerError). Protect deploy prefixes in their own rule, cap
+# untagged manifests separately and keep last 20 CI SHA tags for rollback.
+
 resource "aws_ecr_lifecycle_policy" "api" {
   repository = aws_ecr_repository.api.name
 
@@ -26,16 +36,42 @@ resource "aws_ecr_lifecycle_policy" "api" {
     rules = [
       {
         rulePriority = 1
-        description  = "Keep only the last 10 images"
+        description  = "Keep at most 5 untagged manifests per repository"
         selection = {
-          tagStatus   = "any"
+          tagStatus   = "untagged"
           countType   = "imageCountMoreThan"
-          countNumber = 10
+          countNumber = 5
         }
         action = {
           type = "expire"
         }
-      }
+      },
+      {
+        rulePriority = 2
+        description  = "Keep last 20 v1-* and db-tools-* deployment tags (never evicted by CI SHA pushes)"
+        selection = {
+          tagStatus     = "tagged"
+          tagPrefixList = ["v1-", "db-tools-"]
+          countType     = "imageCountMoreThan"
+          countNumber   = 20
+        }
+        action = {
+          type = "expire"
+        }
+      },
+      {
+        rulePriority = 3
+        description  = "Keep last 20 other tagged images (CI full-SHA tags)"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["*"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 20
+        }
+        action = {
+          type = "expire"
+        }
+      },
     ]
   })
 }
@@ -60,16 +96,42 @@ resource "aws_ecr_lifecycle_policy" "web" {
     rules = [
       {
         rulePriority = 1
-        description  = "Keep only the last 10 images"
+        description  = "Keep at most 5 untagged manifests per repository"
         selection = {
-          tagStatus   = "any"
+          tagStatus   = "untagged"
           countType   = "imageCountMoreThan"
-          countNumber = 10
+          countNumber = 5
         }
         action = {
           type = "expire"
         }
-      }
+      },
+      {
+        rulePriority = 2
+        description  = "Keep last 20 v1-* deployment tags (never evicted by CI SHA pushes)"
+        selection = {
+          tagStatus     = "tagged"
+          tagPrefixList = ["v1-"]
+          countType     = "imageCountMoreThan"
+          countNumber   = 20
+        }
+        action = {
+          type = "expire"
+        }
+      },
+      {
+        rulePriority = 3
+        description  = "Keep last 20 other tagged images (CI full-SHA tags)"
+        selection = {
+          tagStatus      = "tagged"
+          tagPatternList = ["*"]
+          countType      = "imageCountMoreThan"
+          countNumber    = 20
+        }
+        action = {
+          type = "expire"
+        }
+      },
     ]
   })
 }
