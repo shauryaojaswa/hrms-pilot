@@ -464,6 +464,84 @@ export default function CompaniesPage() {
                     action={<Button variant="secondary" size="sm" onClick={() => setQuery('')}>Clear search</Button>}
                   />
                 ) : (
+                  <>
+                  {/* Mobile (<768px): clean stacked cards so company name, status and action button are never clipped */}
+                  <ul className="space-y-3 md:hidden" aria-label="Companies on mobile">
+                    {visibleCompanies.map((company) => {
+                      const isCurrent = company.tenantId === page.current;
+                      const label = company.tenantName || 'Unnamed company';
+                      return (
+                        <li key={company.tenantId} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                          <div className="flex items-start gap-3">
+                            <span
+                              aria-hidden
+                              className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[var(--info-bg)] text-xs font-semibold text-[var(--info-text)]"
+                            >
+                              {initialsOf(label)}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="font-medium break-words text-[var(--text)]">{label}</p>
+                              {isCurrent ? (
+                                <span className="mt-1.5 inline-block"><StatusBadge status="ACTIVE" label="Current" /></span>
+                              ) : null}
+                              {company.createdAt ? (
+                                <p className="mt-1 text-xs text-[var(--muted)]">
+                                  Added {formatDateTime(company.createdAt).split(',')[0]}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <dl className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-[var(--background)] p-2.5 text-xs">
+                            <div>
+                              <dt className="text-[var(--muted)]">Headcount</dt>
+                              <dd className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--text)]">
+                                {(company.headcount ?? 0).toLocaleString('en-IN')}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-[var(--muted)]">Last payroll run</dt>
+                              <dd className="mt-1">
+                                {company.lastRunStatus ? (
+                                  <StatusBadge status={company.lastRunStatus} />
+                                ) : (
+                                  <span className="text-[var(--muted)]">No payroll run yet</span>
+                                )}
+                              </dd>
+                            </div>
+                          </dl>
+                          {company.lastRunAt ? (
+                            <p className="mt-1.5 text-xs text-[var(--muted)]">{formatDateTime(company.lastRunAt)}</p>
+                          ) : null}
+
+                          <div className="mt-3">
+                            {isCurrent ? (
+                              <Link
+                                href="/"
+                                className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                              >
+                                Open dashboard
+                              </Link>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                className="min-h-[44px] w-full justify-center"
+                                loading={switchingId === company.tenantId}
+                                disabled={switchingId !== null}
+                                onClick={() => void enterCompany(company.tenantId)}
+                              >
+                                Switch to
+                              </Button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {/* Tablet / desktop (>=768px): full table */}
+                  <div className="hidden md:block">
                   <Table label="Companies you administer">
                     <THead>
                       <TR>
@@ -544,6 +622,8 @@ export default function CompaniesPage() {
                       })}
                     </TBody>
                   </Table>
+                  </div>
+                  </>
                 )}
               </>
             )}

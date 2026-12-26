@@ -157,10 +157,20 @@ test.describe('Redesigned /companies operator screen', () => {
     await mountCompanies(mp, mState);
     await mp.goto('/companies');
     await expect(mp.getByRole('heading', { name: 'Your companies' })).toBeVisible();
-    await expect(mp.getByRole('table').getByText('Sharma Textiles Pvt Ltd')).toBeVisible();
+    const mobileCards = mp.getByRole('list', { name: 'Companies on mobile' });
+    await expect(mobileCards.getByText('Sharma Textiles Pvt Ltd')).toBeVisible();
+    // Every mobile card shows its action button without horizontal scrolling (44px tap target)
+    const mobileSwitch = mobileCards.getByRole('button', { name: 'Switch to', exact: true }).first();
+    await expect(mobileSwitch).toBeVisible();
+    const btnBox = await mobileSwitch.boundingBox();
+    expect(btnBox).not.toBeNull();
+    expect(btnBox!.x + btnBox!.width).toBeLessThanOrEqual(390);
+    expect(btnBox!.height).toBeGreaterThanOrEqual(44);
     const overflow = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(1);
     await mp.screenshot({ path: 'test-results/companies-mobile.png', fullPage: true });
+    const mobileAxe = await new AxeBuilder({ page: mp }).analyze();
+    expect(mobileAxe.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
     await mobileCtx.close();
   });
 

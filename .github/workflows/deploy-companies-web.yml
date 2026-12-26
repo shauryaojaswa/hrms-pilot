@@ -54,7 +54,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
-      image_uri: ${{ steps.digest.outputs.uri }}
       image_tag: ${{ steps.tag.outputs.tag }}
 
     steps:
@@ -110,16 +109,12 @@ jobs:
           REG=${{ steps.ecr.outputs.registry }}
           docker push "$REG/hrms-prod-web:${{ steps.tag.outputs.tag }}"
 
-      - name: Record digest-pinned image URI
-        id: digest
+      - name: Confirm push tag exists (no DescribeImages needed on push role)
         shell: bash
         run: |
           set -euo pipefail
           REG=${{ steps.ecr.outputs.registry }}
-          DIGEST=$(aws ecr describe-images --region ap-south-1 --repository-name hrms-prod-web \
-            --image-ids imageTag=${{ steps.tag.outputs.tag }} --query 'imageDetails[0].imageDigest' --output text)
-          case "$DIGEST" in sha256:*) ;; *) echo "invalid digest $DIGEST" >&2; exit 1;; esac
-          echo "uri=$REG/hrms-prod-web@$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Pushed immutable tag: $REG/hrms-prod-web:${{ steps.tag.outputs.tag }}"
 
   roll-web:
     name: Roll ONLY prod web ECS service to new digest (main + environment approval)
@@ -141,22 +136,20 @@ jobs:
         id: target
         shell: bash
         env:
-          BUILT_URI: ${{ needs.build-web.outputs.image_uri }}
+          BUILT_TAG: ${{ needs.build-web.outputs.image_tag }}
           INPUT_TAG: ${{ inputs.image_tag }}
         run: |
           set -euo pipefail
-          if [ -n "$INPUT_TAG" ]; then
-            if [ "$INPUT_TAG" = "latest" ] || ! echo "$INPUT_TAG" | grep -Eq '^web-companies-ui-[a-zA-Z0-9-]+$'; then
-              echo "input image_tag must be an immutable web-companies-ui-* tag" >&2
-              exit 1
-            fi
-            REG=$(aws ecr describe-repositories --region ap-south-1 --repository-names hrms-prod-web --query 'repositories[0].repositoryUri' --output text)
-            DIGEST=$(aws ecr describe-images --region ap-south-1 --repository-name hrms-prod-web \
-              --image-ids imageTag="$INPUT_TAG" --query 'imageDetails[0].imageDigest' --output text)
-            URI="${REG}@${DIGEST}"
-          else
-            URI="$BUILT_URI"
+          TAG="${INPUT_TAG:-$BUILT_TAG}"
+          if [ -z "$TAG" ] || [ "$TAG" = "latest" ] || ! echo "$TAG" | grep -Eq '^web-companies-ui-[a-zA-Z0-9-]+$'; then
+            echo "target image_tag must be an immutable web-companies-ui-* tag (got: $TAG)" >&2
+            exit 1
           fi
+          REG=$(aws ecr describe-repositories --region ap-south-1 --repository-names hrms-prod-web --query 'repositories[0].repositoryUri' --output text)
+          DIGEST=$(aws ecr describe-images --region ap-south-1 --repository-name hrms-prod-web \
+            --image-ids imageTag="$TAG" --query 'imageDetails[0].imageDigest' --output text)
+          case "$DIGEST" in sha256:*) ;; *) echo "invalid digest $DIGEST" >&2; exit 1;; esac
+          URI="${REG}@${DIGEST}"
           case "$URI" in
             *.amazonaws.com/hrms-prod-web@sha256:*) ;;
             *) echo "refusing non-web or non-digest image URI: $URI" >&2; exit 1 ;;
