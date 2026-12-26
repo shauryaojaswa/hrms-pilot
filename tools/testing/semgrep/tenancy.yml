@@ -92,6 +92,15 @@ rules:
         # transaction-scoped tenant context (WorkerDatabase.withTenant). It
         # sets the context transaction-locally, exactly as the API does.
         - apps/worker/src/main.ts
+        # Single-MVCC-snapshot (REPEATABLE READ) tenant transaction helper shared by
+        # the worker and runner tests. Narrowly scoped to THIS helper file only: it
+        # validates tenantId as a strict UUID, opens BEGIN ... COMMIT/ROLLBACK on one
+        # acquired connection, sets set_config('app.tenant_id', $1, true) and resets
+        # app.employee_id with transaction-local true before running fn, and always
+        # releases/ends the connection in finally. REPEATABLE READ must be the first
+        # statement after BEGIN on Postgres, so it cannot reuse a wrapper that runs
+        # set_config before setting the isolation level.
+        - packages/payroll-runner/src/tenant-snapshot-tx.ts
         # Tests and tools set the context deliberately to PROVE the isolation.
         - '**/test/**'
         - '**/*.test.ts'
