@@ -248,7 +248,20 @@ export class HttpExceptionFilter implements ExceptionFilter {
           ? mapping.message
           : error.message ?? 'request could not be processed';
     const code = mapping !== null ? mapping.code : codeFor(error, status);
-    const body = { statusCode: status, error: message, code };
+    const body: Record<string, unknown> =
+      error.name === 'StatutoryExportValidationError' && status === HttpStatus.BAD_REQUEST
+        ? {
+            statusCode: status,
+            code:
+              typeof error.code === 'string' && !isSqlState(error)
+                ? error.code
+                : 'STATUTORY_EXPORT_VALIDATION_FAILED',
+            message: maskTwelveDigitRuns(message),
+            error: maskTwelveDigitRuns(message),
+            issues: sanitizeExportIssues((error as unknown as { issues?: unknown }).issues),
+            warnings: sanitizeExportIssues((error as unknown as { warnings?: unknown }).warnings),
+          }
+        : { statusCode: status, error: message, code };
     if (request) request.logMessage = message;
 
     if (mapping?.retryAfterSeconds !== undefined) {
@@ -280,10 +293,31 @@ export class HttpExceptionFilter implements ExceptionFilter {
   }
 }
 
+function maskTwelveDigitRuns(text: string): string {
+  return text.replace(/\d{12}/g, (d) => '******' + d.slice(-4));
+}
+
+function sanitizeExportIssues(raw: unknown): Array<{ employeeCode: string; code: string; message: string }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ employeeCode: string; code: string; message: string }> = [];
+  for (const item of raw.slice(0, 200)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.code !== 'string') continue;
+    out.push({
+      employeeCode: typeof rec.employeeCode === 'string' ? maskTwelveDigitRuns(rec.employeeCode) : '',
+      code: rec.code.slice(0, 80),
+      message: typeof rec.message === 'string' ? maskTwelveDigitRuns(rec.message).slice(0, 300) : '',
+    });
+  }
+  return out;
+}
+
 function statusFor(error: ErrorLike & { code?: string }): number {
   switch (error.name) {
     case 'ValidationError':
     case 'PayrollInputError':
+    case 'StatutoryExportValidationError':
       return HttpStatus.BAD_REQUEST;
     case 'UnauthorizedError':
       return HttpStatus.UNAUTHORIZED;

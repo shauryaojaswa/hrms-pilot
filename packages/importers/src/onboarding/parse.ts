@@ -935,7 +935,7 @@ function columnHasData(sheet: WorkbookSheet, headerRow: number, columnIndex: num
 }
 
 /** Is this row nothing but instructions for the person filling the file? */
-function isInstructionRow(texts: string[]): boolean {
+export function isInstructionRow(texts: string[]): boolean {
   let filled = false;
   for (const text of texts) {
     if (text === '') continue;

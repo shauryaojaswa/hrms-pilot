@@ -40,7 +40,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { normalizeHeader, parseMoneyCell, parseSpreadsheetDate, readWorkbook } from '@hrms/importers';
+import { isInstructionRow, isRepeatedHeaderRow, normalizeHeader, parseMoneyCell, parseSpreadsheetDate, readWorkbook } from '@hrms/importers';
 import type { WorkbookCell, WorkbookSheet } from '@hrms/importers';
 import type { ComponentDef, ExemptionKind, WageCharacter } from '@hrms/payroll-engine';
 import type pg from 'pg';
@@ -298,10 +298,44 @@ export class SalaryImportsService {
       const employeeByCode = new Map(employees.rows.map((row) => [row.employee_code, row]));
       const policy = await loadTenantPolicyForDate(client, context.tenantId, mappings.validFrom!);
 
-      // A code that appears twice in the file is a decision for a person:
+      // Template instruction/footer rows ("Value", "Y/N", "*Create Componant")
+      // and repeated header rows are NOT salary rows — skip them with a warning
+      // instead of staging bogus REJECT rows (CODE_MISSING / EMPLOYEE_NOT_FOUND),
+      // while keeping exact 1-based sheet row numbers on real salary rows.
+      const issues: SalaryIssue[] = [];
+      const headerRawCells = (sheet.rows[layout.headerIndex] ?? []).map((cell) => cell.raw);
+      const nonInstructionRows: Array<{ cells: WorkbookCell[]; rowNumber: number }> = [];
+      for (let offset = 0; offset < dataRows.length; offset += 1) {
+        const cells = dataRows[offset] ?? [];
+        const rowNumber = layout.headerIndex + 2 + offset;
+        if (cells.every((cell) => cell.text === '')) continue;
+        if (isRepeatedHeaderRow(cells.map((cell) => cell.raw), headerRawCells)) {
+          issues.push({
+            sheet: sheet.name,
+            row: rowNumber,
+            column: null,
+            code: 'REPEATED_HEADER_ROW',
+            message: 'Repeated header row skipped — it is not a salary row.',
+          });
+          continue;
+        }
+        if (isInstructionRow(cells.map((cell) => cell.text))) {
+          issues.push({
+            sheet: sheet.name,
+            row: rowNumber,
+            column: null,
+            code: 'ROW_SKIPPED_INSTRUCTION',
+            message: 'Template instruction or footer row skipped — it is not a salary row.',
+          });
+          continue;
+        }
+        nonInstructionRows.push({ cells, rowNumber });
+      }
+
+      // A code that appears twice in the real salary rows is a decision for a person:
       // both rows are kept and both are reported, never "the last one wins".
       const codeCounts = new Map<string, number>();
-      for (const cells of dataRows) {
+      for (const { cells } of nonInstructionRows) {
         const code = cellText(cells[layout.codeColumn]).trim();
         if (code) codeCounts.set(code, (codeCounts.get(code) ?? 0) + 1);
       }
@@ -311,19 +345,18 @@ export class SalaryImportsService {
 
       const matchedEmployeeIds = [
         ...new Set(
-          dataRows
-            .map((cells) => employeeByCode.get(cellText(cells[layout.codeColumn]).trim())?.id)
+          nonInstructionRows
+            .map(({ cells }) => employeeByCode.get(cellText(cells[layout.codeColumn]).trim())?.id)
             .filter((id): id is string => typeof id === 'string'),
         ),
       ];
       const latestVersions = await this.latestVersions(client, context.tenantId, matchedEmployeeIds);
 
       const staged: StagedRow[] = [];
-      const issues: SalaryIssue[] = [];
-      dataRows.forEach((cells, index) => {
+      nonInstructionRows.forEach(({ cells, rowNumber }) => {
         const result = stageRow({
           sheetName: sheet.name,
-          rowNumber: layout.headerIndex + index + 2, // 1-based, and the header is a row
+          rowNumber,
           cells,
           layout,
           employeeByCode,
@@ -339,7 +372,6 @@ export class SalaryImportsService {
           if (fiCol !== null && result.row.outcome !== 'REJECT') {
             const parsedFi = parseMoneyCell(cells[fiCol]?.raw ?? null);
             if (parsedFi.status !== 'EMPTY') {
-              const rowNumber = layout.headerIndex + index + 2;
               const fiMeta = result.row.employeeCode
                 ? employeeByCode.get(result.row.employeeCode)
                 : undefined;

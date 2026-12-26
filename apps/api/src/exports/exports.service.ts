@@ -383,15 +383,28 @@ export class ExportsService {
     } else if (runId !== null) {
       // Derive from the run's validated ECR rows — exact whole-rupee fingerprint columns.
       const run = await this.loadRun(context, runId);
-      const built = buildReEcrExport(run, {
-        returnType: 'REGULAR',
-        priorApprovedRecords: [],
-        approvedRegularExists: false,
-        otherReturnInProcess: false,
-        paymentProcessInitialized: false,
-      });
-      const { parseEcrContentToFingerprints } = await import('./re-ecr-builder.js');
-      fingerprints = parseEcrContentToFingerprints(built.file.content).map((p) => ({ uan: p.uan, fingerprintFields: p.fingerprintFields }));
+      try {
+        const built = buildReEcrExport(run, {
+          returnType: 'REGULAR',
+          priorApprovedRecords: [],
+          approvedRegularExists: false,
+          otherReturnInProcess: false,
+          paymentProcessInitialized: false,
+        });
+        const { parseEcrContentToFingerprints } = await import('./re-ecr-builder.js');
+        fingerprints = parseEcrContentToFingerprints(built.file.content).map((p) => ({ uan: p.uan, fingerprintFields: p.fingerprintFields }));
+      } catch (err) {
+        if (err instanceof StatutoryExportValidationError) {
+          throw new BadRequestException({
+            statusCode: 400,
+            code: err.code,
+            message: err.message,
+            issues: err.issues,
+            warnings: err.warnings,
+          });
+        }
+        throw err;
+      }
     } else {
       throw new BadRequestException('provide either runId (to snapshot this run ECR) or memberFingerprints');
     }

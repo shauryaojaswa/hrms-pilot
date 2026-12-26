@@ -319,6 +319,8 @@ export class EmployeeImportsService {
         }
       }
       const seen = new Set<string>();
+      const firstCreateByUan = new Set<string>();
+      const firstCreateByPan = new Set<string>();
 
       for (const sheet of effective.sheets) {
         for (const row of sheet.rows) {
@@ -333,7 +335,43 @@ export class EmployeeImportsService {
             seen,
             autoCodeImport,
           );
-          staged.push(result.row);
+          let outRow = result.row;
+          const hasParserDuplicateIssue = row.issues.some((iss) => iss.code.startsWith('DUPLICATE_'));
+          if (!hasParserDuplicateIssue && outRow.outcome === 'CREATE') {
+            // Two distinct employee codes sharing one UAN (or PAN) in the same
+            // workbook must not both auto-CREATE — even when names match so the
+            // parser's different-names rule stayed silent. Two active employees
+            // with one UAN pass payroll and then hard-fail ECR on filing day.
+            if (row.uan && firstCreateByUan.has(row.uan)) {
+              outRow = { ...outRow, outcome: 'NEEDS_DECISION', reason: 'DUPLICATE_UAN' };
+              issues.push({
+                severity: 'warning',
+                code: 'DUPLICATE_UAN',
+                sheet: sheet.name,
+                row: row.row,
+                column: null,
+                field: 'uan',
+                message: 'UAN is shared with another employee code in this workbook — held for a decision instead of creating two employees with one UAN.',
+              });
+            } else if (row.uan) {
+              firstCreateByUan.add(row.uan);
+            }
+            if (row.pan && firstCreateByPan.has(row.pan) && outRow.outcome === 'CREATE') {
+              outRow = { ...outRow, outcome: 'NEEDS_DECISION', reason: 'DUPLICATE_PAN_IN_FILE' };
+              issues.push({
+                severity: 'warning',
+                code: 'DUPLICATE_PAN',
+                sheet: sheet.name,
+                row: row.row,
+                column: null,
+                field: 'pan',
+                message: 'PAN is shared with another employee code in this workbook — held for a decision instead of creating two employees with one PAN.',
+              });
+            } else if (row.pan && outRow.outcome === 'CREATE') {
+              firstCreateByPan.add(row.pan);
+            }
+          }
+          staged.push(outRow);
           if (result.aadhaarIssue) issues.push(result.aadhaarIssue);
         }
       }
@@ -583,14 +621,56 @@ export class EmployeeImportsService {
     if (!row.fullName) {
       return { row: { ...base, outcome: 'REJECT', reason: 'NAME_MISSING', data: {} }, aadhaarIssue: null };
     }
+    const employmentType = mapping.employmentType ?? row.employmentTypeHint ?? 'REGULAR';
+    // Full staged payload (identifiers encrypted, never clear text) built on
+    // demand so NEEDS_DECISION duplicate-identifier rows carry complete data:
+    // without it, LINK_TO_EXISTING failed with ROW_DATA_INCOMPLETE_CANNOT_APPLY
+    // and operators could only SKIP a UAN-sharing row, never link it.
+    const buildPayloadData = (aadhaar?: { last4: string | null; hmac: string | null }): Record<string, unknown> => ({
+      employeeCode: row.employeeCode,
+      fullName: row.fullName,
+      fatherName: row.fatherName,
+      dateOfBirth: row.dateOfBirth,
+      gender: row.gender,
+      dateOfJoining: row.dateOfJoining,
+      dateOfExit: row.dateOfExit,
+      mobile: row.mobile,
+      email: row.email,
+      locationId: mapping.locationId,
+      employmentType,
+      pan: encrypt(row.pan),
+      uan: encrypt(row.uan),
+      esicNumber: encrypt(row.esicNumber),
+      pfAccountNumber: encrypt(row.pfAccountNumber),
+      bankAccountNumber: encrypt(row.bankAccountNumber),
+      ifsc: row.ifsc,
+      bankName: row.bankName,
+      address: buildAddress(row),
+      designation: row.designation,
+      qualification: row.qualification,
+      aadhaarLast4: aadhaar ? aadhaar.last4 : (row.aadhaar ? scanAadhaar(row.aadhaar).last4 : null),
+      aadhaarHmac: aadhaar ? aadhaar.hmac : (row.aadhaar ? scanAadhaar(row.aadhaar).hmac : null),
+      apprentice: {
+        contractNumber: row.contractNumber,
+        studentId: row.studentId,
+        stipendPaise: row.stipendPaise,
+      },
+    });
+
     // A UAN, PF account or ESIC number shared by two rows with different
     // names is a decision, never a merge (the parser reported it on both).
     const duplicateIdentifier = row.issues.find((issue) =>
       issue.code.startsWith('DUPLICATE_'),
     );
     if (duplicateIdentifier) {
+      const data = buildPayloadData();
+      const candCode =
+        (row.uan && existing.byUan.get(row.uan)) ||
+        (row.pan && existing.byPan.get(row.pan)) ||
+        null;
+      const candidateEmployeeId = candCode ? existing.byCode.get(candCode)?.id ?? null : null;
       return {
-        row: { ...base, outcome: 'NEEDS_DECISION', reason: duplicateIdentifier.code, data: {} },
+        row: { ...base, outcome: 'NEEDS_DECISION', reason: duplicateIdentifier.code, data: { ...data, candidateEmployeeId } },
         aadhaarIssue: null,
       };
     }
@@ -640,37 +720,7 @@ export class EmployeeImportsService {
       return { row: { ...base, outcome: 'REJECT', reason: 'EMAIL_INVALID', data: {} }, aadhaarIssue };
     }
 
-    const employmentType = mapping.employmentType ?? row.employmentTypeHint ?? 'REGULAR';
-    const data: Record<string, unknown> = {
-      employeeCode: row.employeeCode,
-      fullName: row.fullName,
-      fatherName: row.fatherName,
-      dateOfBirth: row.dateOfBirth,
-      gender: row.gender,
-      dateOfJoining: row.dateOfJoining,
-      dateOfExit: row.dateOfExit,
-      mobile: row.mobile,
-      email: row.email,
-      locationId: mapping.locationId,
-      employmentType,
-      pan: encrypt(row.pan),
-      uan: encrypt(row.uan),
-      esicNumber: encrypt(row.esicNumber),
-      pfAccountNumber: encrypt(row.pfAccountNumber),
-      bankAccountNumber: encrypt(row.bankAccountNumber),
-      ifsc: row.ifsc,
-      bankName: row.bankName,
-      address: buildAddress(row),
-      designation: row.designation,
-      qualification: row.qualification,
-      aadhaarLast4,
-      aadhaarHmac,
-      apprentice: {
-        contractNumber: row.contractNumber,
-        studentId: row.studentId,
-        stipendPaise: row.stipendPaise,
-      },
-    };
+    const data: Record<string, unknown> = buildPayloadData({ last4: aadhaarLast4, hmac: aadhaarHmac });
 
     const before = existing.byCode.get(row.employeeCode);
     if (!before) {
@@ -1052,6 +1102,33 @@ export class EmployeeImportsService {
           if (d.action === 'LINK_TO_EXISTING' && !found.has(d.employeeId!)) {
             throw new BadRequestException('TARGET_EMPLOYEE_NOT_FOUND');
           }
+        }
+      }
+
+      // Never let resolve produce two final CREATE rows carrying one UAN:
+      // that would defer the collision to ECR export day instead of fixing it.
+      if (decisions.some((d) => d.action === 'CREATE_NEW')) {
+        const createNewKeys = new Set(
+          decisions.filter((d) => d.action === 'CREATE_NEW').map((d) => d.sheet + '\u0000' + d.row),
+        );
+        const batchAll = await client.query<{ sheet_name: string; sheet_row: number; outcome: string; data: any }>(
+          'SELECT sheet_name, sheet_row, outcome, data FROM employee_import_rows WHERE tenant_id = $1 AND batch_id = $2',
+          [context.tenantId, importId],
+        );
+        const uanUse = new Map<string, number>();
+        for (const br of batchAll.rows) {
+          const key = br.sheet_name + '\u0000' + br.sheet_row;
+          const isCreateAfter = createNewKeys.has(key) || br.outcome === 'CREATE';
+          if (!isCreateAfter) continue;
+          const uan = br.data?.uan ? decryptIdentifierSafe(br.data.uan) : null;
+          if (uan) uanUse.set(uan, (uanUse.get(uan) ?? 0) + 1);
+        }
+        if ([...uanUse.values()].some((n) => n > 1)) {
+          throw new BadRequestException({
+            statusCode: 400,
+            code: 'DUPLICATE_UAN_CANNOT_CREATE_TWO_MEMBERS',
+            message: 'Two rows resolved to create would share the same UAN — link or skip one of them instead.',
+          });
         }
       }
 
