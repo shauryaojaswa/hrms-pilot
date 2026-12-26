@@ -1,0 +1,105 @@
+name: Companies UI hotfix verification
+
+# Branch-scoped CI for the /companies UI hotfix ONLY.
+# Never deploys anything. Triggers on push to fix/companies-ui-hotfix so it
+# runs without the workflow existing on main.
+
+on:
+  push:
+    branches:
+      - fix/companies-ui-hotfix
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companies-ui-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-and-unit:
+    name: Web typecheck + SessionRequired unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Web typecheck
+        run: npm run typecheck:web
+
+      - name: E2E typecheck
+        run: npm run typecheck:e2e
+
+      - name: SessionRequired unit tests
+        run: npx vitest run apps/web/test --pool=threads --maxWorkers=1
+
+  companies-e2e:
+    name: Playwright /companies journeys + existing company specs + axe
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [static-and-unit]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - '5432:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hrms
+      APP_DATABASE_URL: postgresql://hrms_app:hrms_app_dev_password@localhost:5432/hrms
+      E2E_API_BASE: http://localhost:3000
+      E2E_WORKERS: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create app role and run migrations
+        run: |
+          npm run db:ensure-role
+          npm run db:migrate
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run /companies, company-switcher and pages specs
+        working-directory: apps/web
+        run: npx playwright test companies-ui.spec.ts company-switcher.spec.ts pages.spec.ts --reporter=line
+
+      - name: Upload hotfix screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: companies-ui-hotfix-screenshots
+          path: |
+            apps/web/test-results/companies-*.png
+          if-no-files-found: warn
+          retention-days: 7
