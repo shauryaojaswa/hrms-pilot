@@ -3,16 +3,17 @@ import Link from 'next/link';
 /**
  * What an unauthenticated reader sees at a route that belongs to the product.
  *
- * Without this, an agent - or a person who followed a link, or a crawler -
- * gets the client component's loading placeholder: a few characters of text
- * that describe nothing. That is the worst possible answer, because the route
- * is real and the reason it is empty is simply that no one is signed in.
- *
- * So say what the route is, say that it needs a session, and say how to get
- * one. The text is server-rendered, so it is there whether or not any
- * JavaScript runs.
+ * Styled as a clean sign-in card (bare HTML tags under Tailwind preflight used
+ * to collapse into an unstyled wall of text with agent instructions in front of
+ * people). Agent-only guidance stays in the DOM inside a collapsed disclosure
+ * so humans get a clear action first and machines still get the contract.
  */
 const DESCRIPTIONS: Record<string, { title: string; body: string }> = {
+  '/companies': {
+    title: 'Companies',
+    body:
+      'View the companies you administer, switch between them, and create new companies with their legal entity, work locations and payroll setup.',
+  },
   '/reports/documents': {
     title: 'Missing documents report',
     body:
@@ -61,7 +62,7 @@ const DESCRIPTIONS: Record<string, { title: string; body: string }> = {
   '/compliance': {
     title: 'Compliance calendar',
     body:
-      'What statutory payment or filing is due, when it is due, and whether it has been filed: provident fund, employees\u2019 state insurance, professional tax, tax deducted at source and the labour welfare fund.',
+      'What statutory payment or filing is due, when it is due, and whether it has been filed: provident fund, employees’ state insurance, professional tax, tax deducted at source and the labour welfare fund.',
   },
   '/devices': {
     title: 'Biometric devices',
@@ -76,12 +77,12 @@ const DESCRIPTIONS: Record<string, { title: string; body: string }> = {
   '/setup': {
     title: 'Master data',
     body:
-      'The tenant\u2019s departments, designations, legal entities, work locations and shifts - the structure payroll is organised around.',
+      'The tenant’s departments, designations, legal entities, work locations and shifts - the structure payroll is organised around.',
   },
   '/admin': {
     title: 'Tenant administration',
     body:
-      'Roles, users and the tenant\u2019s effective-dated payroll configuration.',
+      'Roles, users and the tenant’s effective-dated payroll configuration.',
   },
   '/privacy/console': {
     title: 'Privacy console',
@@ -105,53 +106,61 @@ export function SessionRequired({ pathname }: { pathname: string }) {
   const entry = DESCRIPTIONS[pathname] ?? FALLBACK;
 
   return (
-    <main
-      style={{ maxWidth: '52rem', margin: '0 auto', padding: '3rem 1.5rem', lineHeight: 1.6 }}
-    >
-      <h1>{entry.title}</h1>
+    <main id="main" className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-10">
+      <section className="card p-6 sm:p-8" aria-labelledby="session-required-title">
+        <div className="mb-4 flex items-center gap-3">
+          <span
+            aria-hidden
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--accent)] text-lg font-bold text-white"
+          >
+            ₹
+          </span>
+          <span className="text-sm font-semibold text-[var(--text)]">hrlance</span>
+        </div>
 
-      <p>{entry.body}</p>
+        <h1 id="session-required-title" className="text-xl font-semibold text-[var(--text)]">{entry.title}</h1>
+        <p className="mt-2 text-sm text-[var(--muted)]">{entry.body}</p>
 
-      <p>
-        <strong>This screen needs a signed-in session.</strong> hrlance is a payroll
-        system of record: every request is resolved to one tenant from the
-        session it arrives with, and PostgreSQL row-level security enforces the
-        separation again at the data layer. There is no header a caller can use
-        to reach another tenant’s rows, which is why there is no
-        anonymous view of this page.
-      </p>
+        <div className="mt-5 rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] p-4">
+          <p className="text-sm font-medium text-[var(--info-text)]">
+            <strong>This screen needs a signed-in session.</strong>
+          </p>
+          <p className="mt-1 text-xs text-[var(--info-text)]">
+            Sign in with the work account your administrator gave you. There is no self-service signup: each company is provisioned with its own legal entity and statutory configuration.
+          </p>
+        </div>
 
-      <p>
-        Sign in with the work account your administrator gave you:{' '}
-        <Link href="/login">/login</Link>. If you do not have one, ask the
-        administrator of your tenant - there is no self-service signup, because
-        a payroll tenant is provisioned with its own legal entity and statutory
-        configuration.
-      </p>
+        <div className="mt-6">
+          <Link
+            href="/login"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          >
+            Sign in with your work account
+          </Link>
+        </div>
 
-      <h2>What an agent should do here</h2>
-      <p>
-        An agent acting on this tenant needs a session issued to a signed-in
-        human. Once it has one, it may read what that human may read and draft
-        work for them to review. It may not approve, lock or export a payroll
-        run - those are maker-checker actions reserved for a human holding the
-        approving role. The full rules are at{' '}
-        <Link href="/agents.md">/agents.md</Link>, and the API conventions at{' '}
-        <Link href="/llms.txt">/llms.txt</Link>.
-      </p>
+        <nav aria-label="Public pages" className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-[var(--border)] pt-4 text-xs text-[var(--muted)]">
+          <Link href="/about" className="hover:text-[var(--text)] hover:underline">About</Link>
+          <Link href="/contact" className="hover:text-[var(--text)] hover:underline">Contact</Link>
+          <Link href="/privacy" className="hover:text-[var(--text)] hover:underline">Privacy notice</Link>
+          <Link href="/agents.md" className="hover:text-[var(--text)] hover:underline">For agents</Link>
+        </nav>
 
-      <h2>Other pages</h2>
-      <ul>
-        <li>
-          <Link href="/about">About</Link> - what this product is
-        </li>
-        <li>
-          <Link href="/contact">Contact</Link> - how to reach a human
-        </li>
-        <li>
-          <Link href="/privacy">Privacy notice</Link> - what is stored and why
-        </li>
-      </ul>
+        <details className="mt-3 text-xs text-[var(--muted)]">
+          <summary className="cursor-pointer text-center focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+            What an agent should do here
+          </summary>
+          <p className="mt-2 leading-relaxed">
+            An agent acting on this tenant needs a session issued to a signed-in
+            human. Once it has one, it may read what that human may read and draft
+            work for them to review. It may not approve, lock or export a payroll
+            run - those are maker-checker actions reserved for a human holding the
+            approving role. The full rules are at{' '}
+            <Link href="/agents.md" className="underline">/agents.md</Link>, and the API conventions at{' '}
+            <Link href="/llms.txt" className="underline">/llms.txt</Link>.
+          </p>
+        </details>
+      </section>
     </main>
   );
 }
