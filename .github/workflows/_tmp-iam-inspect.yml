@@ -1,0 +1,44 @@
+name: TEMP read-only IAM inspect
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/_tmp-iam-inspect.yml'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Print live PassRole policy statements and role tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "MARKER_ROLE_TAGS=$(aws iam get-role --role-name hrms-prod-web-task --query 'Role.Tags' --output json | tr -d '\n')"
+          echo "MARKER_EXEC_TAGS=$(aws iam get-role --role-name hrms-prod-ecs-execution --query 'Role.Tags' --output json | tr -d '\n')"
+          INLINE=$(aws iam list-role-policies --role-name hrms-prod-github-deploy-infra --query 'PolicyNames' --output text)
+          for P in $INLINE; do
+            echo "MARKER_INLINE_NAME=$P"
+            aws iam get-role-policy --role-name hrms-prod-github-deploy-infra --policy-name "$P" --output json | jq -c '.PolicyDocument.Statement[] | select((.Action|tostring|test("PassRole")) or (.Sid|tostring|test("Deny|Pass")))' | while read -r line; do echo "MARKER_STMT=$line"; done
+          done
+          ATT=$(aws iam list-attached-role-policies --role-name hrms-prod-github-deploy-infra --query 'AttachedPolicies[].PolicyArn' --output text || true)
+          for A in $ATT; do
+            VER=$(aws iam get-policy --policy-arn "$A" --query 'Policy.DefaultVersionId' --output text)
+            echo "MARKER_MANAGED_ARN=$A"
+            aws iam get-policy-version --policy-arn "$A" --version-id "$VER" --output json | jq -c '.PolicyVersion.Document.Statement[] | select((.Action|tostring|test("PassRole")) or (.Sid|tostring|test("Deny|Pass")))' | while read -r line; do echo "MARKER_STMT=$line"; done
+          done
+          BOUNDARY=$(aws iam get-role --role-name hrms-prod-github-deploy-infra --query 'Role.PermissionsBoundary.PermissionsBoundaryArn' --output text || true)
+          echo "MARKER_BOUNDARY=$BOUNDARY"
