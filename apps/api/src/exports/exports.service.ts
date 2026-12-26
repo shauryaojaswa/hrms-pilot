@@ -25,6 +25,10 @@ import {
   buildTdsExport,
 } from './export-builders.js';
 import { financialYearOf } from './tds-form.js';
+import { StatutoryExportValidationError } from './export-builders.js';
+import { buildReEcrExport } from './re-ecr-builder.js';
+import { writeAuditLog } from '../audit/audit-log.js';
+import { isUuid } from '../common/validation.js';
 import type {
   ExportEmployee,
   ExportFile,
@@ -34,6 +38,7 @@ import type {
   ExportWorkbook,
 } from './exports.types.js';
 import { decryptIdentifier } from '../common/crypto.js';
+import type { PriorEcrRecord } from '@hrms/payroll-engine';
 
 type RunRow = {
   run_id: string;
@@ -57,6 +62,7 @@ type StatementRow = {
 type LineRow = {
   employee_id: string;
   component_code: string;
+  kind: string;
   amount_paisa: string;
   trace: unknown;
 };
@@ -168,10 +174,16 @@ function pfWageBases(trace: unknown): ExportPfWageBases | null {
   const contribution = sumTraceSegments(trace, 'contributionWagePaise');
   if (wages === null || contribution === null) return null;
   const ceiling = maxTraceSegments(trace, 'wageCeilingPaise');
+  // Exact per-segment EPS/EDLI wage bases (F-32/F-44). A September 2026 split
+  // month has EPS/EDLI wages of 8,000 + 9,333.33, NOT min(raw wage, ceiling).
+  const epsWages = sumTraceSegments(trace, 'epsWagePaise');
+  const edliWages = sumTraceSegments(trace, 'edliWagePaise');
   return {
     wagesPaise: wages.toString(),
     contributionWagePaise: contribution.toString(),
     ceilingPaise: (ceiling ?? wages).toString(),
+    ...(epsWages !== null ? { epsWagesPaise: epsWages.toString() } : {}),
+    ...(edliWages !== null ? { edliWagesPaise: edliWages.toString() } : {}),
   };
 }
 
@@ -189,7 +201,12 @@ function tdsProjection(trace: unknown): ExportTdsProjection | null {
   const marginalRelief = readPaise(annualInputs['marginalReliefPaise']) ?? 0n;
   const surcharge = readPaise(annualInputs['surchargePaise']) ?? 0n;
   const surchargeRelief = readPaise(annualInputs['surchargeReliefPaise']) ?? 0n;
-  const tax = slabTax - rebate - marginalRelief + surcharge - surchargeRelief;
+  // `surchargePaise` in the TDS trace is already NET of marginal relief
+  // (tds.ts sets surcharge = surcharge − surchargeRelief before tracing it).
+  // Subtracting surchargeRelief a second time understated Form 16 tax by the
+  // full relief amount (F-44). surchargeReliefPaise is traced for audit only.
+  void surchargeRelief;
+  const tax = slabTax - rebate - marginalRelief + surcharge;
 
   return {
     taxableIncomePaise: taxableIncome.toString(),
@@ -208,7 +225,32 @@ interface DayCounts {
  * Half days are carried in half-day units and rounded HALF-UP to whole days.
  */
 function paidAndNcpDays(payload: unknown): DayCounts {
-  const attendance = asRecord(asRecord(payload)?.['attendance']);
+  const root = asRecord(payload);
+  // Prefer day-level rows filtered to the employee's service window — the exact
+  // filter the engine applies in period.ts so NCP never counts pre-join/post-exit
+  // absences or LOP rows outside service (F-18 item 4).
+  const dayRows = Array.isArray(root?.['days']) ? (root!['days'] as unknown[]) : null;
+  const joinDate = typeof root?.['joinDate'] === 'string' ? (root!['joinDate'] as string) : null;
+  const exitDate = typeof root?.['exitDate'] === 'string' ? (root!['exitDate'] as string) : null;
+  if (dayRows && dayRows.length > 0 && joinDate !== null) {
+    let serviceHalfUnits = 0;
+    let ncpHalfUnits = 0;
+    for (const row of dayRows) {
+      const r = asRecord(row);
+      const date = typeof r?.['date'] === 'string' ? (r['date'] as string) : null;
+      const status = typeof r?.['status'] === 'string' ? (r['status'] as string) : null;
+      if (!date || !status) continue;
+      if (date < joinDate) continue;
+      if (exitDate !== null && date > exitDate) continue;
+      serviceHalfUnits += 2;
+      if (status === 'ABSENT' || status === 'LOP_LEAVE') ncpHalfUnits += 2;
+      else if (status === 'HALF_DAY') ncpHalfUnits += 1;
+    }
+    const ncpDays = Math.floor((ncpHalfUnits + 1) / 2);
+    const serviceDays = Math.floor((serviceHalfUnits + 1) / 2);
+    return { paidDays: Math.max(0, serviceDays - ncpDays), ncpDays };
+  }
+  const attendance = asRecord(root?.['attendance']);
   const count = (key: string): number => {
     const value = attendance?.[key];
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
@@ -244,7 +286,21 @@ export class ExportsService {
   async build(context: TenantContext, kind: ExportKind, runId: string): Promise<ExportFile> {
     const run = await this.loadRun(context, runId);
     assertSingleWageMonth(kind, run);
-    const file = BUILDERS[kind](run);
+    let file: ExportFile;
+    try {
+      file = BUILDERS[kind](run);
+    } catch (err) {
+      if (err instanceof StatutoryExportValidationError) {
+        throw new BadRequestException({
+          statusCode: 400,
+          code: err.code,
+          message: err.message,
+          issues: err.issues,
+          warnings: err.warnings,
+        });
+      }
+      throw err;
+    }
     // Every statutory file says, in the response, that its layout has not been
     // validated against the portal. A file that looks official but has never
     // been checked is the most dangerous thing this product can hand a user.
@@ -273,7 +329,21 @@ export class ExportsService {
   ): Promise<ExportWorkbook> {
     const run = await this.loadRun(context, runId);
     assertSingleWageMonth(kind, run);
-    const file = await FILE_BUILDERS[kind](run);
+    let file: ExportWorkbook;
+    try {
+      file = await FILE_BUILDERS[kind](run);
+    } catch (err) {
+      if (err instanceof StatutoryExportValidationError) {
+        throw new BadRequestException({
+          statusCode: 400,
+          code: err.code,
+          message: err.message,
+          issues: err.issues,
+          warnings: err.warnings,
+        });
+      }
+      throw err;
+    }
     return {
       ...file,
       verification: {
@@ -283,6 +353,177 @@ export class ExportsService {
           'Check it with the portal before you file it.',
       },
     };
+  }
+
+  async recordEcrFiling(context: TenantContext, body: unknown): Promise<Record<string, unknown>> {
+    const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const wmRaw = String(b.wageMonth ?? '').trim();
+    const wageMonth = /^\d{4}-\d{2}$/.test(wmRaw) ? wmRaw + '-01' : wmRaw;
+    if (!/^\d{4}-\d{2}-01$/.test(wageMonth)) throw new BadRequestException('wageMonth must be YYYY-MM or YYYY-MM-01');
+    const returnType = String(b.returnType ?? '').toUpperCase();
+    if (returnType !== 'REGULAR' && returnType !== 'SUPPLEMENTARY' && returnType !== 'REVISED') {
+      throw new BadRequestException('returnType must be REGULAR, SUPPLEMENTARY or REVISED');
+    }
+    const reference = String(b.reference ?? '').trim();
+    if (reference.length === 0 || reference.length > 200) throw new BadRequestException('reference must be 1..200 characters');
+    const runId = typeof b.runId === 'string' && b.runId !== '' ? b.runId : null;
+    if (runId !== null && !isUuid(runId)) throw new BadRequestException('runId must be a uuid');
+
+    let fingerprints: Array<{ uan: string; fingerprintFields: string[] }>;
+    if (Array.isArray(b.memberFingerprints)) {
+      fingerprints = (b.memberFingerprints as unknown[]).map((raw, i) => {
+        const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const uan = String(o['uan'] ?? '');
+        const fp = Array.isArray(o['fingerprintFields']) ? (o['fingerprintFields'] as unknown[]).map(String) : [];
+        if (!/^\d{12}$/.test(uan) || fp.length !== 8 || fp.some((x) => !/^\d+$/.test(x))) {
+          throw new BadRequestException(`memberFingerprints[${i}] must have a 12-digit UAN and 8 non-negative integer string fields`);
+        }
+        return { uan, fingerprintFields: fp };
+      });
+    } else if (runId !== null) {
+      // Derive from the run's validated ECR rows — exact whole-rupee fingerprint columns.
+      const run = await this.loadRun(context, runId);
+      const built = buildReEcrExport(run, {
+        returnType: 'REGULAR',
+        priorApprovedRecords: [],
+        approvedRegularExists: false,
+        otherReturnInProcess: false,
+        paymentProcessInitialized: false,
+      });
+      const { parseEcrContentToFingerprints } = await import('./re-ecr-builder.js');
+      fingerprints = parseEcrContentToFingerprints(built.file.content).map((p) => ({ uan: p.uan, fingerprintFields: p.fingerprintFields }));
+    } else {
+      throw new BadRequestException('provide either runId (to snapshot this run ECR) or memberFingerprints');
+    }
+
+    return this.db.withTenant(context.tenantId, async (client) => {
+      const ins = await client.query<{ id: string }>(
+        `INSERT INTO ecr_filing_records
+           (tenant_id, wage_month, return_type, run_id, reference, member_fingerprints, other_return_in_process, payment_process_initialized, created_by)
+         VALUES ($1,$2::date,$3,$4,$5,$6::jsonb,$7,$8,$9)
+         ON CONFLICT (tenant_id, wage_month, return_type, reference) DO NOTHING
+         RETURNING id`,
+        [
+          context.tenantId, wageMonth, returnType, runId, reference, JSON.stringify(fingerprints),
+          b.otherReturnInProcess === true, b.paymentProcessInitialized === true, context.userId ?? null,
+        ],
+      );
+      let id = ins.rows[0]?.id ?? null;
+      if (id !== null) {
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId ?? null,
+          action: 'exports.ecr_filing_recorded',
+          entity: 'ecr_filing_record',
+          entityId: id,
+          after: { wageMonth, returnType, reference, memberCount: fingerprints.length },
+        });
+      } else {
+        const ex = await client.query<{ id: string }>(
+          `SELECT id FROM ecr_filing_records WHERE tenant_id = $1 AND wage_month = $2::date AND return_type = $3 AND reference = $4`,
+          [context.tenantId, wageMonth, returnType, reference],
+        );
+        id = ex.rows[0]?.id ?? null;
+      }
+      return {
+        id,
+        wageMonth,
+        returnType,
+        reference,
+        memberCount: fingerprints.length,
+        verification: { status: 'UNVERIFIED', note: 'Operator-recorded filing observation only — not confirmed by EPFO portal or filed by HRMS.' },
+      };
+    });
+  }
+
+  async planReEcr(
+    context: TenantContext,
+    query: {
+      runId?: string;
+      returnType?: string;
+      targetUans?: string;
+      otherReturnInProcess?: string;
+      paymentProcessInitialized?: string;
+    },
+  ): Promise<unknown> {
+    const runId = String(query.runId ?? '');
+    if (!isUuid(runId)) throw new BadRequestException('runId must be a uuid');
+    const returnType = String(query.returnType ?? 'REGULAR').toUpperCase();
+    if (returnType !== 'REGULAR' && returnType !== 'SUPPLEMENTARY' && returnType !== 'REVISED') {
+      throw new BadRequestException('returnType must be REGULAR, SUPPLEMENTARY or REVISED');
+    }
+    const run = await this.loadRun(context, runId);
+    assertSingleWageMonth('ecr', run);
+    const wageMonth = run.period.periodStart.slice(0, 7) + '-01';
+
+    const records = await this.db.withTenant(context.tenantId, async (client) => {
+      const res = await client.query<{
+        return_type: string;
+        member_fingerprints: Array<{ uan: string; fingerprintFields: string[] }>;
+        other_return_in_process: boolean;
+        payment_process_initialized: boolean;
+      }>(
+        `SELECT return_type, member_fingerprints, other_return_in_process, payment_process_initialized
+           FROM ecr_filing_records
+          WHERE tenant_id = $1 AND wage_month = $2::date
+          ORDER BY created_at, id`,
+        [context.tenantId, wageMonth],
+      );
+      return res.rows;
+    });
+
+    const priorMap = new Map<string, readonly string[]>();
+    for (const rec of records) {
+      for (const item of rec.member_fingerprints ?? []) {
+        priorMap.set(item.uan, item.fingerprintFields);
+      }
+    }
+    const priorApprovedRecords: PriorEcrRecord[] = [...priorMap.entries()].map(([uan, fingerprintFields]) => ({ uan, fingerprintFields }));
+    const approvedRegularExists = records.some((r) => r.return_type === 'REGULAR');
+    const lastRec = records[records.length - 1];
+
+    const boolParam = (val: string | undefined, fallback: boolean): boolean =>
+      val === 'true' ? true : val === 'false' ? false : fallback;
+    const otherReturnInProcess = boolParam(query.otherReturnInProcess, lastRec?.other_return_in_process ?? false);
+    const paymentProcessInitialized = boolParam(query.paymentProcessInitialized, lastRec?.payment_process_initialized ?? false);
+    const requestedTargetUans = query.targetUans
+      ? query.targetUans.split(',').map((u) => u.trim()).filter(Boolean)
+      : undefined;
+
+    try {
+      const { file, plan } = buildReEcrExport(run, {
+        returnType: returnType as 'REGULAR' | 'SUPPLEMENTARY' | 'REVISED',
+        priorApprovedRecords,
+        approvedRegularExists,
+        otherReturnInProcess,
+        paymentProcessInitialized,
+        ...(requestedTargetUans ? { requestedTargetUans } : {}),
+      });
+      return {
+        ...file,
+        returnType,
+        wageMonth,
+        plan,
+        priorRecordsCount: priorApprovedRecords.length,
+        approvedRegularExists,
+        portalFlow: 'Upload → Approve → Due Deposit Balance Summary → Prepare Challan (Re-ECR User Manual v3.0)',
+        verification: {
+          status: 'UNVERIFIED',
+          note: 'Planned from operator-recorded filing observations and explicit portal-state flags. Never uploaded by HRMS; verify on the EPFO Re-ECR portal before filing.',
+        },
+      };
+    } catch (err) {
+      if (err instanceof StatutoryExportValidationError) {
+        throw new BadRequestException({
+          statusCode: 400,
+          code: err.code,
+          message: err.message,
+          issues: err.issues,
+          plan: err.plan ?? null,
+        });
+      }
+      throw err;
+    }
   }
 
   private async loadRun(context: TenantContext, runId: string): Promise<ExportRun> {
@@ -340,7 +581,7 @@ export class ExportsService {
       );
 
       const lines = await client.query<LineRow>(
-        `SELECT employee_id, component_code, amount_paisa::text AS amount_paisa, trace
+        `SELECT employee_id, component_code, kind, amount_paisa::text AS amount_paisa, trace
            FROM payroll_lines
           WHERE tenant_id = $1 AND run_id = $2
           ORDER BY employee_id, seq`,
@@ -416,6 +657,7 @@ export class ExportsService {
       netPaise: String(statement.net_paisa),
       lines: lines.map((line) => ({
         code: line.component_code,
+        kind: line.kind,
         amountPaise: String(line.amount_paisa),
       })),
       pf: pfTrace === null ? null : pfWageBases(pfTrace),

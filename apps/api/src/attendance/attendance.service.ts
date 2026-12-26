@@ -1135,18 +1135,15 @@ export class AttendanceService {
     before: Record<string, unknown> | null,
     after: Record<string, unknown>,
   ): Promise<void> {
-    await client.query(
-      `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, before, after)
-       VALUES ($1, $2, $3, 'attendance_regularization', $4, $5::jsonb, $6::jsonb)`,
-      [
-        context.tenantId,
-        context.userId,
-        action,
-        entityId,
-        before === null ? null : JSON.stringify(before),
-        JSON.stringify(after),
-      ],
-    );
+    await writeAuditLog(client, {
+      tenantId: context.tenantId,
+      actorId: context.userId,
+      action,
+      entity: 'attendance_regularization',
+      entityId,
+      ...(before !== null ? { before } : {}),
+      after,
+    });
   }
 }
 

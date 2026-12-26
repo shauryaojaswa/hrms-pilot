@@ -7,7 +7,7 @@
     "PF: the wage base falls with the earnings",
     "rounding reconciliation: component sums tie out to the proration target"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -17,9 +17,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "47c52703dc745c70148147c6720c49d55a6081fb24974c552fb024d961606b7e",
-      "outputHash": "be9fa77fb8a346e91b40c7f2f9c4a824acb1cbd0bb5273002eb31d371915a204",
+      "engineVersion": "0.3.0",
+      "inputHash": "241789bb4092dfb749e7fea7005d71d014ce3187e2592bcbb1dd47667e0a9ea2",
+      "outputHash": "3910ef067019497df16ed4f11061e88dd38876c2f4f5fa6e782e14fbc2ace9c8",
       "periodMath": {
         "payableDays": "27.5",
         "lopDays": "2.5",
@@ -207,14 +207,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

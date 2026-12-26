@@ -213,11 +213,11 @@ describe('adversarial: two concurrent approvals', () => {
 });
 
 describe('adversarial: idempotency and retries', () => {
-  it('a FAILED attempt cannot be silently retried with the same key', async () => {
+  it('a 4xx validation failure releases the key so the corrected request can be retried', async () => {
     const key = `adv-idem-${Date.now()}`;
-    // A DRAFT may omit the date of joining and the work location (that is what
-    // a draft is for), so an omitted field is NOT a failed create. An invalid
-    // date is: it must fail validation and leave the key in FAILED state.
+    // An invalid date fails validation before any side effects. This is a
+    // provably side-effect-free client error, so the claim is released: the
+    // caller may retry the same key after fixing the body.
     const bad = { employeeCode: 'ADV-X1', fullName: 'X', dateOfBirth: 'not-a-date', gender: 'MALE' };
     const first = await h.call('/v1/employees', {
       method: 'POST',
@@ -228,8 +228,10 @@ describe('adversarial: idempotency and retries', () => {
     });
     // The attempt fails validation.
     expect(first.status).toBeGreaterThanOrEqual(400);
+    expect(first.status).toBeLessThan(500);
 
-    // The SAME key with the SAME body must not silently run again.
+    // The SAME key with the SAME bad body re-runs validation (still a 4xx,
+    // never a permanent FAILED tombstone).
     const retrySame = await h.call('/v1/employees', {
       method: 'POST',
       userId: h.seeded.user1,
@@ -237,23 +239,44 @@ describe('adversarial: idempotency and retries', () => {
       headers: { 'idempotency-key': key },
       body: bad,
     });
-    expect(retrySame.status).toBe(409);
+    expect(retrySame.status).toBeGreaterThanOrEqual(400);
+    expect(retrySame.status).toBeLessThan(500);
 
-    // And the same key with a DIFFERENT body is refused as well.
-    const retryDifferent = await h.call('/v1/employees', {
+    // And the same key with a CORRECTED body succeeds: no claim survived the
+    // validation failure.
+    const code = `ADV-OK-${Date.now()}`;
+    const fixed = {
+      employeeCode: code,
+      fullName: 'Corrected Employee',
+      dateOfBirth: '1990-01-01',
+      gender: 'MALE',
+      dateOfJoining: '2020-01-01',
+      locationId: h.seeded.locationId,
+    };
+    const retryFixed = await h.call('/v1/employees', {
       method: 'POST',
       userId: h.seeded.user1,
       roles: ['hr.write'],
       headers: { 'idempotency-key': key },
-      body: { ...bad, fullName: 'Y' },
+      body: fixed,
     });
-    expect(retryDifferent.status).toBe(409);
+    expect(retryFixed.status, retryFixed.text).toBe(201);
 
     const rows = await owner.query(
       `SELECT state FROM idempotency_keys WHERE tenant_id = $1 AND key = $2`,
       [h.seeded.tenantId, key],
     );
-    expect(rows.rows[0]?.state).toBe('FAILED');
+    expect(rows.rows[0]?.state).toBe('COMPLETED');
+
+    // A completed key with a different body is still a reuse conflict.
+    const retryDifferent = await h.call('/v1/employees', {
+      method: 'POST',
+      userId: h.seeded.user1,
+      roles: ['hr.write'],
+      headers: { 'idempotency-key': key },
+      body: { ...fixed, fullName: 'Other' },
+    });
+    expect(retryDifferent.status).toBe(409);
   });
 
   it('the same key and the same body replay the ORIGINAL response', async () => {

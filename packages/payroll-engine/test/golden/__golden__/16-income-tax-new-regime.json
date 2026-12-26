@@ -6,7 +6,7 @@
     "TDS: the annual amount rounds to ₹10 (s.516), the monthly instalment to the rupee",
     "TDS: the ₹75,000 standard deduction"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -16,9 +16,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "6005e673eb3bcc690bac06436b79add181bae57e473917fc706dacc24bbe8440",
-      "outputHash": "880480da49a570ecd72419cee493c03b5fa6fc5be2cf9a1e6db81535a8ca7683",
+      "engineVersion": "0.3.0",
+      "inputHash": "64213398a48d572cb7ad764305b4f6bd5ad754709b0913385f6ba3f9742b7fb2",
+      "outputHash": "c2267fe3bfd900df87042e736639e34560f6684208d14abc3d5bc8a572627f0d",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -193,14 +193,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": []
     }

@@ -365,7 +365,7 @@ describe('input hash pins the applied law', () => {
 describe('TDS annual-exemption cap never subtracts un-exempted money', () => {
   const pack = () => resolveRulePack<TdsPayload>(VERIFIED_RULE_PACKS, 'TDS', '2026-11-30');
 
-  it('caps a monthly exemption whose annual projection exceeds the cap without reducing projected taxable salary', () => {
+  it('treats a GIFT projection above the annual threshold as fully taxable, never as a negative exemption', () => {
     const result = computeMonthlyTds({
       input: {
         regime: 'NEW',
@@ -382,13 +382,52 @@ describe('TDS annual-exemption cap never subtracts un-exempted money', () => {
         annualEmployerNpsPaise: paise(0),
       },
       currentMonthTaxablePaise: R('100000'),
+      // GIFT annual threshold is ₹15,000/yr; monthly ₹2,000 × 12 = ₹24,000
+      // reaches the cliff, so NOTHING is exempt (Rule 15 Table IV Sl.4) — and
+      // the projection must not turn the overshoot into extra taxable salary.
       monthlyExemptions: { GIFT: R('2000') },
       currentMonthPtPaise: paise(0),
       projectedAnnualSalaryPaise: R('1200000'),
       pack: pack(),
     });
-    // Cap on GIFT is ₹15,000/yr; monthly ₹2,000 × 12 = ₹24,000 exceeds it.
-    // Projected taxable salary must subtract only the capped ₹15,000, not ₹33,000.
-    expect(result.projectedTaxableSalaryPaise).toBe(R('1185000'));
+    expect(result.projectedTaxableSalaryPaise).toBe(R('1200000'));
+    expect(result.exemptionsPaise).toBe(R('0'));
+  });
+
+  it('treats GIFT as a strict-below-₹15,000 cliff (exact ₹15,000 is fully taxable)', () => {
+    // Rule 15 Table IV Sl.4: aggregate gifts are exempt only while the value
+    // is strictly below ₹15,000. At exactly ₹15,000 nothing is exempt (F-35).
+    const baseInput = {
+      regime: 'NEW' as const,
+      monthsElapsedBefore: 0,
+      ytdTaxablePaise: paise(0),
+      ytdTdsPaise: paise(0),
+      ytdPtPaise: paise(0),
+      previousEmployerIncomePaise: paise(0),
+      previousEmployerTdsPaise: paise(0),
+      deductions: {},
+      hra: null,
+      childrenCount: 0,
+      annualClaims: {},
+      annualEmployerNpsPaise: paise(0),
+    };
+    const exact = computeMonthlyTds({
+      input: baseInput,
+      currentMonthTaxablePaise: R('100000'),
+      monthlyExemptions: { GIFT: R('1250') }, // 1,250 × 12 = 15,000 exactly
+      currentMonthPtPaise: paise(0),
+      projectedAnnualSalaryPaise: R('1200000'),
+      pack: pack(),
+    });
+    expect(exact.projectedTaxableSalaryPaise).toBe(R('1200000'));
+    const below = computeMonthlyTds({
+      input: baseInput,
+      currentMonthTaxablePaise: R('100000'),
+      monthlyExemptions: { GIFT: R('1249') }, // 14,988 < 15,000
+      currentMonthPtPaise: paise(0),
+      projectedAnnualSalaryPaise: R('1200000'),
+      pack: pack(),
+    });
+    expect(below.projectedTaxableSalaryPaise).toBe(R('1185012'));
   });
 });

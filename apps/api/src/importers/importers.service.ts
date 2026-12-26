@@ -264,17 +264,56 @@ export class ImportersService {
           version.validFrom ?? version.valid_from ?? options.validFrom ?? '2026-04-01',
         );
 
-        // The ChangeSet rule: close whatever was open before this version.
+        // F-23 (0093) non-overlap + assembler business-interval semantics:
+        // a re-import of the same valid_from must never leave two overlapping
+        // open rows (which previously inserted a duplicate open version and
+        // tripped employee_salary_versions_no_overlap with 23P01).
+        const sameDay = await client.query<{ id: string }>(
+          `SELECT id FROM employee_salary_versions
+            WHERE tenant_id = $1 AND employee_id = $2 AND valid_from = $3::date
+            ORDER BY recorded_at DESC LIMIT 1`,
+          [context.tenantId, employeeId, validFrom],
+        );
+        if (sameDay.rows[0]) {
+          // Identical re-import is a pure no-op; a corrected file for the same
+          // effective date updates that one version row in place so there is
+          // still exactly one row per business effective date.
+          await client.query(
+            `UPDATE employee_salary_versions
+                SET structure_id = $3::uuid, ctc_paisa = $4::bigint, components = $5::jsonb
+              WHERE tenant_id = $1 AND id = $2
+                AND NOT (ctc_paisa = $4::bigint AND components = $5::jsonb AND structure_id = $3::uuid)`,
+            [
+              context.tenantId,
+              sameDay.rows[0].id,
+              structureId,
+              structure.ctcPaise,
+              JSON.stringify(structure.components),
+            ],
+          );
+          salaryVersions += 1;
+          continue;
+        }
+
+        // Close business-open versions that started strictly before this version.
         await client.query(
           `UPDATE employee_salary_versions
               SET valid_to = ($3::date - interval '1 day')::date, recorded_until = now()
             WHERE tenant_id = $1 AND employee_id = $2 AND valid_to IS NULL AND valid_from < $3::date`,
           [context.tenantId, employeeId, validFrom],
         );
+        // Tile before a later-starting version if one exists so business ranges
+        // stay pairwise disjoint for both the assembler and the F-23 trigger.
+        const nextRow = await client.query<{ valid_from: string | null }>(
+          `SELECT (min(valid_from) - interval '1 day')::date::text AS valid_from
+             FROM employee_salary_versions
+            WHERE tenant_id = $1 AND employee_id = $2 AND valid_from > $3::date`,
+          [context.tenantId, employeeId, validFrom],
+        );
         await client.query(
           `INSERT INTO employee_salary_versions
-             (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from, created_by)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::jsonb, $6::date, $7::uuid)`,
+             (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from, valid_to, created_by)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::jsonb, $6::date, $7::date, $8::uuid)`,
           [
             context.tenantId,
             employeeId,
@@ -282,6 +321,7 @@ export class ImportersService {
             structure.ctcPaise,
             JSON.stringify(structure.components),
             validFrom,
+            nextRow.rows[0]?.valid_from ?? null,
             context.userId,
           ],
         );

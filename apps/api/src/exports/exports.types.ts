@@ -10,6 +10,8 @@
 export interface ExportLine {
   code: string;
   amountPaise: string;
+  /** Statement line kind (EARNING / DEDUCTION / EMPLOYER / INFO) — signs statutory arrears. */
+  kind?: string;
 }
 
 /** PF wage bases recovered from the PF line trace of a run. */
@@ -20,6 +22,13 @@ export interface ExportPfWageBases {
   contributionWagePaise: string;
   /** Highest PF wage ceiling in force for the run, paise. */
   ceilingPaise: string;
+  /**
+   * Exact per-segment EPS wage base summed from the PF trace (F-32/F-44).
+   * Absent on traces written before the v0.3.0 engine or for a non-EPS member.
+   */
+  epsWagesPaise?: string;
+  /** Exact per-segment EDLI wage base summed from the PF trace. */
+  edliWagesPaise?: string;
 }
 
 /** Annual TDS projection recovered from the TDS line trace. */

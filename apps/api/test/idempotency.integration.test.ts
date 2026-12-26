@@ -14,7 +14,7 @@ let tenantA: string;
 let tenantB: string;
 let USER_1: string;
 
-async function call(path: string, options: any = {}): Promise<{ status: number; json: any }> {
+async function call(path: string, options: any = {}): Promise<{ status: number; json: any; headers: Headers }> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (options.tenantId) headers['x-tenant-id'] = options.tenantId;
   if (options.userId) headers['x-user-id'] = options.userId;
@@ -26,7 +26,7 @@ async function call(path: string, options: any = {}): Promise<{ status: number; 
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   const text = await response.text();
-  return { status: response.status, json: text.length > 0 ? JSON.parse(text) : null };
+  return { status: response.status, json: text.length > 0 ? JSON.parse(text) : null, headers: response.headers };
 }
 
 async function cleanupTenant(tenantId: string): Promise<void> {
@@ -73,6 +73,8 @@ describe('idempotency', () => {
     expect(r1.status).toBe(201);
     expect(r2.status).toBe(201);
     expect(r2.json.id).toBe(r1.json.id);
+    expect(r1.headers.get('idempotent-replayed')).toBeNull();
+    expect(r2.headers.get('idempotent-replayed')).toBe('true');
     const count = await owner.query('SELECT count(*)::int c FROM employees WHERE tenant_id=$1 AND employee_code=$2', [tenantA, 'E2']);
     expect(count.rows[0].c).toBe(1);
   });

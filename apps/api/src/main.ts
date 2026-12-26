@@ -77,6 +77,7 @@ async function bootstrap(): Promise<void> {
       'x-hrms-run-locked',
       'x-hrms-verification',
       'x-hrms-verification-note',
+      'idempotent-replayed',
     ],
   });
   app.enableShutdownHooks();

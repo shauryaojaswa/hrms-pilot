@@ -1,4 +1,8 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  computeMonthlyStatutoryDueDates,
+  computeQuarterlyTdsDueDatesForFinancialYear,
+} from '@hrms/payroll-engine';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
 
@@ -36,6 +40,22 @@ const COMPONENTS: Record<string, string[]> = {
 
 const PER_STATE = new Set(['PT', 'LWF', 'PT_CHALLAN']);
 
+// Canonical statutory code mapping for arrears (F-28): ARREARS_<code> is the
+// arrears delta of statutory line <code> (e.g. ARREARS_PF_EMPLOYEE or ARREARS_TDS)
+// and belongs in the remittance total of <code> — with negative sign on an
+// EARNING refund line (money coming back to the employee reduces remittance).
+const STATUTORY_LINE_CODES = new Set([
+  ...Object.values(COMPONENTS).flat(),
+]);
+
+function canonicalStatutoryCode(componentCode: string): string {
+  if (componentCode.startsWith('ARREARS_')) {
+    const bare = componentCode.slice('ARREARS_'.length);
+    if (STATUTORY_LINE_CODES.has(bare)) return bare;
+  }
+  return componentCode;
+}
+
 function addDays(dateStr: string, days: number): string {
   const d = new Date(dateStr + 'T00:00:00Z');
   d.setUTCDate(d.getUTCDate() + days);
@@ -48,6 +68,40 @@ function firstOfNextMonth(periodStart: string): string {
   const ny = m === 12 ? y + 1 : y;
   const nm = m === 12 ? 1 : m + 1;
   return `${ny}-${String(nm).padStart(2, '0')}-01`;
+}
+
+/**
+ * Statutory due date of a compliance item (F-41). Before v0.3.0 this was
+ * hardcoded `1st + 6` (TDS) and `1st + 14` (everything else), which made a
+ * March TDS deposit fall due on 7 April instead of 30 April and put the
+ * QUARTERLY TDS return on the 7th of the next month. The dates now come from
+ * the verified date engine in @hrms/payroll-engine (ITA 2025 Rules 2026
+ * Rule 218/219; EPFO/ESIC 15th; Form 138 / Form 24Q quarterly calendar).
+ */
+function dueDateFor(obligation: string, periodStart: string, periodEnd: string): string {
+  const y = Number(periodStart.slice(0, 4));
+  const m = Number(periodStart.slice(5, 7));
+  const dueDateBase = firstOfNextMonth(periodStart);
+  if (obligation === 'TDS_PAYMENT') {
+    const monthly = computeMonthlyStatutoryDueDates({
+      periodStartIso: periodStart,
+      periodEndIso: periodEnd,
+      hasTdsDeduction: true,
+      hasPfContribution: false,
+      hasEsiContribution: false,
+      grossSalaryWagesPayable: false,
+    });
+    return monthly.find((item) => item.obligationType === 'TDS_DEPOSIT_MONTHLY')?.dueDateIso ?? addDays(dueDateBase, 6);
+  }
+  if (obligation === 'TDS_24Q') {
+    // Quarterly salary-TDS return: Form 138 for FY 2026-27 onwards, Form 24Q
+    // for FY 2025-26 (same due dates: 31 Jul / 31 Oct / 31 Jan / 31 May).
+    const fyStartYear = m >= 4 ? y : y - 1;
+    const quarter = (Math.floor(((m + 8) % 12) / 3) + 1) as 1 | 2 | 3 | 4;
+    const quarters = computeQuarterlyTdsDueDatesForFinancialYear(fyStartYear);
+    return quarters.find((q) => q.quarter === quarter)?.dueDateIso ?? addDays(dueDateBase, 14);
+  }
+  return addDays(dueDateBase, 14);
 }
 
 @Injectable()
@@ -78,10 +132,11 @@ export class ComplianceService {
       if (runId) {
         const lines = await client.query<{
           component_code: string;
+          kind: string;
           amount_paisa: string;
           state_code: string | null;
         }>(
-          `SELECT pl.component_code, pl.amount_paisa::text AS amount_paisa, w.state_code
+          `SELECT pl.component_code, pl.kind, pl.amount_paisa::text AS amount_paisa, w.state_code
              FROM payroll_lines pl
              JOIN payroll_statements ps ON ps.tenant_id = pl.tenant_id AND ps.run_id = pl.run_id AND ps.employee_id = pl.employee_id
              JOIN employees e ON e.tenant_id = pl.tenant_id AND e.id = pl.employee_id
@@ -93,12 +148,12 @@ export class ComplianceService {
         // group lines by component and state
         const byCompState = new Map<string, bigint>(); // key comp|state
         for (const r of lines.rows) {
-          const key = `${r.component_code}|${r.state_code ?? ''}`;
+          const canonical = canonicalStatutoryCode(r.component_code);
+          const key = `${canonical}|${r.state_code ?? ''}`;
           const prev = byCompState.get(key) ?? 0n;
-          byCompState.set(key, prev + BigInt(r.amount_paisa));
+          const signed = r.kind === 'EARNING' ? -BigInt(r.amount_paisa) : BigInt(r.amount_paisa);
+          byCompState.set(key, prev + signed);
         }
-
-        const dueDateBase = firstOfNextMonth(p.start_date);
 
         for (const [obligation, codes] of Object.entries(COMPONENTS)) {
           // determine states
@@ -126,7 +181,8 @@ export class ComplianceService {
             if (amount <= 0n && obligation !== 'PF_ECR') {
               // still include? skip zero amounts to avoid noise, but PF maybe
             }
-            if (amount === 0n) continue;
+            // Net liability zero or negative after arrears refunds → nothing due to remit for this code this month.
+            if (amount <= 0n) continue;
 
             const stateCode = st === '' ? null : st;
             if (state && PER_STATE.has(obligation) && stateCode !== state) continue;
@@ -134,7 +190,7 @@ export class ComplianceService {
               // state filter does not hide global items
             }
 
-            const dueDate = addDays(dueDateBase, obligation === 'TDS_PAYMENT' ? 6 : 14);
+            const dueDate = dueDateFor(obligation, p.start_date, p.end_date);
 
             // upsert item
             await client.query<{ id: string }>(

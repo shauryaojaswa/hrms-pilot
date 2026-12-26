@@ -1,20 +1,40 @@
 ﻿/**
  * The payroll worker.
+ *
+ * F-03: a queued payroll run is processed as the shared three-phase pipeline
+ * from `@hrms/payroll-runner`'s run-orchestration module (phase 1 freeze inputs
+ * once inside a REPEATABLE READ transaction, phase 2 compute one bounded chunk
+ * from the stored frozen snapshots, phase 3 finalize from the stored
+ * statements with no recompute). Sync and async therefore write identical
+ * money, hashes, obligations and TDS ledger rows.
+ *
+ * F-06/F-07: claims use `claim_next_job_v2` with a lease `fence_token`;
+ * heartbeat is a crash-safe self-scheduling loop with bounded query timeout
+ * that aborts the in-flight job when the lease is lost; chunk writes and
+ * finalization assert the job fence and take the per-run advisory lock;
+ * requeue/defer are fenced and deferrals never reset the failure budget.
  */
 import { hostname } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { log } from '../../api/src/common/logging.js';
-import { computePayrollRun, type ComputeInput, type PayrollPolicy } from '@hrms/payroll-engine';
+import { ENGINE_VERSION, type PayrollPolicy } from '@hrms/payroll-engine';
 import {
-  assembleSnapshots,
   configurePgDateParsers,
   createRunRow,
   isSettlementRunKind,
-  loadEffectivePacks,
   recordStep,
-  writeTdsLedgerForResult,
 } from '@hrms/payroll-runner';
+import {
+  assertRunJobFence,
+  computeAndPersistFrozenChunk,
+  finalizeFrozenRun,
+  freezeRunInputs,
+  JobLeaseLostError,
+  lockPayrollRun,
+  withFrozenSnapshotTransaction,
+  type JobRunKind,
+} from '../../../packages/payroll-runner/src/run-orchestration.js';
 import { NotificationOutbox } from '../../api/src/notifications/notification-outbox.js';
 import { buildNotificationTransport } from '../../api/src/notifications/notification-transport.js';
 import {
@@ -22,6 +42,8 @@ import {
   notifyPayrollReadyForApproval,
   sweepNotificationReminders,
 } from '../../api/src/notifications/notification-producers.js';
+import { fullJitterDelayMs } from './backoff.js';
+import { startHeartbeatLoop } from './heartbeat.js';
 
 configurePgDateParsers();
 
@@ -48,6 +70,7 @@ const config = {
   maxAttempts: Number(process.env.WORKER_MAX_ATTEMPTS ?? 5),
   poolMax: Number(process.env.PG_POOL_MAX ?? 4),
   chunkSize: Number(process.env.WORKER_CHUNK_SIZE ?? 25),
+  heartbeatIntervalMs: Number(process.env.WORKER_HEARTBEAT_MS ?? 60_000),
   /** How many notifications one drain pass may claim. */
   notificationBatchSize: Number(process.env.NOTIFICATION_BATCH_SIZE ?? 50),
 };
@@ -64,17 +87,6 @@ const DEFAULT_POLICY: PayrollPolicy = {
   minimumNetPaise: null,
 };
 
-type JobRunKind =
-  | 'REGULAR'
-  | 'OFF_CYCLE'
-  | 'ARREARS'
-  | 'SUPPLEMENTARY'
-  | 'SETTLEMENT'
-  | 'FINAL_SETTLEMENT'
-  | 'FULL_AND_FINAL'
-  | 'FNF'
-  | 'BONUS';
-
 interface JobSettlementInput {
   employeeId: string;
   noticePayDays?: number | null;
@@ -89,6 +101,7 @@ interface JobPayload {
   userId?: string;
   requestId?: string;
   chunkSize?: number;
+  hashVersion?: 1 | 2;
   runKind?: JobRunKind;
   settlementInputs?: JobSettlementInput[];
   /**
@@ -104,8 +117,31 @@ interface JobPayload {
   policy?: Partial<PayrollPolicy>;
 }
 
+interface WorkerDatabaseOptions {
+  queue?: string;
+  workerId?: string;
+  leaseSeconds?: number;
+  maxAttempts?: number;
+  heartbeatIntervalMs?: number;
+  /**
+   * Chunk-deferral requeue jitter. Production default is 50-500ms (F-07);
+   * tests may inject a smaller window so multi-chunk runs stay fast.
+   */
+  deferJitterMs?: { min: number; max: number };
+  /** Injectable RNG for full-jitter failure backoff (tests use deterministic 0). */
+  requeueRandom?: () => number;
+}
+
 class WorkerDatabase {
   readonly pool: pg.Pool;
+  /** Dedicated small pool for heartbeats: bounded connect + query timeout. */
+  private readonly heartbeatPool: pg.Pool;
+  readonly workerId: string;
+  readonly leaseSeconds: number;
+  readonly maxAttempts: number;
+  readonly heartbeatIntervalMs: number;
+  readonly deferJitterMs: { min: number; max: number };
+  private readonly requeueRandom: () => number;
   /**
    * The queue this worker takes jobs from.
    *
@@ -115,12 +151,18 @@ class WorkerDatabase {
    */
   private readonly queue: string;
 
-  constructor(connectionString: string, options: { queue?: string } = {}) {
+  constructor(connectionString: string, options: WorkerDatabaseOptions = {}) {
     this.queue = options.queue ?? config.queue;
+    this.workerId = options.workerId ?? config.workerId;
+    this.leaseSeconds = options.leaseSeconds ?? config.leaseSeconds;
+    this.maxAttempts = options.maxAttempts ?? config.maxAttempts;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? config.heartbeatIntervalMs;
+    this.deferJitterMs = options.deferJitterMs ?? { min: 50, max: 500 };
+    this.requeueRandom = options.requeueRandom ?? Math.random;
     this.pool = new pg.Pool({
       connectionString,
       max: config.poolMax,
-      application_name: `hrms-${config.workerId}`,
+      application_name: `hrms-${this.workerId}`,
     });
     // A pool without an 'error' listener DIES on an idle-connection error:
     // node emits the error on the pool, nobody handles it, and the process
@@ -130,6 +172,19 @@ class WorkerDatabase {
     // idle connection); it must be logged, not fatal.
     this.pool.on('error', (error: Error) => {
       log('error', 'worker pool error', { message: error.message });
+    });
+    // Heartbeat connection: query_timeout is a client-side pg bound (never a
+    // startup parameter, so PgBouncer-safe), and connectionTimeoutMillis stops
+    // a heartbeat from hanging behind an exhausted pool.
+    this.heartbeatPool = new pg.Pool({
+      connectionString,
+      max: 1,
+      connectionTimeoutMillis: 3_000,
+      query_timeout: 5_000,
+      application_name: `hrms-${this.workerId}-heartbeat`,
+    });
+    this.heartbeatPool.on('error', (error: Error) => {
+      log('error', 'worker heartbeat pool error', { message: error.message });
     });
   }
 
@@ -149,7 +204,13 @@ class WorkerDatabase {
     }
   }
 
-  async claimNextJob(): Promise<{ id: bigint; tenantId: string; payload: JobPayload; attempts: number } | null> {
+  async claimNextJob(): Promise<{
+    id: bigint;
+    tenantId: string;
+    payload: JobPayload;
+    attempts: number;
+    fenceToken: bigint;
+  } | null> {
     const client = await this.pool.connect();
     try {
       const { rows } = await client.query<{
@@ -157,9 +218,10 @@ class WorkerDatabase {
         job_tenant_id: string;
         job_payload: JobPayload;
         job_attempts: number;
+        job_fence_token: string;
       }>(
-        `SELECT * FROM claim_next_job($1, $2, $3, $4)`,
-        [this.queue, config.workerId, config.leaseSeconds, config.maxAttempts],
+        `SELECT * FROM claim_next_job_v2($1, $2, $3, $4)`,
+        [this.queue, this.workerId, this.leaseSeconds, this.maxAttempts],
       );
       const row = rows[0];
       if (!row) return null;
@@ -167,81 +229,127 @@ class WorkerDatabase {
         id: BigInt(row.job_id),
         tenantId: row.job_tenant_id,
         payload: row.job_payload,
-        attempts: row.job_attempts,
+        attempts: Number(row.job_attempts),
+        fenceToken: BigInt(row.job_fence_token),
       };
     } finally {
       client.release();
     }
   }
 
-  async renewLease(jobId: bigint): Promise<void> {
-    const client = await this.pool.connect();
+  /** Renew the lease only while this worker still holds the fence token. */
+  async renewLease(jobId: bigint, fenceToken: bigint): Promise<boolean> {
+    const client = await this.heartbeatPool.connect();
     try {
-      await client.query(`SELECT renew_job_lease($1, $2, $3)`, [
-        jobId.toString(),
-        config.workerId,
-        config.leaseSeconds,
-      ]);
-    } finally {
-      client.release();
-    }
-  }
-
-  async finishJob(jobId: bigint, status: 'DONE' | 'FAILED', error?: string): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await client.query(`SELECT finish_job($1, $2, $3, $4)`, [
-        jobId.toString(),
-        config.workerId,
-        status,
-        error ?? null,
-      ]);
-    } finally {
-      client.release();
-    }
-  }
-
-  async requeue(jobId: bigint, tenantId: string, error: string, attempts: number): Promise<void> {
-    await this.withTenant(tenantId, async (client) => {
-      const nextStatus = attempts >= config.maxAttempts ? 'FAILED' : 'PENDING';
-      await client.query(
-        `UPDATE jobs
-            SET status = $3, worker_id = NULL, lease_until = NULL, last_error = $4, updated_at = now()
-          WHERE id = $1 AND tenant_id = $2`,
-        [jobId.toString(), tenantId, nextStatus, error.slice(0, 500)],
+      const { rows } = await client.query<{ ok: boolean }>(
+        `SELECT renew_job_lease_v2($1, $2, $3, $4) AS ok`,
+        [jobId.toString(), this.workerId, fenceToken.toString(), this.leaseSeconds],
       );
+      return rows[0]?.ok === true;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Finish the job only if its current fence token still belongs to this worker. */
+  async finishJob(
+    jobId: bigint,
+    fenceToken: bigint,
+    status: 'DONE' | 'FAILED',
+    error?: string,
+  ): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      const { rows } = await client.query<{ ok: boolean }>(
+        `SELECT finish_job_v2($1, $2, $3, $4, $5) AS ok`,
+        [jobId.toString(), this.workerId, fenceToken.toString(), status, error ?? null],
+      );
+      return rows[0]?.ok === true;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Failure path: fenced by worker_id + fence_token + LEASED status. Spaces
+   * retries out with full-jitter backoff (F-07) and increments the failure
+   * attempt budget atomically; marks FAILED once the budget is exhausted.
+   */
+  async requeue(
+    jobId: bigint,
+    fenceToken: bigint,
+    tenantId: string,
+    error: string,
+    attempts: number,
+  ): Promise<boolean> {
+    return this.withTenant(tenantId, async (client) => {
+      const nextStatus = attempts >= this.maxAttempts ? 'FAILED' : 'PENDING';
+      const delayMs =
+        nextStatus === 'PENDING' ? fullJitterDelayMs(attempts, undefined, this.requeueRandom) : 0;
+      const { rows } = await client.query<{ updated: number }>(
+        `WITH updated AS (
+           UPDATE jobs
+              SET status = $3,
+                  worker_id = NULL,
+                  lease_until = NULL,
+                  last_error = $4,
+                  failed_reason = CASE WHEN $3 = 'FAILED' THEN $4 ELSE failed_reason END,
+                  attempts = CASE WHEN $3 = 'PENDING' THEN attempts + 1 ELSE attempts END,
+                  run_at = CASE
+                    WHEN $3 = 'PENDING' THEN now() + make_interval(secs => $6::double precision / 1000.0)
+                    ELSE run_at
+                  END,
+                  updated_at = now()
+            WHERE id = $1 AND tenant_id = $2
+              AND status = 'LEASED' AND worker_id = $5 AND fence_token = $7
+            RETURNING 1
+         )
+         SELECT count(*)::int AS updated FROM updated`,
+        [
+          jobId.toString(),
+          tenantId,
+          nextStatus,
+          error.slice(0, 500),
+          this.workerId,
+          delayMs,
+          fenceToken.toString(),
+        ],
+      );
+      return (rows[0]?.updated ?? 0) > 0;
     });
   }
 
-  async deferJob(jobId: bigint, tenantId: string): Promise<void> {
-    await this.withTenant(tenantId, async (client) => {
-      await client.query(
+  /**
+   * Clean chunk deferral: releases the lease back to PENDING for fairness,
+   * increments ONLY defer_count (never attempts / failure budget), schedules
+   * a small jitter (50-500ms default) so other tenants' jobs get a turn, and
+   * is fenced so a stale worker cannot release a newer owner's lease.
+   * Returns false when the lease was lost.
+   */
+  async deferJob(jobId: bigint, tenantId: string, fenceToken: bigint): Promise<boolean> {
+    const min = Math.max(0, Math.floor(this.deferJitterMs.min));
+    const max = Math.max(min, Math.floor(this.deferJitterMs.max));
+    const delayMs = min + Math.floor(Math.random() * Math.max(1, max - min + 1));
+    return this.withTenant(tenantId, async (client) => {
+      const result = await client.query(
         `UPDATE jobs
-            SET status = 'PENDING', worker_id = NULL, lease_until = NULL, attempts = 0,
-                -- The deferred job goes to the BACK of the queue. Without this
-                -- it keeps the run_at it was queued with, so a tenant with many
-                -- chunks keeps winning the queue and the other tenants wait
-                -- for its whole month.
-                run_at = now(),
+            SET status = 'PENDING',
+                worker_id = NULL,
+                lease_until = NULL,
+                defer_count = defer_count + 1,
+                run_at = now() + ($5::double precision * interval '1 millisecond'),
                 updated_at = now()
-          WHERE id = $1 AND tenant_id = $2`,
-        [jobId.toString(), tenantId],
+          WHERE id = $1 AND tenant_id = $2
+            AND status = 'LEASED' AND worker_id = $3 AND fence_token = $4`,
+        [jobId.toString(), tenantId, this.workerId, fenceToken.toString(), delayMs],
       );
+      return (result.rowCount ?? 0) > 0;
     });
   }
 
   /**
    * Bring back the orphans: runs stuck in COMPUTING whose compute job is
    * terminal.
-   *
-   * The mark-on-exhaustion path above fails WRITES like any other, and once
-   * it did - the status constraint of the day refused 'FAILED', so the job
-   * recorded its reason and died while the run went on showing "Computing"
-   * with zero amounts for ever. The reconciliation is the promise that no
-   * single failed write can strand a run again: a run whose job is FAILED (or
-   * gone) becomes FAILED and carries the reason the job carried. It runs as
-   * one cross-tenant function (the shape of `claim_next_job`) because the
-   * orphan's tenant is known only from the job row.
    */
   async reconcileAbandonedRuns(): Promise<number> {
     const client = await this.pool.connect();
@@ -255,20 +363,7 @@ class WorkerDatabase {
     }
   }
 
-  /**
-   * The notification outbox claim.
-   *
-   * This is the ONE cross-tenant door for notifications, exactly like
-   * `claim_next_job` is for payroll jobs: a SECURITY DEFINER function that
-   * leases a bounded number of due rows across every tenant and returns
-   * their tenant, so the worker can then open a normal tenant transaction and
-   * do the work under row-level security.
-   *
-   * It returns the id and the tenant of each claimed row and NOTHING ELSE -
-   * no recipient, no subject, no body. The message is read afterwards, in
-   * the tenant's own transaction, so a notification can never be read in
-   * another tenant's context.
-   */
+  /** The notification outbox claim (one cross-tenant SECURITY DEFINER door). */
   async claimPendingNotifications(limit: number): Promise<{ id: string; tenantId: string }[]> {
     const client = await this.pool.connect();
     try {
@@ -276,8 +371,8 @@ class WorkerDatabase {
         notification_id: string;
         notification_tenant_id: string;
       }>(`SELECT * FROM claim_pending_notifications($1, $2, $3)`, [
-        config.workerId,
-        config.leaseSeconds,
+        this.workerId,
+        this.leaseSeconds,
         limit,
       ]);
       return rows.map((row) => ({ id: row.notification_id, tenantId: row.notification_tenant_id }));
@@ -287,7 +382,33 @@ class WorkerDatabase {
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    await Promise.all([this.pool.end(), this.heartbeatPool.end()]);
+  }
+}
+
+interface RunJobGuard {
+  jobId: bigint;
+  workerId: string;
+  fenceToken: bigint;
+  signal?: AbortSignal;
+  leaseLost?: () => boolean;
+  shouldStop?: () => boolean;
+}
+
+interface RunJobOptions {
+  guard?: RunJobGuard;
+}
+
+interface RunJobOutcome {
+  employees: number;
+  more: boolean;
+  total: number;
+}
+
+function throwIfLeaseLost(guard: RunJobGuard | undefined): void {
+  if (!guard) return;
+  if (guard.leaseLost?.() === true || guard.signal?.aborted === true) {
+    throw new JobLeaseLostError(String(guard.jobId), guard.workerId);
   }
 }
 
@@ -295,16 +416,30 @@ async function runPayrollJob(
   db: WorkerDatabase,
   tenantId: string,
   payload: JobPayload,
-): Promise<{ employees: number; more: boolean; total: number }> {
-  // Set when this pass marks the run COMPUTED; the approvers are told after
-  // the transaction commits, so a message can never fail the run. The holder
-  // is an object because TypeScript does not track assignments made inside
-  // the transaction callback.
+  options: RunJobOptions = {},
+): Promise<RunJobOutcome> {
+  const guard = options.guard;
   const readyState: { value: { runId: string; blockers: number; warnings: number } | null } = {
     value: null,
   };
-  const outcome = await db.withTenant(tenantId, async (client) => {
-    let runId = payload.runId;
+
+  throwIfLeaseLost(guard);
+
+  // ── Phase 1: resolve/create the run and freeze inputs ONCE ────────────────
+  // One REPEATABLE READ transaction gives Phase 1 a single MVCC snapshot:
+  // period, packs and every employee snapshot are read at the same instant.
+  const setup = await withFrozenSnapshotTransaction(db.pool, tenantId, async (client) => {
+    if (guard) {
+      if (payload.runId) await lockPayrollRun(client, payload.runId);
+      await assertRunJobFence(client, {
+        jobId: guard.jobId,
+        tenantId,
+        workerId: guard.workerId,
+        fenceToken: guard.fenceToken,
+      });
+    }
+
+    let runId: string | undefined = payload.runId;
     let periodId: string | undefined;
     let periodStart = payload.period?.periodStart;
     let periodEnd = payload.period?.periodEnd;
@@ -312,12 +447,10 @@ async function runPayrollJob(
     let employeeIds = payload.employeeIds ?? [];
     let status: string | undefined;
     let createdBy: string | null = payload.userId ?? null;
-    let chunkSize = payload.chunkSize ?? config.chunkSize;
+    let rowChunkSize: number | null = null;
+    let frozenIdsFromRow: string[] | null = null;
     let runKind: JobRunKind | undefined = payload.runKind;
     const settlementInputs: JobSettlementInput[] = payload.settlementInputs ?? [];
-    // The policy this run is computed with: the house defaults, overridden by
-    // the policy the API resolved and enqueued with the job. A payload without
-    // one (a hand-made job) falls back to the defaults, exactly as before.
     const policy: PayrollPolicy = { ...DEFAULT_POLICY, ...(payload.policy ?? {}) };
 
     if (runId) {
@@ -332,9 +465,14 @@ async function runPayrollJob(
         computed_employee_count: number;
         chunk_size: number | null;
         created_by: string | null;
+        frozen_employee_ids: string[] | null;
       }>(
-        `SELECT id, period_id, entity_id, engine_version, status, run_kind, total_employee_count, computed_employee_count, chunk_size, created_by
-           FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+        `SELECT id, period_id, entity_id, engine_version, status, run_kind,
+                total_employee_count, computed_employee_count, chunk_size, created_by,
+                frozen_employee_ids
+           FROM payroll_runs
+          WHERE tenant_id = $1 AND id = $2
+          FOR UPDATE`,
         [tenantId, runId],
       );
       const row = run.rows[0];
@@ -343,10 +481,12 @@ async function runPayrollJob(
         entityId = row.entity_id;
         status = row.status;
         runKind = row.run_kind ?? runKind;
-        chunkSize = row.chunk_size ?? chunkSize;
+        rowChunkSize = row.chunk_size;
         createdBy = row.created_by ?? createdBy;
+        frozenIdsFromRow = row.frozen_employee_ids;
         const period = await client.query<{ start_date: string; end_date: string }>(
-          `SELECT start_date, end_date FROM payroll_periods WHERE tenant_id = $1 AND id = $2`,
+          `SELECT start_date::text AS start_date, end_date::text AS end_date
+             FROM payroll_periods WHERE tenant_id = $1 AND id = $2`,
           [tenantId, row.period_id],
         );
         const p = period.rows[0];
@@ -367,11 +507,16 @@ async function runPayrollJob(
     }
 
     if (employeeIds.length === 0) {
-      const all = await client.query<{ id: string }>(
-        `SELECT id FROM employees WHERE tenant_id = $1 AND status IN ('ACTIVE', 'NOTICE') ORDER BY employee_code`,
-        [tenantId],
-      );
-      employeeIds = all.rows.map((r) => r.id);
+      if (frozenIdsFromRow !== null && frozenIdsFromRow.length > 0) {
+        // Resuming an already-frozen run: never consult live employees again.
+        employeeIds = [...frozenIdsFromRow];
+      } else {
+        const all = await client.query<{ id: string }>(
+          `SELECT id FROM employees WHERE tenant_id = $1 AND status IN ('ACTIVE', 'NOTICE') ORDER BY employee_code`,
+          [tenantId],
+        );
+        employeeIds = all.rows.map((r) => r.id);
+      }
     }
 
     if (employeeIds.length === 0) {
@@ -379,31 +524,17 @@ async function runPayrollJob(
     }
 
     if (!runId) {
-      // The period row is IMMUTABLE once created.
-      //
-      // WHY: the period is the frame every money row of the month hangs on,
-      // and a run that has already been computed against one range must not
-      // find the frame moved under it. The old clause (`DO UPDATE SET
-      // start_date = EXCLUDED.start_date`) rewrote the stored start date
-      // under a locked run - and only the start date, so the API and the
-      // worker could end up disagreeing about the same month.
-      //
-      // The SAME rule lives in apps/api/src/payroll/payroll.service.ts:
-      // two writers, one rule. A test reads both files and compares the
-      // text, so they cannot drift apart again.
+      // The period row is IMMUTABLE once created (same rule as payroll.service).
       const periodYear = Number(periodStart.slice(0, 4));
       const periodMonth = Number(periodStart.slice(5, 7));
       const periodKey = `${periodStart}/${periodEnd}`;
 
-      // 1. The identity first: a period is its start/end, not its month.
       const byKey = await client.query<{ id: string }>(
         `SELECT id FROM payroll_periods WHERE tenant_id = $1 AND period_key = $2`,
         [tenantId, periodKey],
       );
       let storedPeriodId: string | null = byKey.rows[0]?.id ?? null;
 
-      // 2. A legacy row written without a period_key: adopt only when its exact
-      //    date range matches (0091 dropped the month unique; same rule as API).
       if (!storedPeriodId) {
         const legacyExact = await client.query<{ id: string }>(
           `SELECT id FROM payroll_periods
@@ -422,8 +553,6 @@ async function runPayrollJob(
         }
       }
 
-      // 3. Insert with its identity. ON CONFLICT (tenant_id, period_key) needs
-      //    the unique index built in 0088.
       if (!storedPeriodId) {
         await client.query(
           `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date, period_key)
@@ -455,23 +584,40 @@ async function runPayrollJob(
         periodId,
         entityId,
         userId: createdBy,
-        engineVersion: '0.2.0',
+        engineVersion: ENGINE_VERSION,
         runKind: runKind ?? 'REGULAR',
       });
       status = 'COMPUTING';
     }
     if (!periodId) throw new Error('payroll run has no period id');
+    await lockPayrollRun(client, runId);
+
+    const chunkSize = payload.chunkSize ?? rowChunkSize ?? config.chunkSize;
 
     // Terminal or already done: no-op.
-    if (status === 'COMPUTED' || status === 'APPROVED' || status === 'LOCKED' || status === 'PENDING_APPROVAL') {
+    if (
+      status === 'COMPUTED' ||
+      status === 'APPROVED' ||
+      status === 'LOCKED' ||
+      status === 'PENDING_APPROVAL'
+    ) {
+      const count = Math.max(employeeIds.length, frozenIdsFromRow?.length ?? 0);
       await client.query(
         `UPDATE payroll_runs SET total_employee_count = $2, computed_employee_count = $2 WHERE tenant_id = $1 AND id = $3`,
-        [tenantId, employeeIds.length, runId],
+        [tenantId, count, runId],
       );
-      return { employees: 0, more: false, total: employeeIds.length };
+      return {
+        terminal: true as const,
+        runId,
+        periodId,
+        frozen: null,
+        remaining: [] as string[],
+        chunkSize,
+        createdBy,
+        total: count,
+      };
     }
 
-    // Allow retry of a failed run.
     if (status === 'FAILED') {
       await client.query(
         `UPDATE payroll_runs SET status = 'COMPUTING', failed_at = NULL, failure_reason = NULL WHERE tenant_id = $1 AND id = $2`,
@@ -488,351 +634,131 @@ async function runPayrollJob(
       [tenantId, employeeIds.length, chunkSize, runId],
     );
 
-    // Already-done employees (resumability).
+    const freeze = await freezeRunInputs(client, {
+      tenantId,
+      runId,
+      employeeIds,
+      period: {
+        periodStart,
+        periodEnd,
+        financialYear: payload.period?.financialYear ?? null,
+      },
+      policy,
+      runKind,
+      settlementInputs,
+      engineVersion: ENGINE_VERSION,
+      hashVersion: payload.hashVersion === 1 ? 1 : payload.hashVersion === 2 ? 2 : undefined,
+    });
+
     const doneRows = await client.query<{ employee_id: string }>(
       `SELECT employee_id FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
       [tenantId, runId],
     );
     const doneSet = new Set(doneRows.rows.map((r) => r.employee_id));
-    const remaining = employeeIds.filter((id) => !doneSet.has(id));
-
-    await recordStep({ client, tenantId, runId, step: 'compute', status: 'RUNNING' });
-
-    if (remaining.length === 0) {
-      // Finalize: compute the full result hash and mark the run COMPUTED.
-      const snapshots = await assembleSnapshots(
-        client,
-        employeeIds,
-        { periodStart, periodEnd },
-        { runKind, settlement: settlementRun, settlementInputs },
-      );
-      const packs = await loadEffectivePacks(client);
-      const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
-        snapshot,
-        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        policy,
-        rulePacks: packs,
-        runKind,
-      }));
-      const result = computePayrollRun(inputs, packs);
-
-      // Ensure every employee's payment obligation exists (idempotent).
-      for (const r of result.results) {
-        await client.query(
-          `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
-           VALUES ($1, $2, $3, $4, 'OPEN')
-           ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-          [tenantId, runId, r.employeeId, r.netPaise.toString()],
-        );
-      }
-
-      const manifest = {
-        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        entityId,
-        // The policy the money was actually computed with. It used to be
-        // `null`, which made the manifest a lie: the run record said "no
-        // policy" while the engine had applied one.
-        policy,
-        rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
-        engineVersion: '0.2.0',
-        runKind: runKind ?? 'REGULAR',
-        settlementInputs,
-        inputHash: result.runHash,
-        resultHash: result.runHash,
-      };
-
-      await client.query(
-        `UPDATE payroll_runs
-            SET status = 'COMPUTED',
-                snapshot_hash = $2,
-                manifest = $4::jsonb,
-                input_hash = $5,
-                result_hash = $6,
-                computed_employee_count = $7,
-                failed_at = NULL,
-                failure_reason = NULL,
-                pf_admin_top_up_paisa = $8,
-                lwf_employer_min_top_up_paisa = $9
-          WHERE tenant_id = $1 AND id = $3`,
-        [
-          tenantId,
-          result.runHash,
-          runId,
-          JSON.stringify(manifest),
-          result.runHash,
-          result.runHash,
-          employeeIds.length,
-          result.pfAdminTopUpPaise.toString(),
-          result.lwfEmployerMinTopUpPaise.toString(),
-        ],
-      );
-
-      await recordStep({
-        client,
-        tenantId,
-        runId,
-        step: 'compute',
-        status: 'DONE',
-        counts: {
-          employees: result.results.length,
-          grossPaise: result.totalGrossPaise.toString(),
-          netPaise: result.totalNetPaise.toString(),
-          blockers: result.blockers.length,
-          warnings: result.warnings.length,
-        },
-      });
-
-      if (createdBy) {
-        await client.query(
-          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-           VALUES ($1, $2, 'payroll.run.computed', 'payroll_run', $3, $4::jsonb)`,
-          [
-            tenantId,
-            createdBy,
-            runId,
-            JSON.stringify({
-              engineVersion: '0.2.0',
-              employees: result.results.length,
-              runHash: result.runHash,
-              blockers: result.blockers.length,
-            }),
-          ],
-        );
-      }
-
-      readyState.value = {
-        runId: runId!,
-        blockers: result.blockers.length,
-        warnings: result.warnings.length,
-      };
-      return { employees: result.results.length, more: false, total: employeeIds.length };
-    }
-
-    // Process one bounded chunk.
-    const chunkIds = remaining.slice(0, chunkSize);
-    const snapshots = await assembleSnapshots(
+    const remaining = freeze.employeeIds.filter((id) => !doneSet.has(id));
+    await recordStep({
       client,
-      chunkIds,
-      { periodStart, periodEnd },
-      { runKind, settlement: settlementRun, settlementInputs },
-    );
-    const packs = await loadEffectivePacks(client);
-    const inputs: ComputeInput[] = snapshots.map((snapshot) => ({
-      snapshot,
-      period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-      policy,
-      rulePacks: packs,
-      runKind,
-    }));
-    const result = computePayrollRun(inputs, packs);
-
-    // Persist chunk outputs (idempotent).
-    for (const input of inputs) {
-      const employeeResult = result.results.find((e) => e.employeeId === input.snapshot.employeeId);
-      if (!employeeResult) continue;
-
-      await client.query(
-        `INSERT INTO payroll_inputs_snapshot
-           (tenant_id, run_id, employee_id, input_rev, payload, hash)
-         VALUES ($1, $2, $3, 1, $4::jsonb, $5)
-         ON CONFLICT (tenant_id, run_id, employee_id, input_rev) DO NOTHING`,
-        [
-          tenantId,
-          runId,
-          input.snapshot.employeeId,
-          JSON.stringify(input.snapshot, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
-          employeeResult.inputHash,
-        ],
-      );
-
-      let seq = 0;
-      for (const line of employeeResult.lines) {
-        await client.query(
-          `INSERT INTO payroll_lines
-             (tenant_id, run_id, employee_id, component_code, kind, amount_paisa, qty,
-              rate_paisa, formula_ref, trace, rule_pack_versions, seq)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
-           ON CONFLICT (tenant_id, run_id, employee_id, component_code, seq) DO NOTHING`,
-          [
-            tenantId,
-            runId,
-            input.snapshot.employeeId,
-            line.code,
-            line.kind === 'INFORMATIONAL' ? 'INFO' : line.kind,
-            line.amountPaise.toString(),
-            line.quantity ?? null,
-            line.rate?.toString() ?? null,
-            line.trace?.formula ?? null,
-            JSON.stringify(line.trace ?? {}, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
-            JSON.stringify(employeeResult.rulePackVersions),
-            seq++,
-          ],
-        );
-      }
-
-      await client.query(
-        `INSERT INTO payroll_statements
-           (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
-            employer_cost_paisa, output_hash, result)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-         ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-        [
-          tenantId,
-          runId,
-          input.snapshot.employeeId,
-          employeeResult.grossPaise.toString(),
-          employeeResult.employeeDeductionsPaise.toString(),
-          employeeResult.netPaise.toString(),
-          employeeResult.employerContributionsPaise.toString(),
-          employeeResult.outputHash,
-          JSON.stringify(employeeResult, (_, value) => (typeof value === 'bigint' ? value.toString() : value)),
-        ],
-      );
-
-      await client.query(
-        `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
-         VALUES ($1, $2, $3, $4, 'OPEN')
-         ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-        [tenantId, runId, input.snapshot.employeeId, employeeResult.netPaise.toString()],
-      );
-
-      // The employee's TDS ledger entry, in the same transaction as their
-      // statement and lines. The sync path writes it in persistRunOutput; the
-      // worker writes its chunk outputs itself, so it must call the same
-      // shared helper - otherwise a worker-computed run would leave the
-      // ledger empty and the next month would project TDS from zero YTD.
-      await writeTdsLedgerForResult({
-        client,
-        tenantId,
-        runId,
-        periodId,
-        periodStart,
-        input,
-        employeeResult,
-      });
-    }
-
-    const newDone = employeeIds.length - remaining.length + chunkIds.length;
-    await client.query(
-      `UPDATE payroll_runs SET computed_employee_count = $2 WHERE tenant_id = $1 AND id = $3`,
-      [tenantId, newDone, runId],
-    );
-
-    const isLastChunk = remaining.length <= chunkIds.length;
-
-    if (isLastChunk) {
-      // Finalize: compute the full result hash and mark the run COMPUTED.
-      const allSnapshots = await assembleSnapshots(
-        client,
-        employeeIds,
-        { periodStart, periodEnd },
-        { runKind, settlement: settlementRun, settlementInputs },
-      );
-      const allPacks = await loadEffectivePacks(client);
-      const allInputs: ComputeInput[] = allSnapshots.map((snapshot) => ({
-        snapshot,
-        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        policy,
-        rulePacks: allPacks,
-        runKind,
-      }));
-      const finalResult = computePayrollRun(allInputs, allPacks);
-
-      const manifest = {
-        period: { periodStart, periodEnd, financialYear: payload.period?.financialYear ?? '2026-27' },
-        entityId,
-        // The policy the money was actually computed with (see the manifest
-        // note above).
-        policy,
-        rulePacks: allPacks.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
-        engineVersion: '0.2.0',
-        runKind: runKind ?? 'REGULAR',
-        settlementInputs,
-        inputHash: finalResult.runHash,
-        resultHash: finalResult.runHash,
-      };
-
-      await client.query(
-        `UPDATE payroll_runs
-            SET status = 'COMPUTED',
-                snapshot_hash = $2,
-                manifest = $4::jsonb,
-                input_hash = $5,
-                result_hash = $6,
-                computed_employee_count = $7,
-                failed_at = NULL,
-                failure_reason = NULL,
-                pf_admin_top_up_paisa = $8,
-                lwf_employer_min_top_up_paisa = $9
-          WHERE tenant_id = $1 AND id = $3`,
-        [
-          tenantId,
-          finalResult.runHash,
-          runId,
-          JSON.stringify(manifest),
-          finalResult.runHash,
-          finalResult.runHash,
-          employeeIds.length,
-          finalResult.pfAdminTopUpPaise.toString(),
-          finalResult.lwfEmployerMinTopUpPaise.toString(),
-        ],
-      );
-
-      await recordStep({
-        client,
-        tenantId,
-        runId,
-        step: 'compute',
-        status: 'DONE',
-        counts: {
-          employees: finalResult.results.length,
-          grossPaise: finalResult.totalGrossPaise.toString(),
-          netPaise: finalResult.totalNetPaise.toString(),
-          blockers: finalResult.blockers.length,
-          warnings: finalResult.warnings.length,
-        },
-      });
-
-      if (createdBy) {
-        await client.query(
-          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-           VALUES ($1, $2, 'payroll.run.computed', 'payroll_run', $3, $4::jsonb)`,
-          [
-            tenantId,
-            createdBy,
-            runId,
-            JSON.stringify({
-              engineVersion: '0.2.0',
-              employees: finalResult.results.length,
-              runHash: finalResult.runHash,
-              blockers: finalResult.blockers.length,
-            }),
-          ],
-        ).catch(() => undefined);
-      }
-      readyState.value = {
-        runId: runId!,
-        blockers: finalResult.blockers.length,
-        warnings: finalResult.warnings.length,
-      };
-    } else {
-      await recordStep({
-        client,
-        tenantId,
-        runId,
-        step: 'compute',
-        status: 'RUNNING',
-        counts: { employeesDone: newDone, employeesTotal: employeeIds.length },
-      });
-    }
-
-    return { employees: chunkIds.length, more: !isLastChunk, total: employeeIds.length };
+      tenantId,
+      runId,
+      step: 'compute',
+      status: 'RUNNING',
+      counts: {
+        employeesDone: freeze.employeeIds.length - remaining.length,
+        employeesTotal: freeze.employeeIds.length,
+      },
+    });
+    return {
+      terminal: false as const,
+      runId,
+      periodId,
+      frozen: freeze,
+      remaining,
+      chunkSize,
+      createdBy,
+      total: freeze.employeeIds.length,
+    };
   });
 
-  // The run is COMPUTED and durable. Tell the approvers - everyone with
-  // `payroll.approve` except the preparer - through the dispatcher, so
-  // preferences, channel and once-only delivery are the dispatcher's rules.
-  // A notification failure is logged and never changes the outcome.
+  if (setup.terminal || setup.frozen === null) {
+    return { employees: 0, more: false, total: setup.total };
+  }
+
+  const finalizeInTx = async (client: pg.PoolClient): Promise<number> => {
+    const finalized = await finalizeFrozenRun(client, {
+      tenantId,
+      runId: setup.runId,
+      actorId: setup.createdBy,
+    });
+    readyState.value = {
+      runId: setup.runId,
+      blockers: finalized.blockers.length,
+      warnings: finalized.warnings.length,
+    };
+    return finalized.employeeCount;
+  };
+
+  // Graceful shutdown between phases: release the job cleanly (deferrer) so it
+  // is picked up by another worker, without starting a new chunk.
+  if (guard?.shouldStop?.() === true) {
+    return { employees: 0, more: true, total: setup.total };
+  }
+  throwIfLeaseLost(guard);
+
+  let outcome: RunJobOutcome;
+
+  if (setup.remaining.length === 0) {
+    // Everything is already persisted (resumed after crash before finalize):
+    // finalize only, inside a fenced transaction with the per-run advisory lock.
+    const finalizedCount = await db.withTenant(tenantId, async (client) => {
+      await lockPayrollRun(client, setup.runId);
+      if (guard) {
+        await assertRunJobFence(client, {
+          jobId: guard.jobId,
+          tenantId,
+          workerId: guard.workerId,
+          fenceToken: guard.fenceToken,
+        });
+      }
+      return finalizeInTx(client);
+    });
+    outcome = { employees: finalizedCount, more: false, total: setup.total };
+  } else {
+    const chunkIds = setup.remaining.slice(0, Math.max(1, Math.floor(setup.chunkSize)));
+    const chunkOutcome = await db.withTenant(tenantId, async (client) => {
+      await lockPayrollRun(client, setup.runId);
+      if (guard) {
+        await assertRunJobFence(client, {
+          jobId: guard.jobId,
+          tenantId,
+          workerId: guard.workerId,
+          fenceToken: guard.fenceToken,
+        });
+      }
+      const chunk = await computeAndPersistFrozenChunk(client, {
+        tenantId,
+        runId: setup.runId,
+        employeeIds: chunkIds,
+      });
+      if (chunk.remainingEmployeeIds.length === 0) {
+        const employees = await finalizeInTx(client);
+        return { employees, more: false as const };
+      }
+      await recordStep({
+        client,
+        tenantId,
+        runId: setup.runId,
+        step: 'compute',
+        status: 'RUNNING',
+        counts: {
+          employeesDone: setup.total - chunk.remainingEmployeeIds.length,
+          employeesTotal: setup.total,
+        },
+      });
+      return { employees: chunk.computedEmployeeIds.length, more: true as const };
+    });
+    outcome = { employees: chunkOutcome.employees, more: chunkOutcome.more, total: setup.total };
+  }
+
   const ready = readyState.value;
   if (ready) {
     try {
@@ -855,24 +781,17 @@ async function runPayrollJob(
 
 async function main(): Promise<void> {
   const db = new WorkerDatabase(config.appDatabaseUrl);
-  // The transport this deployment uses. With no provider configured it
-  // REFUSES, and the refusal is recorded on the notification - which stays
-  // QUEUED, still owed - instead of a status that says "sent".
   const notificationOutbox = new NotificationOutbox(db, buildNotificationTransport());
-  log('info', 'worker starting', { workerId: config.workerId, queue: config.queue });
+  log('info', 'worker starting', { workerId: db.workerId, queue: config.queue });
 
   let running = true;
   let current: bigint | null = null;
-  const heartbeat = setInterval(() => {
-    if (current !== null) void db.renewLease(current);
-  }, 60_000);
 
   // A liveness line. Without it, a worker that has died looks exactly like a
   // worker that is idle: both leave the queue unclaimed and neither writes a
-  // word. The browser suite waits for this line to know the worker is
-  // actually alive, and an operator watching the log sees the same.
+  // word.
   const alive = setInterval(() => {
-    log('info', 'worker alive', { workerId: config.workerId, busy: current !== null });
+    log('info', 'worker alive', { workerId: db.workerId, busy: current !== null });
   }, 15_000);
 
   const shutdown = (signal: string) => {
@@ -882,10 +801,6 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 
-  // Orphan reconciliation. A run in COMPUTING whose compute job is terminal
-  // must come back as FAILED with the reason - once at start (so a deploy
-  // heals what was left behind), then on a timer as the backstop for any
-  // future failed write. See reconcileAbandonedRuns.
   const reconcile = async (): Promise<void> => {
     try {
       const runs = await db.reconcileAbandonedRuns();
@@ -901,9 +816,6 @@ async function main(): Promise<void> {
   void reconcile();
   const reconciler = setInterval(() => void reconcile(), 60_000);
 
-  // Periodic reminders: a declaration window about to close, and required
-  // documents still not on file. The dispatcher dedupes on the event, so the
-  // sweep can run as often as it likes; five minutes keeps it cheap.
   const notificationDispatcher = createNotificationDispatcher(db);
   const sweep = async (): Promise<void> => {
     try {
@@ -915,11 +827,11 @@ async function main(): Promise<void> {
           }),
       });
       if (result.closingMessages > 0 || result.documentMessages > 0) {
-        log('info', 'reminder sweep queued messages', { workerId: config.workerId, ...result });
+        log('info', 'reminder sweep queued messages', { workerId: db.workerId, ...result });
       }
     } catch (error) {
       log('error', 'reminder sweep failed', {
-        workerId: config.workerId,
+        workerId: db.workerId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -928,14 +840,6 @@ async function main(): Promise<void> {
   const sweeper = setInterval(() => void sweep(), 5 * 60_000);
 
   while (running) {
-    // The notification outbox drains on EVERY pass of the loop, not only
-    // when the payroll queue is empty. It used to be reachable only through
-    // an HTTP endpoint, so in production nothing drained it: a queued
-    // notification could sit QUEUED for ever, and a payslip notice or a
-    // compliance mail would never be sent.
-    //
-    // The drain cannot take the worker down: a failure here is logged and
-    // the payroll loop carries on.
     try {
       const drained = await drainNotificationOutbox(
         db,
@@ -944,25 +848,38 @@ async function main(): Promise<void> {
       );
       if (drained.claimed > 0) {
         log('info', 'notification outbox drained', {
-          workerId: config.workerId,
+          workerId: db.workerId,
           ...drained,
         });
       }
     } catch (error) {
       log('error', 'notification drain failed', {
-        workerId: config.workerId,
+        workerId: db.workerId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
 
-    const processed = await processNextJob(db, (job) => (current = job));
+    let processed = false;
+    try {
+      processed = await processNextJob(
+        db,
+        (jobId) => {
+          current = jobId;
+        },
+        { shouldStop: () => !running },
+      );
+    } catch (error) {
+      log('error', 'worker job loop error', {
+        workerId: db.workerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     if (!processed) {
       await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
     }
     current = null;
   }
 
-  clearInterval(heartbeat);
   clearInterval(alive);
   clearInterval(reconciler);
   clearInterval(sweeper);
@@ -972,15 +889,6 @@ async function main(): Promise<void> {
 
 /**
  * Drain the notification outbox.
- *
- * The claim is cross-tenant (one SECURITY DEFINER function, the same shape as
- * `claim_next_job`); the delivery is not. Every claimed row is delivered
- * inside its own tenant's transaction, so the message is read, sent and
- * marked under row-level security.
- *
- * The counts are the honest ones: `sent` is what a provider accepted,
- * `failed` is what a provider refused, and `refused` is what the DEPLOYMENT
- * could not send - those rows stay QUEUED, with the reason on them.
  */
 export async function drainNotificationOutbox(
   db: WorkerDatabase,
@@ -999,7 +907,7 @@ export async function drainNotificationOutbox(
   let refused = 0;
   let skipped = 0;
   for (const row of claimed) {
-    const outcome = await outbox.sendClaimed(row.tenantId, row.id, config.workerId);
+    const outcome = await outbox.sendClaimed(row.tenantId, row.id, db.workerId);
     if (outcome === 'sent') sent += 1;
     else if (outcome === 'failed') failed += 1;
     else if (outcome === 'refused') refused += 1;
@@ -1008,28 +916,103 @@ export async function drainNotificationOutbox(
   return { claimed: claimed.length, sent, failed, refused, skipped };
 }
 
+export interface ProcessNextJobOptions {
+  shouldStop?: () => boolean;
+}
+
 export async function processNextJob(
   db: WorkerDatabase,
-  onJobStart?: (jobId: bigint) => void,
+  onJobStart?: (jobId: bigint, fenceToken?: bigint) => void,
+  options: ProcessNextJobOptions = {},
 ): Promise<boolean> {
   let job: Awaited<ReturnType<WorkerDatabase['claimNextJob']>> = null;
   try {
     job = await db.claimNextJob();
   } catch (error) {
-    log('error', 'worker claim failed', { error: error instanceof Error ? error.message : String(error) });
+    log('error', 'worker claim failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
     return false;
   }
   if (!job) return false;
 
-  onJobStart?.(job.id);
+  onJobStart?.(job.id, job.fenceToken);
   const startedAt = Date.now();
   const requestId = job.payload?.requestId;
+  const abortController = new AbortController();
+  let leaseLost = false;
+
+  // F-06 heartbeat: self-scheduling, non-overlapping, all rejections caught.
+  const heartbeat = startHeartbeatLoop({
+    intervalMs: db.heartbeatIntervalMs,
+    renew: () => db.renewLease(job!.id, job!.fenceToken),
+    onLeaseLost: (reason) => {
+      leaseLost = true;
+      abortController.abort();
+      log('warn', 'worker lease lost', {
+        requestId,
+        jobId: String(job!.id),
+        tenantId: job!.tenantId,
+        fenceToken: String(job!.fenceToken),
+        reason,
+      });
+    },
+    onError: (error) => {
+      log('error', 'worker heartbeat failed', {
+        requestId,
+        jobId: String(job!.id),
+        tenantId: job!.tenantId,
+        fenceToken: String(job!.fenceToken),
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+  let heartbeatStopped = false;
+  const stopHeartbeat = (): void => {
+    if (!heartbeatStopped) {
+      heartbeatStopped = true;
+      heartbeat.stop();
+    }
+  };
+
   try {
-    const outcome = await runPayrollJob(db, job.tenantId, job.payload);
-    if (outcome.more) {
-      await db.deferJob(job.id, job.tenantId);
+    const outcome = await runPayrollJob(db, job.tenantId, job.payload, {
+      guard: {
+        jobId: job.id,
+        workerId: db.workerId,
+        fenceToken: job.fenceToken,
+        signal: abortController.signal,
+        leaseLost: () => leaseLost,
+        shouldStop: options.shouldStop,
+      },
+    });
+    if (leaseLost) {
+      log('warn', 'worker stale attempt discarded', {
+        requestId,
+        jobId: String(job.id),
+        tenantId: job.tenantId,
+        fenceToken: String(job.fenceToken),
+      });
+    } else if (outcome.more) {
+      const kept = await db.deferJob(job.id, job.tenantId, job.fenceToken);
+      if (!kept) {
+        log('warn', 'worker stale defer discarded', {
+          requestId,
+          jobId: String(job.id),
+          tenantId: job.tenantId,
+          fenceToken: String(job.fenceToken),
+        });
+      }
     } else {
-      await db.finishJob(job.id, 'DONE');
+      const finished = await db.finishJob(job.id, job.fenceToken, 'DONE');
+      if (!finished) {
+        log('warn', 'worker stale finish discarded', {
+          requestId,
+          jobId: String(job.id),
+          tenantId: job.tenantId,
+          fenceToken: String(job.fenceToken),
+        });
+      }
     }
     log('info', 'worker job done', {
       requestId,
@@ -1039,26 +1022,57 @@ export async function processNextJob(
       durationMs: Date.now() - startedAt,
     });
   } catch (error) {
+    stopHeartbeat();
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof JobLeaseLostError || leaseLost) {
+      log('warn', 'worker stale attempt aborted', {
+        requestId,
+        jobId: String(job.id),
+        tenantId: job.tenantId,
+        fenceToken: String(job.fenceToken),
+        error: message,
+      });
+      return true;
+    }
     log('error', 'worker job failed', {
       requestId,
       jobId: String(job.id),
       tenantId: job.tenantId,
+      fenceToken: String(job.fenceToken),
       attempt: job.attempts,
       error: message,
       durationMs: Date.now() - startedAt,
     });
-    await db.requeue(job.id, job.tenantId, message, job.attempts).catch((requeueError) => {
+    let stale = false;
+    try {
+      const requeued = await db.requeue(
+        job.id,
+        job.fenceToken,
+        job.tenantId,
+        message,
+        job.attempts,
+      );
+      if (!requeued) {
+        stale = true;
+        log('warn', 'worker stale requeue discarded', {
+          requestId,
+          jobId: String(job.id),
+          tenantId: job.tenantId,
+          fenceToken: String(job.fenceToken),
+        });
+      }
+    } catch (requeueError) {
       log('error', 'worker requeue failed', {
         requestId,
         jobId: String(job.id),
         error: requeueError instanceof Error ? requeueError.message : String(requeueError),
       });
-    });
+    }
     // If exhausted, mark the run FAILED with the reason.
-    if (job.attempts >= config.maxAttempts && job.payload?.runId) {
+    if (!stale && job.attempts >= db.maxAttempts && job.payload?.runId) {
       try {
         await db.withTenant(job.tenantId, async (client) => {
+          await lockPayrollRun(client, job.payload.runId);
           await client.query(
             `UPDATE payroll_runs
                 SET status = 'FAILED', failed_at = now(), failure_reason = $3
@@ -1075,20 +1089,21 @@ export async function processNextJob(
           });
         });
       } catch (markError) {
-        log('error', 'mark run failed error', { error: markError instanceof Error ? markError.message : String(markError) });
+        log('error', 'mark run failed error', {
+          error: markError instanceof Error ? markError.message : String(markError),
+        });
       }
     }
+  } finally {
+    stopHeartbeat();
   }
   return true;
 }
 
-export { WorkerDatabase, config as workerConfig };
+export { WorkerDatabase, config as workerConfig, runPayrollJob };
 
 const isEntryPoint =
   process.argv[1] !== undefined &&
-  // pathToFileURL percent-encodes the path: a path with a space in it ("C:\Program
-  // Files\..." or a project folder with a space) produces a URL that differs
-  // from import.meta.url, and the worker would silently never start.
   import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isEntryPoint) {
   void main();

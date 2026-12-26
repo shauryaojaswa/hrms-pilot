@@ -453,8 +453,9 @@ const epfSplitMonth: GoldenScenario = (() => {
       'PF: TWO rule-packs in ONE run (2014.09.01 + 2026.09.17)',
       'PF: each segment rounded separately, one ECR',
       'PF: segment wages allocated by payable days from the day-level sheet',
-      'EPS: segment 1 capped at ₹15,000 (₹1,250.00), segment 2 uncapped (₹1,244.00)',
-      'EDLI: ₹75.00 + ₹75.00',
+      'PF: the MONTHLY ceiling is prorated by segment service days — segment 1 capped at 15,000 × 16/30 = ₹8,000, segment 2 at 25,000 × 14/30 = ₹11,666.67 (EPFO FAQ Q7 Scenario C, F-32)',
+      'EPS: 8.33% of the prorated-capped wage — ₹666.40 → ₹666 and ₹971.83 → ₹972',
+      'EDLI: 0.5% of the prorated-capped wage — ₹40 + ₹58',
     ],
     period: SEP_2026,
   };
@@ -759,11 +760,13 @@ const fullAndFinal: GoldenScenario = (() => {
     id: 'full-and-final-settlement',
     title: 'Full and final settlement — gratuity, leave encashment and notice pay',
     covers: [
-      'settlement: gratuity = last drawn wages × 15 ÷ 26 × completed years',
-      'settlement: a part-year of exactly six months counts as a whole year',
+      'settlement: gratuity = last drawn wages × 15 ÷ 26 × credited years (CoSS s.53(2), Rule 33)',
+      'settlement: service counted from join 2020-01-01 to exit 2026-11-30 = 6 years + 11 months → 7 credited years (a remainder STRICTLY over six months only)',
+      'settlement: gratuity capped at the ₹20,00,000 statutory maximum',
       'settlement: leave encashment = wages ÷ 30 × leave days',
       'settlement: notice pay = wages ÷ 30 × notice days',
       'settlement: the terminal dues are earnings and are paid',
+      'settlement: taxable terminal dues enter TDS — with no TDS declaration on this snapshot the run raises TDS_INPUT_MISSING (never silent zero TDS) (F-12)',
     ],
     period: NOV_2026,
   };
@@ -801,9 +804,10 @@ const negativeNet: GoldenScenario = (() => {
     id: 'negative-net-blocker',
     title: 'A negative net pay is a BLOCKER, not a negative cheque',
     covers: [
-      'negative net: the run is BLOCKED, the number is still reported',
+      'deduction cap: the loan DEDUCTION line is reduced to the lawful amount applied',
       'deduction cap: s.18(3) — the excess is carried forward, never silently absorbed',
       'deduction cap: the excess is an INFORMATIONAL line, not a deduction',
+      'negative net: an other-law statutory recovery outside the s.18(3) pool drives net below zero and BLOCKS the run',
     ],
     period: NOV_2026,
   };
@@ -817,7 +821,22 @@ const negativeNet: GoldenScenario = (() => {
           structure: STANDARD_STRUCTURE,
           monthly: { BASIC: R('15000'), SPECIAL_ALLOWANCE: R('9000') },
           attendance: attendance(30, { presentDays: 21, weeklyOffDays: 9 }),
+          // A private loan is capped by the F-29 waterfall (₹12,000 applied,
+          // ₹28,000 carried forward) — it can no longer produce a negative net.
           loans: [{ code: 'LOAN_EMI', name: 'Loan EMI', amountPaise: R('40000') }],
+          // Other-law statutory levies sit OUTSIDE the s.18(3) pool and are
+          // deducted in full; a large prior-period PF recovery exceeds the
+          // month's net and therefore creates the NEGATIVE_NET blocker.
+          oneTime: [
+            {
+              code: 'ARREARS_PF_EMPLOYEE',
+              name: 'PF arrears recovery (prior period)',
+              kind: 'DEDUCTION',
+              character: 'REIMBURSEMENT',
+              tdsWage: false,
+              amountPaise: R('40000'),
+            },
+          ],
         }),
         period: spec.period,
         policy: POLICY,
@@ -858,6 +877,16 @@ const negativeNetRun: GoldenScenario = (() => {
           monthly: { BASIC: R('15000'), SPECIAL_ALLOWANCE: R('9000') },
           attendance: attendance(30, { presentDays: 21, weeklyOffDays: 9 }),
           loans: [{ code: 'LOAN_EMI', name: 'Loan EMI', amountPaise: R('40000') }],
+          oneTime: [
+            {
+              code: 'ARREARS_PF_EMPLOYEE',
+              name: 'PF arrears recovery (prior period)',
+              kind: 'DEDUCTION',
+              character: 'REIMBURSEMENT',
+              tdsWage: false,
+              amountPaise: R('40000'),
+            },
+          ],
         }),
       ].map((snap) => ({
         snapshot: snap,

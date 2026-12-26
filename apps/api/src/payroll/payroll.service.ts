@@ -21,6 +21,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  ENGINE_VERSION,
   canonicalize,
   computePayrollRun,
   computePayrollRunAsync,
@@ -42,10 +43,17 @@ import {
   assembleSnapshots,
   createRunRow,
   isSettlementRunKind,
-  persistRunOutput,
+  loadEffectivePacks,
   recordStep,
   type SettlementInput,
 } from '@hrms/payroll-runner';
+import {
+  computeAndPersistFrozenChunk,
+  finalizeFrozenRun,
+  freezeRunInputs,
+  resolveFinancialYear,
+  withFrozenSnapshotTransaction,
+} from '../../../../packages/payroll-runner/src/run-orchestration.js';
 import { DatabaseService } from '../db/database.service.js';
 import { NotificationDispatcher } from '../notifications/notification-dispatcher.js';
 import { notifyPayrollReadyForApproval } from '../notifications/notification-producers.js';
@@ -225,8 +233,6 @@ export class PayrollService {
   }
 
   private async createRunSync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
-    const packs = await this.rulePacks.effective(context.tenantId);
-
     // AUTHORISATION FIRST. The entity scope is checked before the run is even
     // looked for, and in its own transaction so the refusal is recorded: a
     // caller who may not run payroll for an entity gets a 403 whether or not a
@@ -234,122 +240,129 @@ export class PayrollService {
     // replay used to come first, so a manager bound to one legal entity was
     // handed the OTHER entity's run with a 201 instead of a 403.
     const entityId = await this.authoriseEntity(context, request, 'run.create');
-
     const employeeIds = await this.resolveEmployeeIds(context, request);
-    const inputs = await this.buildInputs(context, request, packs);
-    const requestHash = this.runRequestHash(context, request, employeeIds, entityId, packs);
+    this.assertSettlementInputsInRun(request, employeeIds);
+    const policy = this.effectivePolicy(request);
 
-    const summary = await this.db.withTenant(context.tenantId, async (client) => {
-      const periodId = await this.resolvePeriod(client, context.tenantId, request);
-
-      // Idempotency: the same request returns the existing run.
-      const existing = await client.query<{ id: string }>(
-        `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
-        [context.tenantId, requestHash],
-      );
-      if (existing.rows.length > 0) {
-        return this.summariseRun(client, context.tenantId, existing.rows[0]!.id, employeeIds.length);
-      }
-
-      const runId = await createRunRow({
-        client,
-        tenantId: context.tenantId,
-        periodId,
-        entityId,
-        userId: context.userId,
-        engineVersion: '0.2.0',
-        runKind: request.runKind,
-      });
-
-      const result = computePayrollRun(inputs, packs);
-
-      await persistRunOutput({
-        client,
-        tenantId: context.tenantId,
-        runId,
-        engineVersion: '0.2.0',
-        inputs,
-        result,
-      });
-
-      const manifest = {
-        period: request.period,
-        entityId,
-        policy: request.policy ?? null,
-        rulePacks: packs.map((p) => ({ code: p.code, version: p.version, state: p.state, localBody: p.localBody })),
-        engineVersion: '0.2.0',
-        runKind: request.runKind ?? 'REGULAR',
-        settlementInputs: request.settlementInputs ?? [],
-        inputHash: result.runHash,
-        resultHash: result.runHash,
-      };
-      await client.query(
-        `UPDATE payroll_runs
-            SET status = 'COMPUTED', snapshot_hash = $2, manifest = $4::jsonb,
-                input_hash = $5, result_hash = $6, request_hash = $7,
-                total_employee_count = $8, computed_employee_count = $8,
-                pf_admin_top_up_paisa = $9, lwf_employer_min_top_up_paisa = $10
-          WHERE tenant_id = $1 AND id = $3`,
-        [
+    // F-03/F-04/F-05/F-24: the sync path runs the SAME three-phase frozen
+    // pipeline as the worker inside ONE REPEATABLE READ transaction:
+    // freeze live inputs once → compute/persist statements from the frozen
+    // snapshots → finalize from the stored statements. There is no live-data
+    // re-read after the freeze and no second persistence implementation.
+    //
+    // Concurrent identical/different requests on the same period can hit a
+    // serialization failure or the active-run unique index under REPEATABLE
+    // READ; retrying the whole transaction lets identical requests coalesce on
+    // the committed run (request_hash) and leaves different requests with the
+    // honest unique-conflict response.
+    let outcome: { summary: RunSummary } | null = null;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 5 && outcome === null; attempt++) {
+      try {
+        outcome = await withFrozenSnapshotTransaction(
+          loadConfig().appDatabaseUrl,
           context.tenantId,
-          result.runHash,
-          runId,
-          JSON.stringify(manifest),
-          result.runHash,
-          result.runHash,
-          requestHash,
-          result.results.length,
-          result.pfAdminTopUpPaise.toString(),
-          result.lwfEmployerMinTopUpPaise.toString(),
-        ],
-      );
+          async (client): Promise<{ summary: RunSummary }> => {
+            const periodId = await this.resolvePeriod(client, context.tenantId, request);
+            const packs = await loadEffectivePacks(client);
+            const requestHash = this.runRequestHash(context, request, employeeIds, entityId, packs);
 
-      // Payment obligation ledger (per employee).
-      for (const r of result.results) {
-        await client.query(
-          `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
-           VALUES ($1, $2, $3, $4, 'OPEN')
-           ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-          [context.tenantId, runId, r.employeeId, r.netPaise.toString()],
+            // Idempotency: the same request returns the existing run.
+            const existing = await client.query<{ id: string }>(
+              `SELECT id FROM payroll_runs WHERE tenant_id = $1 AND request_hash = $2 LIMIT 1`,
+              [context.tenantId, requestHash],
+            );
+            if (existing.rows.length > 0) {
+              return {
+                summary: await this.summariseRun(
+                  client,
+                  context.tenantId,
+                  existing.rows[0]!.id,
+                  employeeIds.length,
+                ),
+              };
+            }
+
+            const runId = await createRunRow({
+              client,
+              tenantId: context.tenantId,
+              periodId,
+              entityId,
+              userId: context.userId,
+              engineVersion: ENGINE_VERSION,
+              runKind: request.runKind,
+            });
+            await client.query(
+              `UPDATE payroll_runs
+                  SET status = 'COMPUTING',
+                      total_employee_count = $2,
+                      computed_employee_count = 0,
+                      request_hash = $3
+                WHERE tenant_id = $1 AND id = $4`,
+              [context.tenantId, employeeIds.length, requestHash, runId],
+            );
+
+            const frozen = await freezeRunInputs(client, {
+              tenantId: context.tenantId,
+              runId,
+              employeeIds,
+              period: {
+                periodStart: request.period.periodStart,
+                periodEnd: request.period.periodEnd,
+                financialYear: resolveFinancialYear(
+                  request.period.periodStart,
+                  request.period.financialYear,
+                ),
+              },
+              policy,
+              runKind: request.runKind,
+              settlementInputs: request.settlementInputs ?? [],
+              engineVersion: ENGINE_VERSION,
+              providedSnapshots: request.snapshots,
+            });
+            await computeAndPersistFrozenChunk(client, {
+              tenantId: context.tenantId,
+              runId,
+              employeeIds: frozen.employeeIds,
+            });
+            const finalized = await finalizeFrozenRun(client, {
+              tenantId: context.tenantId,
+              runId,
+              actorId: context.userId,
+              requestHash,
+            });
+            const count = finalized.employeeCount;
+            const summary: RunSummary = {
+              runId,
+              status: finalized.status,
+              runKind: request.runKind ?? 'REGULAR',
+              engineVersion: finalized.engineVersion,
+              runHash: finalized.runHash,
+              totalGrossPaise: finalized.totalGrossPaise,
+              totalDeductionsPaise: finalized.totalDeductionsPaise,
+              totalNetPaise: finalized.totalNetPaise,
+              totalEmployerPaise: finalized.totalEmployerPaise,
+              pfAdminTopUpPaise: finalized.pfAdminTopUpPaise,
+              lwfEmployerMinTopUpPaise: finalized.lwfEmployerMinTopUpPaise,
+              employeeCount: count,
+              employeesDone: count,
+              employeesTotal: count,
+              progress: { done: count, total: count },
+              blockers: finalized.blockers,
+              warnings: finalized.warnings,
+            };
+            return { summary };
+          },
         );
+      } catch (error) {
+        lastError = error;
+        const code = (error as { code?: string } | null)?.code;
+        if (code !== '40001' && code !== '40P01' && code !== '23505') throw error;
+        await new Promise((resolve) => setTimeout(resolve, 10 + attempt * 15));
       }
-
-      await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-         VALUES ($1, $2, 'payroll.run.computed', 'payroll_run', $3, $4::jsonb)`,
-        [
-          context.tenantId,
-          context.userId,
-          runId,
-          JSON.stringify({
-            engineVersion: '0.2.0',
-            employees: result.results.length,
-            runHash: result.runHash,
-            blockers: result.blockers.length,
-          }),
-        ],
-      );
-
-      return {
-        runId,
-        status: 'COMPUTED',
-        runKind: request.runKind ?? 'REGULAR',
-        engineVersion: '0.2.0',
-        runHash: result.runHash,
-        totalGrossPaise: result.totalGrossPaise.toString(),
-        totalDeductionsPaise: result.totalDeductionsPaise.toString(),
-        totalNetPaise: result.totalNetPaise.toString(),
-        totalEmployerPaise: result.totalEmployerPaise.toString(),
-        pfAdminTopUpPaise: result.pfAdminTopUpPaise.toString(),
-        lwfEmployerMinTopUpPaise: result.lwfEmployerMinTopUpPaise.toString(),
-        employeeCount: result.results.length,
-        employeesDone: result.results.length,
-        employeesTotal: result.results.length,
-        progress: { done: result.results.length, total: result.results.length },
-        blockers: result.blockers,
-        warnings: result.warnings,
-      };
-    });
+    }
+    if (outcome === null) throw lastError;
+    const summary = outcome.summary;
 
     // The run is computed and waiting for a second person: tell every approver
     // EXCEPT the preparer (maker-checker). The run is already durable at this
@@ -372,8 +385,6 @@ export class PayrollService {
   }
 
   private async createRunAsync(context: TenantContext, request: PayrollRequest): Promise<RunSummary> {
-    const packs = await this.rulePacks.effective(context.tenantId);
-
     let employeeIds = request.employeeIds;
     if ((!employeeIds || employeeIds.length === 0) && request.snapshots && request.snapshots.length > 0) {
       // Inline snapshots cannot be worker-processed; fall back to sync.
@@ -396,12 +407,15 @@ export class PayrollService {
     // employees in a different order are the same request.
     const canonicalIds = [...employeeIds].sort();
     this.assertSettlementInputsInRun(request, canonicalIds);
-    const requestHash = this.runRequestHash(context, request, canonicalIds, entityId, packs);
 
     const chunkSize = 25;
 
     return this.db.withTenant(context.tenantId, async (client) => {
       const periodId = await this.resolvePeriod(client, context.tenantId, request);
+      // Hash with the same effective packs the worker will freeze (read in
+      // this transaction rather than the short-lived in-memory pack cache).
+      const packs = await loadEffectivePacks(client);
+      const requestHash = this.runRequestHash(context, request, canonicalIds, entityId, packs);
 
       // Idempotency: the same request returns the existing run.
       const existing = await client.query<{ id: string }>(
@@ -418,7 +432,7 @@ export class PayrollService {
         periodId,
         entityId,
         userId: context.userId,
-        engineVersion: '0.2.0',
+        engineVersion: ENGINE_VERSION,
         runKind: request.runKind,
       });
 
@@ -469,7 +483,7 @@ export class PayrollService {
         runId,
         status: 'COMPUTING',
         runKind: request.runKind ?? 'REGULAR',
-        engineVersion: '0.2.0',
+        engineVersion: ENGINE_VERSION,
         runHash: '',
         totalGrossPaise: '0',
         totalDeductionsPaise: '0',
@@ -553,11 +567,7 @@ export class PayrollService {
           WHERE tenant_id = $1 AND id = $2 AND status = 'APPROVED'`,
         [context.tenantId, runId],
       );
-      await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id)
-          VALUES ($1, $2, 'payroll.run.locked', 'payroll_run', $3)`,
-        [context.tenantId, context.userId, runId],
-      );
+      await writeAuditLog(client, { tenantId: context.tenantId, actorId: context.userId, action: 'payroll.run.locked', entity: 'payroll_run', entityId: runId });
 
       const totals = await client.query<{ gross: string; deductions: string; net: string; employer: string; count: string }>(
         `SELECT coalesce(sum(gross_paisa), 0) AS gross,
@@ -574,7 +584,7 @@ export class PayrollService {
       return {
         runId,
         status: 'LOCKED',
-        engineVersion: '0.2.0',
+        engineVersion: ENGINE_VERSION,
         runHash: '',
         totalGrossPaise: String(totalsRow.gross),
         totalDeductionsPaise: String(totalsRow.deductions),
@@ -635,18 +645,18 @@ export class PayrollService {
         `SELECT net_paisa, employee_id, result FROM payroll_statements WHERE tenant_id = $1 AND run_id = $2`,
         [context.tenantId, runId],
       );
-      // The employees in this run, and the month it pays: the loan instalments
-      // due in that month are the ones it deducted.
+      // The employees in this run and the period window: every unpaid loan
+      // instalment due on or before the period end is eligible for recovery.
       const employeeIds = [...new Set(stmts.rows.map((row) => row.employee_id))];
-      const period = await client.query<{ month: string; start_date: string }>(
-        `SELECT to_char(p.start_date, 'YYYY-MM') AS month, p.start_date::text AS start_date
+      const period = await client.query<{ start_date: string; end_date: string }>(
+        `SELECT p.start_date::text AS start_date, p.end_date::text AS end_date
            FROM payroll_periods p
            JOIN payroll_runs r ON r.tenant_id = p.tenant_id AND r.period_id = p.id
           WHERE r.tenant_id = $1 AND r.id = $2`,
         [context.tenantId, runId],
       );
-      const periodMonth = period.rows[0]?.month ?? '';
       const periodStart = period.rows[0]?.start_date ?? null;
+      const periodEnd = period.rows[0]?.end_date ?? periodStart;
       let totalNet = 0n;
       const blockers: { employeeCode: string; code: string; message: string }[] = [];
       const warnings: { employeeCode: string; code: string; message: string }[] = [];
@@ -724,39 +734,83 @@ export class PayrollService {
       if (totalNet < 0n) {
         throw new BadRequestException('run has a negative net pay and cannot be approved');
       }
-      // The loan instalments this month deducted are now deducted: the money
-      // is committed. Marking them in the SAME transaction as the approval is
-      // what makes it exactly once - a recomputation before the approval still
-      // includes the instalment, and no month can deduct it twice.
-      await client.query(
-        `UPDATE employee_loan_instalments li
-            SET deducted = true, deducted_run_id = $3
-           FROM employee_loans l
-          WHERE li.tenant_id = $1
-            AND l.tenant_id = li.tenant_id
-            AND l.id = li.loan_id
-            AND l.status = 'ACTIVE'
-            AND l.employee_id = ANY($2::uuid[])
-            AND li.deducted = false
-            AND to_char(li.due_date, 'YYYY-MM') = $4`,
-        [context.tenantId, employeeIds, runId, periodMonth],
-      );
+      // Record loan recoveries in the append-only per-instalment ledger in the
+      // SAME transaction as approval. Allocating the actual deducted LOAN_EMI
+      // line amount across due, unpaid instalments (oldest due date first)
+      // makes recovery exactly-once and partial-aware: a short deduction leaves
+      // recovered_paisa < total_paisa (deducted stays false) so the balance is
+      // collected next run, and full recovery bridges deducted/deducted_run_id
+      // through the 0094 trigger. The old month-equality UPDATE marked every
+      // instalment of the month fully deducted regardless of what was paid (F-42).
+      if (periodEnd && employeeIds.length > 0) {
+        const loanLines = await client.query<{ employee_id: string; amount_paisa: string }>(
+          `SELECT employee_id, amount_paisa::text AS amount_paisa
+             FROM payroll_lines
+            WHERE tenant_id = $1 AND run_id = $2
+              AND kind = 'DEDUCTION' AND component_code = 'LOAN_EMI'`,
+          [context.tenantId, runId],
+        );
+        const dueInstalments = await client.query<{
+          employee_id: string;
+          id: string;
+          total_paisa: string;
+          recovered_paisa: string;
+        }>(
+          `SELECT l.employee_id, li.id, li.total_paisa::text AS total_paisa,
+                  COALESCE(li.recovered_paisa, 0)::text AS recovered_paisa
+             FROM employee_loan_instalments li
+             JOIN employee_loans l
+               ON l.tenant_id = li.tenant_id AND l.id = li.loan_id
+            WHERE l.tenant_id = $1
+              AND l.employee_id = ANY($2::uuid[])
+              AND l.status = 'ACTIVE'
+              AND li.deducted = false
+              AND COALESCE(li.recovered_paisa, 0) < li.total_paisa
+              AND li.due_date <= $3::date
+            ORDER BY l.employee_id, li.due_date, li.id`,
+          [context.tenantId, employeeIds, periodEnd],
+        );
+        const byEmployee = new Map<string, { id: string; remaining: bigint }[]>();
+        for (const row of dueInstalments.rows) {
+          const remaining = BigInt(row.total_paisa) - BigInt(row.recovered_paisa);
+          if (remaining <= 0n) continue;
+          const list = byEmployee.get(row.employee_id) ?? [];
+          list.push({ id: row.id, remaining });
+          byEmployee.set(row.employee_id, list);
+        }
+        for (const line of loanLines.rows) {
+          let left = BigInt(line.amount_paisa);
+          const queue = byEmployee.get(line.employee_id) ?? [];
+          for (const inst of queue) {
+            if (left <= 0n) break;
+            if (inst.remaining <= 0n) continue;
+            const take = left < inst.remaining ? left : inst.remaining;
+            inst.remaining -= take;
+            left -= take;
+            await client.query(
+              `INSERT INTO loan_instalment_recoveries
+                 (tenant_id, employee_id, instalment_id, run_id, recovered_paisa)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (tenant_id, run_id, instalment_id) DO NOTHING`,
+              [context.tenantId, line.employee_id, inst.id, runId, take.toString()],
+            );
+          }
+        }
+      }
       await client.query(
         `UPDATE payroll_runs
             SET status = 'APPROVED', approved_by = $3, approved_at = now()
           WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, runId, context.userId],
       );
-      await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-         VALUES ($1, $2, 'payroll.run.approved', 'payroll_run', $3, $4::jsonb)`,
-        [
-          context.tenantId,
-          context.userId,
-          runId,
-          JSON.stringify({ acknowledgedWarnings: acknowledgedWarnings ?? [], warnings }),
-        ],
-      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'payroll.run.approved',
+        entity: 'payroll_run',
+        entityId: runId,
+        after: { acknowledgedWarnings: acknowledgedWarnings ?? [], warnings },
+      });
 
       const totals = await client.query<{
         gross: string;
@@ -1297,18 +1351,18 @@ export class PayrollService {
            RETURNING id, classification, note`,
           [context.tenantId, runId, previousRunId, employeeId, componentCode, body.classification, body.note.trim()],
         );
-        await client.query(
-          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-           VALUES ($1,$2,'payroll.run.variance.classified','payroll_run_variance',$3,$4::jsonb)`,
-          [context.tenantId, context.userId, ins.rows[0].id, JSON.stringify({ runId, employeeId, componentCode, classification: body.classification })],
-        );
+        await writeAuditLog(client, {
+          tenantId: context.tenantId, actorId: context.userId, action: 'payroll.run.variance.classified',
+          entity: 'payroll_run_variance', entityId: ins.rows[0].id,
+          after: { runId, employeeId, componentCode, classification: body.classification },
+        });
         return ins.rows[0];
       }
-      await client.query(
-        `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-         VALUES ($1,$2,'payroll.run.variance.classified','payroll_run_variance',$3,$4::jsonb)`,
-        [context.tenantId, context.userId, r.rows[0].id, JSON.stringify({ runId, employeeId, componentCode, classification: body.classification })],
-      );
+      await writeAuditLog(client, {
+        tenantId: context.tenantId, actorId: context.userId, action: 'payroll.run.variance.classified',
+        entity: 'payroll_run_variance', entityId: r.rows[0].id,
+        after: { runId, employeeId, componentCode, classification: body.classification },
+      });
       return r.rows[0];
     });
   }
@@ -1805,7 +1859,10 @@ export class PayrollService {
       period: {
         periodStart: request.period.periodStart,
         periodEnd: request.period.periodEnd,
-        financialYear: request.period.financialYear ?? '2026-27',
+        financialYear: resolveFinancialYear(
+          request.period.periodStart,
+          request.period.financialYear,
+        ),
       },
       policy,
       // The engine resolves law PER EMPLOYEE from this list (PF/ESI segments,
@@ -1969,10 +2026,10 @@ export class PayrollService {
   private async auditRefusal(context: TenantContext, action: string, entityId: string): Promise<void> {
     try {
       await this.db.withTenant(context.tenantId, async (client) => {
-        await client.query(
-          `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id) VALUES ($1, $2, $3, 'payroll_run', $4)`,
-          [context.tenantId, context.userId, 'ACCESS_DENIED:' + action, entityId],
-        );
+        await writeAuditLog(client, {
+          tenantId: context.tenantId, actorId: context.userId,
+          action: 'ACCESS_DENIED:' + action, entity: 'payroll_run', entityId,
+        });
       });
     } catch {
       // best effort

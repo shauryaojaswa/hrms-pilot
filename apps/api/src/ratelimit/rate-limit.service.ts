@@ -95,6 +95,112 @@ export interface RateLimitDecision {
   retryAfterSeconds: number;
 }
 
+export interface WeightedRateLimitInput {
+  limit: number;
+  windowMs: number;
+  currentCount: number;
+  previousCount: number;
+  elapsedInWindowMs: number;
+}
+
+export interface WeightedRateLimitDecision {
+  allowed: boolean;
+  limit: number;
+  /** Exact smooth-window occupancy as a number (decision itself uses BigInt rational math). */
+  weightedCount: number;
+  /** Conservative wait in whole seconds; 0 when allowed, always >= 1 when denied. */
+  retryAfterSeconds: number;
+}
+
+/**
+ * Smooth two-window counter decision (Cloudflare-style weighted sliding window).
+ *
+ *   weighted = currentCount + previousCount * (1 - elapsedInWindowMs / windowMs)
+ *   allowed  = weighted <= limit            (inclusive)
+ *
+ * The decision is computed with exact BigInt rational arithmetic:
+ *   currentCount * windowMs + previousCount * (windowMs - elapsedMs) <= limit * windowMs
+ * so no floating-point rounding can flip a boundary request.
+ *
+ * retryAfterSeconds is the smallest whole number of seconds until the weighted
+ * occupancy would be at or below the limit again, at least 1 when denied.
+ * When currentCount alone exceeds the limit, the wait includes the rest of the
+ * current window plus the decay time in the next window.
+ */
+export function decideWeightedRateLimit(input: WeightedRateLimitInput): WeightedRateLimitDecision {
+  const { limit, windowMs, currentCount, previousCount, elapsedInWindowMs } = input;
+  if (!Number.isInteger(windowMs) || windowMs <= 0) {
+    throw new RangeError('windowMs must be a positive integer');
+  }
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new RangeError('limit must be a non-negative integer');
+  }
+  if (!Number.isInteger(currentCount) || currentCount < 0 || !Number.isInteger(previousCount) || previousCount < 0) {
+    throw new RangeError('counts must be non-negative integers');
+  }
+  if (!Number.isFinite(elapsedInWindowMs)) {
+    throw new RangeError('elapsedInWindowMs must be finite');
+  }
+  // Normalise an elapsed time at or past the end of the window by rolling the
+  // two-window pair forward (current becomes previous, current resets to 0).
+  // The service always passes 0 <= elapsed < windowMs; this makes the pure
+  // helper well-defined for callers that advance the clock by retryAfterSeconds
+  // across a window boundary.
+  let elapsed = Math.max(elapsedInWindowMs, 0);
+  let currentNow = currentCount;
+  let previousNow = previousCount;
+  if (elapsed >= windowMs) {
+    const windows = Math.floor(elapsed / windowMs);
+    elapsed -= windows * windowMs;
+    if (windows === 1) {
+      previousNow = currentNow;
+      currentNow = 0;
+    } else {
+      previousNow = 0;
+      currentNow = 0;
+    }
+  }
+  const W = BigInt(windowMs);
+  const current = BigInt(currentNow);
+  const previous = BigInt(previousNow);
+  const elapsedBig = BigInt(Math.floor(elapsed));
+  const denominator = W;
+  const numerator = current * W + previous * (W - elapsedBig);
+  const allowed = numerator <= BigInt(limit) * W;
+
+  let retryAfterSeconds = 0;
+  if (!allowed) {
+    let waitNumerator: bigint;
+    let waitDenominator: bigint;
+    if (currentNow <= limit) {
+      // previousNow > 0 here (otherwise weighted <= current <= limit).
+      waitNumerator = W * (previous - BigInt(limit - currentNow)) - elapsedBig * previous;
+      waitDenominator = previous;
+    } else {
+      // Even at the end of this window currentNow alone is over the limit:
+      // finish this window, then wait for currentNow to decay as previous
+      // count in the next window until currentNow * (1 - e/W) <= limit.
+      const remaining = W - elapsedBig;
+      waitNumerator = remaining * current + W * (current - BigInt(limit));
+      waitDenominator = current;
+    }
+    if (waitNumerator <= 0n) {
+      retryAfterSeconds = 1;
+    } else {
+      const perSecond = waitDenominator * 1000n;
+      const seconds = (waitNumerator + perSecond - 1n) / perSecond;
+      retryAfterSeconds = Math.max(1, Number(seconds));
+    }
+  }
+
+  return {
+    allowed,
+    limit,
+    weightedCount: Number(numerator) / Number(denominator),
+    retryAfterSeconds,
+  };
+}
+
 /**
  * Which bucket a request belongs to.
  *
@@ -182,37 +288,59 @@ export class RateLimitService {
     bucket: string,
     key: string,
     fallback: number,
-  ): Promise<{ count: number; limit: number }> {
+  ): Promise<{ currentCount: number; previousCount: number; limit: number }> {
     const now = Date.now();
     const windowStartMs = Math.floor(now / WINDOW_MS) * WINDOW_MS;
     const windowStart = new Date(windowStartMs).toISOString();
-    const { rows } = await this.pool.query<{ count: number; lim: number }>(
+    const previousWindowStart = new Date(windowStartMs - WINDOW_MS).toISOString();
+    // Bound the hot-row counter at 4x the default budget (capped at int4 max)
+    // so a flooding identity stops incrementing the row once far over budget.
+    const capCount = Math.min(2_147_483_647, Math.max(fallback * 4, fallback + 1, 1));
+    const { rows } = await this.pool.query<{
+      current_count: number | string;
+      previous_count: number | string;
+      lim: number | string;
+    }>(
       `WITH limits AS (
          SELECT COALESCE(
                   CASE WHEN t.feature_flags->'rate_limits'->>$2 ~ '^[0-9]+$'
                        THEN (t.feature_flags->'rate_limits'->>$2)::int END,
-                  $6) AS lim
+                  $7) AS lim
            FROM (SELECT 1) AS one
            LEFT JOIN tenants t ON t.id = $1
        ),
        bumped AS (
          INSERT INTO rate_limit_buckets (tenant_id, bucket, key, window_start, count)
-         SELECT $1, $3, $4, $5, 1
+         SELECT $1, $3, $4, $5::timestamptz, 1
            ON CONFLICT (bucket, key, window_start)
-             DO UPDATE SET count = rate_limit_buckets.count + 1
+             DO UPDATE SET count = LEAST(rate_limit_buckets.count + 1, $8)
          RETURNING count
+       ),
+       previous AS (
+         SELECT count
+           FROM rate_limit_buckets
+          WHERE bucket = $3 AND key = $4 AND window_start = $6::timestamptz
        )
-       SELECT bumped.count, limits.lim FROM bumped CROSS JOIN limits`,
-      [tenantId, bucket, bucket, key, windowStart, fallback],
+       SELECT bumped.count AS current_count,
+              COALESCE(previous.count, 0) AS previous_count,
+              limits.lim AS lim
+         FROM bumped CROSS JOIN limits LEFT JOIN previous ON true`,
+      [tenantId, bucket, bucket, key, windowStart, previousWindowStart, fallback, capCount],
     );
-    return { count: Number(rows[0]?.count ?? 1), limit: Number(rows[0]?.lim ?? fallback) };
+    const row = rows[0];
+    return {
+      currentCount: Number(row?.current_count ?? 1),
+      previousCount: Number(row?.previous_count ?? 0),
+      limit: Number(row?.lim ?? fallback),
+    };
   }
 
   /**
    * Count one request against a bucket and say whether it is allowed.
    *
-   * One statement: the counter goes up, the tenant's override is read, and
-   * the new count comes back in the same round trip.
+   * One statement: the current bucket is incremented (bounded), the tenant's
+   * override is read, and the previous window's count comes back in the same
+   * round trip. The smooth two-window decision uses exact integer arithmetic.
    */
   async count(
     tenantId: string | null,
@@ -222,15 +350,22 @@ export class RateLimitService {
   ): Promise<RateLimitDecision> {
     const now = Date.now();
     const windowStartMs = Math.floor(now / WINDOW_MS) * WINDOW_MS;
+    const elapsedInWindowMs = now - windowStartMs;
     try {
       const counted = await this.limitAndCount(tenantId, bucket, key, limit);
-      const retryAfterSeconds = Math.max(1, Math.ceil((windowStartMs + WINDOW_MS - now) / 1000));
-      return {
-        allowed: counted.count <= counted.limit,
-        bucket,
+      const decision = decideWeightedRateLimit({
         limit: counted.limit,
-        count: counted.count,
-        retryAfterSeconds,
+        windowMs: WINDOW_MS,
+        currentCount: counted.currentCount,
+        previousCount: counted.previousCount,
+        elapsedInWindowMs,
+      });
+      return {
+        allowed: decision.allowed,
+        bucket,
+        limit: decision.limit,
+        count: Math.ceil(decision.weightedCount),
+        retryAfterSeconds: decision.retryAfterSeconds,
       };
     } catch (error) {
       // DENY BY DEFAULT: the limiter could not decide, so the request is not

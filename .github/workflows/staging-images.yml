@@ -1,0 +1,195 @@
+name: Staging images (feature branch only, staging ECR only)
+
+# Builds API (+worker bundle), db-tools and web images for the ISOLATED staging
+# environment and pushes them ONLY to hrms-staging-api / hrms-staging-web ECR
+# repositories with immutable tags (v1-stg-* and db-tools-stg-*).
+#
+# Why push-triggered instead of workflow_dispatch-only:
+# GitHub's REST dispatch endpoint 404s for workflows not on the default branch,
+# and this repository must NEVER push main (ci.yml deploy runs on main push).
+# A push to `fix/payroll-algorithm-hardening` runs THIS branch's workflow file.
+#
+# Controls:
+#   - Runs ONLY on fix/payroll-algorithm-hardening (job-level `if` + IAM OIDC
+#     trust sub pinned to ref:refs/heads/fix/payroll-algorithm-hardening).
+#   - Gated by repo variable STAGING_IMAGES_ENABLED == 'true' so pushing infra
+#     before the staging OIDC role exists does not attempt ECR pushes.
+#   - Assumes hrms-staging-github-deploy whose IAM policy allows ECR push ONLY
+#     on arn:aws:ecr:ap-south-1:932432120879:repository/hrms-staging-{api,web}.
+#   - Web API origin comes from .github/staging-images.json and must match
+#     ^https://[a-z0-9]+\.cloudfront\.net$ (prod distribution and hrlance.in
+#     are explicitly rejected).
+
+on:
+  push:
+    branches:
+      - fix/payroll-algorithm-hardening
+    paths:
+      - 'apps/api/**'
+      - 'apps/worker/**'
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'db/**'
+      - 'certs/**'
+      - 'Dockerfile'
+      - 'db/Dockerfile'
+      - '.dockerignore'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/staging-images.json'
+      - '.github/workflows/staging-images.yml'
+  workflow_dispatch:
+    inputs:
+      api_public_url:
+        description: 'Optional override staging CloudFront HTTPS origin'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: hrms-staging-images-branch
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  build-push:
+    name: Build, smoke-test and push staging images
+    if: github.ref_name == 'fix/payroll-algorithm-hardening' && vars.STAGING_IMAGES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout exact pushed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Resolve and guard staging CloudFront API origin
+        id: origin
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='${{ inputs.api_public_url }}'
+          if [ -z "$url" ]; then
+            url=$(node -p "JSON.parse(require('fs').readFileSync('.github/staging-images.json','utf8')).api_public_url")
+          fi
+          if ! echo "$url" | grep -Eq '^https://[a-z0-9]+\.cloudfront\.net$'; then
+            echo "api_public_url must be a bare https://<id>.cloudfront.net origin (got $url)" >&2
+            exit 1
+          fi
+          if echo "$url" | grep -q 'd2fra7jilxrhj8'; then
+            echo "production CloudFront distribution is forbidden" >&2
+            exit 1
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute immutable tags
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          echo "image_tag=v1-stg-${{ github.run_id }}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "db_tag=db-tools-stg-${{ github.run_id }}-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (staging OIDC role only)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::932432120879:role/hrms-staging-github-deploy
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: hrms-staging-images-${{ github.run_id }}
+
+      - name: Verify AWS account
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACCT=$(aws sts get-caller-identity --query Account --output text)
+          test "$ACCT" = "932432120879"
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build API/worker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          REG=${{ steps.ecr.outputs.registry }}
+          docker build --build-arg APP=api -t "$REG/hrms-staging-api:${{ steps.tags.outputs.image_tag }}" .
+
+      - name: Build db-tools image
+        shell: bash
+        run: |
+          set -euo pipefail
+          REG=${{ steps.ecr.outputs.registry }}
+          docker build -f db/Dockerfile -t "$REG/hrms-staging-api:${{ steps.tags.outputs.db_tag }}" .
+
+      - name: Build web image (staging API origin baked in)
+        shell: bash
+        run: |
+          set -euo pipefail
+          REG=${{ steps.ecr.outputs.registry }}
+          docker build -f apps/web/Dockerfile \
+            --build-arg NEXT_PUBLIC_API_BASE_URL='${{ steps.origin.outputs.url }}' \
+            --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
+            -t "$REG/hrms-staging-web:${{ steps.tags.outputs.image_tag }}" .
+
+      - name: Smoke test images with production env contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          REG=${{ steps.ecr.outputs.registry }}
+          pwsh -File infra/scripts/smoke-images.ps1 -Role api \
+            -ApiImage "$REG/hrms-staging-api:${{ steps.tags.outputs.image_tag }}" \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          pwsh -File infra/scripts/smoke-images.ps1 -Role worker \
+            -WorkerImage "$REG/hrms-staging-api:${{ steps.tags.outputs.image_tag }}" \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          pwsh -File infra/scripts/smoke-images.ps1 -Role web \
+            -WebImage "$REG/hrms-staging-web:${{ steps.tags.outputs.image_tag }}"
+
+      - name: Push staging tags (immutable repositories)
+        shell: bash
+        run: |
+          set -euo pipefail
+          REG=${{ steps.ecr.outputs.registry }}
+          docker push "$REG/hrms-staging-api:${{ steps.tags.outputs.image_tag }}"
+          docker push "$REG/hrms-staging-api:${{ steps.tags.outputs.db_tag }}"
+          docker push "$REG/hrms-staging-web:${{ steps.tags.outputs.image_tag }}"
+
+      - name: Summarize tags for Terraform apply
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### Staging images pushed to hrms-staging-api / hrms-staging-web (commit ${GITHUB_SHA})"
+            echo ""
+            echo '```'
+            echo "image_tag          = \"${{ steps.tags.outputs.image_tag }}\""
+            echo "web_image_tag      = \"${{ steps.tags.outputs.image_tag }}\""
+            echo "db_tools_image_tag = \"${{ steps.tags.outputs.db_tag }}\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

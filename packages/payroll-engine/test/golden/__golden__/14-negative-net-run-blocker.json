@@ -6,7 +6,7 @@
     "run: the block carries the employee code it belongs to",
     "run: the other employees are still computed — a blocker is not an excuse to skip work"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -16,9 +16,9 @@
     {
       "employeeId": "emp-run-101",
       "employeeCode": "B101",
-      "engineVersion": "0.2.0",
-      "inputHash": "3b5d0c672d0a749e0b6b5112ca375e82045f547280b10b9a1697d3c44fbf4179",
-      "outputHash": "f1dbd8d048be8d519a2e2413850540e5ac09521bf8e99c4b7e54e88613dac2fb",
+      "engineVersion": "0.3.0",
+      "inputHash": "04fc227ae3830117be0c86cf2ce5b11b845fb7924c2ddff3bdd2e228714a869f",
+      "outputHash": "a852c7057a256aa4a730013f6842d10b4bc1d85369bb95746d5f92162854fe39",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -180,14 +180,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {
@@ -200,9 +200,9 @@
     {
       "employeeId": "emp-run-102",
       "employeeCode": "B102",
-      "engineVersion": "0.2.0",
-      "inputHash": "ff60ccd2b3bb1b7191ec23bacce7b8d721a28dec40d50c93ec8007dde98a013c",
-      "outputHash": "7bc74fbfd5ab9e09268b1ffbfee2dcd82918e851b866cd1fb9c9de3a3597f3dc",
+      "engineVersion": "0.3.0",
+      "inputHash": "7b143b8c3358362e953216d7bb43e3c5b70c399e2d0de349609f74b03e73f6de",
+      "outputHash": "7e5b6ea794faa2d0e4eee09fcacf964f40a60474ff2a3827bbdc0e94e75dd548",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -336,8 +336,8 @@
           "name": "Loan EMI",
           "kind": "DEDUCTION",
           "amount": {
-            "paise": 4000000,
-            "rupee": "₹40,000.00"
+            "paise": 0,
+            "rupee": "₹0.00"
           },
           "quantity": null,
           "rate": null,
@@ -345,12 +345,25 @@
           "formula": null
         },
         {
+          "code": "ARREARS_PF_EMPLOYEE",
+          "name": "PF arrears recovery (prior period)",
+          "kind": "DEDUCTION",
+          "amount": {
+            "paise": 4000000,
+            "rupee": "₹40,000.00"
+          },
+          "quantity": null,
+          "rate": null,
+          "rule": "DEDUCTION.oneTime",
+          "formula": null
+        },
+        {
           "code": "DEDUCTION_CARRY_FORWARD",
           "name": "Deduction Carry-forward (excess over cap)",
           "kind": "INFORMATIONAL",
           "amount": {
-            "paise": 2800000,
-            "rupee": "₹28,000.00"
+            "paise": 4000000,
+            "rupee": "₹40,000.00"
           },
           "quantity": null,
           "rate": null,
@@ -390,14 +403,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {
@@ -406,9 +419,14 @@
           "message": "Employee has taxable salary but no TDS declaration — no tax deducted this period."
         },
         {
+          "code": "STATUTORY_LEVIES_EXCEED_GROSS",
+          "severity": "WARNING",
+          "message": "Other-law statutory levies exceed gross above net floor; s.18(2) deductions reduced to zero."
+        },
+        {
           "code": "DEDUCTION_CAP_EXCEEDED",
           "severity": "WARNING",
-          "message": "Non-statutory deductions (4000000 paise) exceed the 0.5 cap on wages (1200000 paise). Carry 2800000 paise forward — s.18(3) read with Rule 13, Wages (Central) Rules 2026."
+          "message": "Non-statutory deductions requested (4000000 paise) exceeded the lawful limit (1200000 paise s.18(3) cap; statutory levies 4288000 paise). 4000000 paise deferred — s.18(3) read with Rule 13, Wages (Central) Rules 2026."
         },
         {
           "code": "NEGATIVE_NET",
@@ -458,7 +476,7 @@
       },
       "establishmentMinimums": []
     },
-    "runHash": "5a88d047d14ef973444f8c7214aa670a1d0689264b1d1b39793bfbbe0b2cb7a1",
+    "runHash": "e2e607696c5738df79baf016659399f7e1a581d66f8d33b3b91d78d0c82e16d8",
     "blockers": [
       {
         "employeeCode": "B102",
@@ -483,8 +501,14 @@
       {
         "employeeCode": "B102",
         "scope": null,
+        "code": "STATUTORY_LEVIES_EXCEED_GROSS",
+        "message": "Other-law statutory levies exceed gross above net floor; s.18(2) deductions reduced to zero."
+      },
+      {
+        "employeeCode": "B102",
+        "scope": null,
         "code": "DEDUCTION_CAP_EXCEEDED",
-        "message": "Non-statutory deductions (4000000 paise) exceed the 0.5 cap on wages (1200000 paise). Carry 2800000 paise forward — s.18(3) read with Rule 13, Wages (Central) Rules 2026."
+        "message": "Non-statutory deductions requested (4000000 paise) exceeded the lawful limit (1200000 paise s.18(3) cap; statutory levies 4288000 paise). 4000000 paise deferred — s.18(3) read with Rule 13, Wages (Central) Rules 2026."
       }
     ]
   },

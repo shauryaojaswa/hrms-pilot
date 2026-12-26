@@ -29,8 +29,20 @@ variable "github_repo_id" {
 # The OIDC provider is managed as a resource. A `data` source for the same URL
 # broke first-time creation: Terraform refreshes every data source at plan time
 # before this resource exists, failing with "not found".
+variable "github_oidc_provider_arn_override" {
+  description = "Optional ARN of an EXISTING account-level GitHub OIDC provider to reference instead of creating one. IAM allows only ONE provider per URL per account, so a second environment in the same account MUST pass the existing ARN here (default empty = unchanged)."
+  type        = string
+  default     = ""
+}
+
+variable "github_deploy_ref_filter" {
+  description = "Suffix after the repo: prefix in github_deploy role trust sub (default '*' = any ref, unchanged). Set e.g. 'ref:refs/heads/my-feature' on non-prod environments to restrict ECR push to one branch."
+  type        = string
+  default     = "*"
+}
+
 resource "aws_iam_openid_connect_provider" "github" {
-  count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
+  count = (var.github_org != "" && var.github_repo != "" && var.github_oidc_provider_arn_override == "") ? 1 : 0
   url   = "https://token.actions.githubusercontent.com"
 
   client_id_list = ["sts.amazonaws.com"]
@@ -49,7 +61,7 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
-  github_oidc_provider_arn = (var.github_org != "" && var.github_repo != "") ? aws_iam_openid_connect_provider.github[0].arn : ""
+  github_oidc_provider_arn = var.github_oidc_provider_arn_override != "" ? var.github_oidc_provider_arn_override : ((var.github_org != "" && var.github_repo != "") ? aws_iam_openid_connect_provider.github[0].arn : "")
   # GitHub now issues `sub` as repo:owner@ownerId/repo@repoId:... on repos with
   # hardened OIDC subjects enabled (verified from CloudTrail principalId). Keep
   # the classic prefix too so both token forms work.
@@ -60,7 +72,7 @@ locals {
 }
 
 resource "aws_iam_role" "github_deploy" {
-  count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
+  count = local.github_oidc_provider_arn != "" ? 1 : 0
   name  = "${local.name_prefix}-github-deploy"
 
   assume_role_policy = jsonencode({
@@ -77,7 +89,7 @@ resource "aws_iam_role" "github_deploy" {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
           }
           StringLike = {
-            "token.actions.githubusercontent.com:sub" = [for p in local.github_sub_prefixes : "${p}*"]
+            "token.actions.githubusercontent.com:sub" = [for p in local.github_sub_prefixes : "${p}${var.github_deploy_ref_filter}"]
           }
         }
       }
@@ -85,7 +97,7 @@ resource "aws_iam_role" "github_deploy" {
   })
 }
 resource "aws_iam_role_policy" "github_deploy_ecr" {
-  count = (var.github_org != "" && var.github_repo != "") ? 1 : 0
+  count = local.github_oidc_provider_arn != "" ? 1 : 0
   name  = "${local.name_prefix}-github-deploy-ecr"
   role  = aws_iam_role.github_deploy[0].id
 

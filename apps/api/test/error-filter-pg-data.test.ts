@@ -40,12 +40,13 @@ describe('HttpExceptionFilter Postgres data-exception mapping', () => {
   });
 
   it('keeps existing 22P02/23503/23514 -> 400 and 23505 -> 409', () => {
-    for (const code of ['22P02', '23503', '23514']) expect(runFilter({ code, message: 'bad input' }).status).toBe(400);
+    for (const code of ['22P02', '23503', '23514', '23502']) expect(runFilter({ code, message: 'bad input' }).status).toBe(400);
     expect(runFilter({ code: '23505', message: 'dup' }).status).toBe(409);
+    expect(runFilter({ code: '23P01', message: 'overlap' }).status).toBe(409);
   });
 
-  it('never downgrades real server/schema failures (42P01 undefined table, 42703 undefined column, 57014, connection errors) to 400 and never leaks message on 500', () => {
-    for (const code of ['42P01', '42703', '57014', '53300', '08001']) {
+  it('never downgrades real server/schema failures (42P01 undefined table, 42703 undefined column, connection errors) to 400 and never leaks message on 500', () => {
+    for (const code of ['42P01', '42703', '53300', '08001']) {
       const r = runFilter({ code, message: 'SECRET INTERNAL SQL DETAIL relation foo does not exist' });
       expect(r.status, code).toBe(500);
       expect(r.body.error).toBe('internal error');
@@ -54,5 +55,18 @@ describe('HttpExceptionFilter Postgres data-exception mapping', () => {
     const plain = runFilter(new Error('boom secret stack'));
     expect(plain.status).toBe(500);
     expect(plain.body).toEqual({ statusCode: 500, error: 'internal error', code: 'INTERNAL' });
+  });
+
+  it('maps transaction timeout/lock timeout/serialization failures to 503 retryable instead of 500', () => {
+    for (const code of ['57014', '55P03']) {
+      const r = runFilter(Object.assign(new Error('canceling statement due to statement timeout'), { code }));
+      expect(r.status).toBe(503);
+      expect(r.body.code).toBe('DB_TIMEOUT');
+    }
+    for (const code of ['40001', '40P01']) {
+      const r = runFilter(Object.assign(new Error('deadlock detected'), { code }));
+      expect(r.status).toBe(503);
+      expect(r.body.code).toBe('DB_CONCURRENT_RETRY');
+    }
   });
 });

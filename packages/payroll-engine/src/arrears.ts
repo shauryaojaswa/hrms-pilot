@@ -7,9 +7,19 @@
  * engine versions and post the difference as arrears in the current run.
  */
 import { paise, type Paise } from '@hrms/money';
-import type { ComponentKind, OneTimeEntry, PayrollResult } from './types.js';
+import type { ComponentKind, OneTimeEntry, PayrollResult, WageCharacter } from './types.js';
 
 const ZERO = paise(0);
+
+/** Other-law statutory levies outside the s.18(3) non-statutory deduction cap. */
+const STATUTORY_DEDUCTION_CODES = new Set([
+  'PF_EMPLOYEE',
+  'VPF',
+  'ESI_EMPLOYEE',
+  'PT',
+  'LWF_EMPLOYEE',
+  'TDS',
+]);
 
 export interface ArrearsDelta {
   code: string;
@@ -18,6 +28,10 @@ export interface ArrearsDelta {
   deltaPaise: Paise;
   beforePaise?: Paise;
   afterPaise?: Paise;
+  /** Wage character of the original line, when the line carried one. */
+  character?: WageCharacter;
+  /** True when the original line was an other-law statutory deduction. */
+  statutoryDeduction?: boolean;
 }
 
 export interface ArrearsResult {
@@ -26,16 +40,33 @@ export interface ArrearsResult {
   netDeltaPaise: Paise;
 }
 
-function aggregate(result: PayrollResult): Map<string, { name: string; kind: ComponentKind; amount: Paise }> {
-  const map = new Map<string, { name: string; kind: ComponentKind; amount: Paise }>();
+function aggregate(
+  result: PayrollResult,
+): Map<string, { name: string; kind: ComponentKind; amount: Paise; character?: WageCharacter; statutoryDeduction?: boolean }> {
+  const map = new Map<
+    string,
+    { name: string; kind: ComponentKind; amount: Paise; character?: WageCharacter; statutoryDeduction?: boolean }
+  >();
   for (const line of result.lines) {
     if (line.kind === 'INFORMATIONAL') continue;
     const key = `${line.kind}::${line.code}`;
     const existing = map.get(key);
     if (existing) {
       existing.amount = (existing.amount + line.amountPaise) as Paise;
+      if (existing.character === undefined && line.wageCharacter !== undefined) {
+        existing.character = line.wageCharacter;
+      }
+      if (existing.statutoryDeduction === undefined && line.statutoryDeduction !== undefined) {
+        existing.statutoryDeduction = line.statutoryDeduction;
+      }
     } else {
-      map.set(key, { name: line.name, kind: line.kind, amount: line.amountPaise });
+      map.set(key, {
+        name: line.name,
+        kind: line.kind,
+        amount: line.amountPaise,
+        character: line.wageCharacter,
+        statutoryDeduction: line.statutoryDeduction,
+      });
     }
   }
   return map;
@@ -64,6 +95,8 @@ export function diffPayrollResults(locked: PayrollResult, recomputed: PayrollRes
       deltaPaise: delta,
       beforePaise: (old?.amount ?? ZERO) as Paise,
       afterPaise: (now?.amount ?? ZERO) as Paise,
+      character: reference.character,
+      statutoryDeduction: reference.statutoryDeduction,
     });
   }
 
@@ -115,16 +148,44 @@ export function arrearsToOneTimeEntries(
         delta.kind === 'EARNING' ? delta.deltaPaise : (-delta.deltaPaise as Paise);
       const kind = netMovement < ZERO ? ('DEDUCTION' as const) : ('EARNING' as const);
       const amountPaise = (netMovement < ZERO ? -netMovement : netMovement) as Paise;
+      const originalWasEarning = delta.kind === 'EARNING';
+      const isStatutoryDeduction =
+        delta.statutoryDeduction === true || STATUTORY_DEDUCTION_CODES.has(delta.code);
+
+      // F-28: preserve the original wage character and statutory character
+      // instead of stamping every positive movement as SPECIAL_ALLOWANCE and
+      // every negative movement as REIMBURSEMENT.
+      //   - Salary arrears (positive movement of an EARNING) keep the original
+      //     line's wage character (BASIC stays BASIC, HRA stays HRA) and remain
+      //     taxable salary.
+      //   - A refund of an over-deducted amount (DEDUCTION shrank -> EARNING)
+      //     is money coming back, not wages and not taxable salary; it must not
+      //     re-enter the wage pool or attract PF/TDS.
+      //   - An other-law statutory deduction delta stays marked statutory so the
+      //     s.18(3) Rule 13 cap never treats it as a private loan deduction.
+      let character: WageCharacter;
+      let tdsWage: boolean;
+      if (kind === 'EARNING') {
+        if (originalWasEarning) {
+          character = delta.character ?? 'SPECIAL_ALLOWANCE';
+          tdsWage = true;
+        } else {
+          character = 'REIMBURSEMENT';
+          tdsWage = false;
+        }
+      } else {
+        character = 'REIMBURSEMENT';
+        tdsWage = false;
+      }
+      const statutoryDeduction = kind === 'DEDUCTION' && isStatutoryDeduction;
       return {
         code: `ARREARS_${delta.code}`,
         name: `Arrears — ${delta.name} (${periodLabel})`,
         kind,
         amountPaise,
-        // Arrears of salary are wages when paid; the exact wage character of the
-        // original line is not carried on PayrollLine, so earnings use the
-        // general wages character. Deduction entries never enter the wage pool.
-        character: kind === 'EARNING' ? ('SPECIAL_ALLOWANCE' as const) : ('REIMBURSEMENT' as const),
-        tdsWage: kind === 'EARNING',
+        character,
+        tdsWage,
+        ...(statutoryDeduction ? { statutoryDeduction: true } : {}),
         trace: {
           rule: 'ARREARS',
           formula: 'revised - paid',
@@ -134,6 +195,9 @@ export function arrearsToOneTimeEntries(
             beforePaise: (delta.beforePaise ?? ZERO).toString(),
             afterPaise: (delta.afterPaise ?? ZERO).toString(),
             deltaPaise: delta.deltaPaise.toString(),
+            originalKind: delta.kind,
+            originalCharacter: delta.character ?? null,
+            statutoryDeduction,
           },
           arrears: {
             version: meta?.version ?? null,

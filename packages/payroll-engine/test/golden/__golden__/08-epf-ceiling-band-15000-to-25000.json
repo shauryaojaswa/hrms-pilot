@@ -6,7 +6,7 @@
     "ESI: inside the ₹21,000 wage limit",
     "professional tax: Karnataka nil slab below ₹25,000"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-10-01",
     "periodEnd": "2026-10-31",
@@ -16,9 +16,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "5178f567353fadc3676e001c16f78a5a9bc771d6a944da70650ef797cd4985b3",
-      "outputHash": "2870e060c43d37c4a183dff2696bd2dd5347dc56c3cf31397761cd6c129910d7",
+      "engineVersion": "0.3.0",
+      "inputHash": "235f23444bd681d143f4afafef45a9202996d9ccedb7d4dd1045df55068c3359",
+      "outputHash": "8a7bafc3643f56d352b55376474e3ebd826668a8e856eb32ef5621a293233a5d",
       "periodMath": {
         "payableDays": "31",
         "lopDays": "0",
@@ -219,14 +219,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

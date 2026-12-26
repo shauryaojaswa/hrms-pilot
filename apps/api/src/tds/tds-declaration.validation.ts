@@ -52,6 +52,11 @@ export const SECTION_FIELDS: Readonly<Record<string, string>> = {
   section80TTAPaise: '80TTA',
   section80EPaise: '80E',
   section80GGPaise: '80GG',
+  // Form 122 / s.392(4)(a) other declarations (stored in deductions JSONB under
+  // their own keys; assembler maps them to dedicated TdsInput fields):
+  housePropertyLossPaisa: 'housePropertyLossPaisa',
+  otherHeadIncomePaisa: 'otherHeadIncomePaisa',
+  otherTdsTcsCreditPaisa: 'otherTdsTcsCreditPaisa',
 };
 
 const PAISE_INTEGER = /^\d+$/;

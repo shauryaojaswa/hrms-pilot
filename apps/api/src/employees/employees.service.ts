@@ -9,7 +9,7 @@ import { validateIfsc } from '../common/ifsc.js';
 import { isPaiseString } from './employees.validation.js';
 import { loadTenantPolicyForDate } from '../payroll/payroll-policy.js';
 import { allocateEmployeeCode, readEmployeeCodePolicy } from './employee-code-policy.js';
-import { esiApplicabilityForMonthly } from '../payroll/esi-applicability.js';
+import { applyEsiContinuation, esiApplicabilityForMonthly, esiContributionPeriodKey } from '../payroll/esi-applicability.js';
 import { VERIFIED_RULE_PACKS, type ComponentDef } from '@hrms/payroll-engine';
 
 import {
@@ -414,8 +414,13 @@ export class EmployeesService {
     const validated = validateSalaryVersionBody(body);
     return this.db.withTenant(tenantId, async (c) => {
       // ensure employee exists
+      // Serialize concurrent salary-version revisions for this employee. The
+      // database trigger also takes a per-employee advisory lock and enforces
+      // no-overlap with SQLSTATE 23P01, but locking the employee row here makes
+      // the app path deterministic (one winner, others wait then fail cleanly
+      // with a 409 instead of racing the close/insert sequence) (F-23/F-27).
       const emp = await c.query(
-        'SELECT id, statutory_flags, employment_type FROM employees WHERE tenant_id=$1 AND id=$2',
+        'SELECT id, statutory_flags, employment_type FROM employees WHERE tenant_id=$1 AND id=$2 FOR UPDATE',
         [tenantId, employeeId],
       );
       if (emp.rows.length === 0) throw new NotFoundException('employee not found');
@@ -530,21 +535,48 @@ export class EmployeesService {
     const policy = await loadTenantPolicyForDate(c, input.tenantId, validFrom);
     if (policy.esiAutoApplicability !== true) return;
 
+    const current = input.statutoryFlags ?? {};
+    const disabled = current.personWithDisability === true || current.esiDisabled === true;
     const decision = esiApplicabilityForMonthly({
       monthly: input.monthly,
       components: input.components,
       policy,
       packs: VERIFIED_RULE_PACKS,
       asOf: validFrom,
+      disabled,
     });
     const apprentice = isApprenticeEmploymentType(input.employmentType);
-    const applicable = apprentice ? false : decision.applicable;
-    const current = input.statutoryFlags ?? {};
-    if (current.esi !== applicable) {
+    // S.O. 2351(E) continuation within the contribution period (F-14), and
+    // higher ₹25,000 disability ceiling where applicable (F-31).
+    // Was the employee already covered and employed at the start of this
+    // contribution period? Only then can S.O. 2351(E) carry coverage through a
+    // mid-period ceiling cross. Fresh versions starting above the limit get
+    // esi=false (see conventions-overlay tests).
+    let coveredAtPeriodStart = false;
+    if (!decision.applicable && current.esi === true && !apprentice) {
+      const pk = esiContributionPeriodKey(validFrom); // 'YYYY-04' or 'YYYY-10'
+      const periodStartIso = pk + '-01';
+      if (periodStartIso < validFrom) {
+        const prior = await c.query<{ ok: boolean }>(
+          `SELECT EXISTS (
+              SELECT 1 FROM employee_salary_versions
+               WHERE tenant_id = $1 AND employee_id = $2
+                 AND recorded_until IS NULL
+                 AND valid_from <= $3::date
+                 AND (valid_to IS NULL OR valid_to >= $3::date)
+            ) AS ok`,
+          [input.tenantId, input.employeeId, periodStartIso],
+        );
+        coveredAtPeriodStart = prior.rows[0]?.ok === true;
+      }
+    }
+    const outcome = applyEsiContinuation(current, decision.applicable, { apprentice, coveredAtPeriodStart });
+    const applicable = outcome.applicable;
+    if (JSON.stringify(outcome.flags) !== JSON.stringify(current)) {
       await c.query(`UPDATE employees SET statutory_flags = $3::jsonb WHERE tenant_id=$1 AND id=$2`, [
         input.tenantId,
         input.employeeId,
-        JSON.stringify({ ...current, esi: applicable }),
+        JSON.stringify(outcome.flags),
       ]);
     }
     await writeAuditLog(c, {

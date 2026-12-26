@@ -119,7 +119,8 @@ export const STARTER_SALARY_COMPONENTS: readonly SalaryComponentInput[] = [
     rounding: 'PAISE_HALF_UP',
     prorate: true,
     balancing: false,
-    character: 'HOUSE_ACCOMMODATION',
+    // Clause (f) house rent allowance (second proviso item), not house accommodation.
+    character: 'HRA',
     exemptUnder: 'HRA',
     exportColumn: null,
     sortOrder: 30,

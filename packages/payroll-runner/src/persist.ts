@@ -10,10 +10,26 @@
  * (`set_config('app.tenant_id', …, true)`). Nothing here opens its own
  * connection: the caller owns the transaction, so a run and its lines are
  * written atomically or not at all.
+ *
+ * F-03/F-04/F-05 notes:
+ *  - `persistEmployeeResult` is the ONE per-employee writer used by both the
+ *    frozen-orchestration path and the legacy `persistRunOutput` wrapper. It
+ *    writes lines, statement (with `output_hash`, `result`, `input_hash`,
+ *    `hash_version`), payment obligation and the TDS ledger row in the caller's
+ *    transaction; every insert is idempotent on its existing unique key.
+ *  - New frozen snapshots are stored losslessly in `canonical_snapshot` (v2
+ *    typed codec, see snapshot-codec.ts) alongside the legacy `payload` jsonb
+ *    which existing readers still use. `payroll_inputs_snapshot.hash` for a
+ *    frozen snapshot is `hashObject(snapshot)` (the snapshot content hash,
+ *    verifiable from the decoded canonical text alone); the employee's engine
+ *    `inputHash` (which also pins period/policy/packs) is stored on
+ *    `payroll_statements.input_hash` and aggregated into the run `input_hash`
+ *    (F-04).
  */
 import type pg from 'pg';
-import type { ComputeInput, PayrollResult, RunResult } from '@hrms/payroll-engine';
+import { hashObject, type ComputeInput, type PayrollResult, type RunResult } from '@hrms/payroll-engine';
 import { writeTdsLedgerForResult } from './tds-ledger.js';
+import { encodeTypedSnapshot, SNAPSHOT_ENCODING_VERSION } from './snapshot-codec.js';
 
 export interface CreateRunArgs {
   client: pg.PoolClient;
@@ -57,6 +73,163 @@ export async function createRunRow(args: CreateRunArgs): Promise<string> {
   return existing.rows[0]!.id;
 }
 
+/** The legacy jsonb shape (bigints stringified) kept for existing readers. */
+function legacySnapshotJson(snapshot: unknown): string {
+  return JSON.stringify(snapshot, (_, value) =>
+    typeof value === 'bigint' ? value.toString() : value,
+  );
+}
+
+export interface FrozenSnapshotRowArgs {
+  client: pg.PoolClient;
+  tenantId: string;
+  runId: string;
+  employeeId: string;
+  snapshot: unknown;
+  /** Content hash of the snapshot (hashObject(snapshot) for v2 rows). */
+  hash: string;
+  canonicalSnapshot: string;
+  encodingVersion?: number;
+}
+
+/**
+ * Insert one immutable frozen input snapshot row. `ON CONFLICT DO NOTHING`
+ * because payroll_inputs_snapshot is append-only by trigger: the first freeze
+ * of a (run, employee, input_rev) wins for ever.
+ */
+export async function insertFrozenSnapshotRow(args: FrozenSnapshotRowArgs): Promise<void> {
+  await args.client.query(
+    `INSERT INTO payroll_inputs_snapshot
+       (tenant_id, run_id, employee_id, input_rev, payload, hash,
+        canonical_snapshot, snapshot_encoding_version)
+     VALUES ($1, $2, $3, 1, $4::jsonb, $5, $6, $7)
+     ON CONFLICT (tenant_id, run_id, employee_id, input_rev) DO NOTHING`,
+    [
+      args.tenantId,
+      args.runId,
+      args.employeeId,
+      legacySnapshotJson(args.snapshot),
+      args.hash,
+      args.canonicalSnapshot,
+      args.encodingVersion ?? SNAPSHOT_ENCODING_VERSION,
+    ],
+  );
+}
+
+export interface PersistEmployeeArgs {
+  client: pg.PoolClient;
+  tenantId: string;
+  runId: string;
+  periodId: string;
+  periodStart: string;
+  input: ComputeInput;
+  employeeResult: PayrollResult;
+  /** 1 = legacy canonical hash, 2 = future hashVersion (F-09). */
+  hashVersion?: number;
+  /**
+   * Legacy persistRunOutput writes the snapshot row here too. Orchestration
+   * writes snapshots in Phase 1 (freezeRunInputs) and passes false.
+   */
+  writeSnapshot?: boolean;
+}
+
+/**
+ * Write one employee's computed output: lines, statement, payment obligation,
+ * TDS ledger row (and optionally the frozen snapshot row). All inserts are
+ * idempotent on the database unique keys, so a resumed chunk that re-processes
+ * an employee can never duplicate money or ledger rows.
+ */
+export async function persistEmployeeResult(args: PersistEmployeeArgs): Promise<void> {
+  const { client, tenantId, runId, input, employeeResult } = args;
+  const employeeId = input.snapshot.employeeId;
+
+  if (args.writeSnapshot === true) {
+    await insertFrozenSnapshotRow({
+      client,
+      tenantId,
+      runId,
+      employeeId,
+      snapshot: input.snapshot,
+      hash: hashObject(input.snapshot),
+      canonicalSnapshot: encodeTypedSnapshot(input.snapshot),
+      encodingVersion: SNAPSHOT_ENCODING_VERSION,
+    });
+  }
+
+  let seq = 0;
+  for (const line of employeeResult.lines) {
+    await client.query(
+      `INSERT INTO payroll_lines
+         (tenant_id, run_id, employee_id, component_code, kind, amount_paisa, qty,
+          rate_paisa, formula_ref, trace, rule_pack_versions, seq)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
+       ON CONFLICT (tenant_id, run_id, employee_id, component_code, seq) DO NOTHING`,
+      [
+        tenantId,
+        runId,
+        employeeId,
+        line.code,
+        line.kind === 'INFORMATIONAL' ? 'INFO' : line.kind,
+        line.amountPaise.toString(),
+        line.quantity ?? null,
+        line.rate?.toString() ?? null,
+        line.trace?.formula ?? null,
+        JSON.stringify(line.trace ?? {}, (_, value) =>
+          typeof value === 'bigint' ? value.toString() : value,
+        ),
+        JSON.stringify(employeeResult.rulePackVersions),
+        seq++,
+      ],
+    );
+  }
+
+  await client.query(
+    `INSERT INTO payroll_statements
+       (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
+        employer_cost_paisa, output_hash, result, input_hash, hash_version)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+     ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+    [
+      tenantId,
+      runId,
+      employeeId,
+      employeeResult.grossPaise.toString(),
+      employeeResult.employeeDeductionsPaise.toString(),
+      employeeResult.netPaise.toString(),
+      employeeResult.employerContributionsPaise.toString(),
+      employeeResult.outputHash,
+      // Bigints are serialized as strings — the engine's money never becomes a float.
+      JSON.stringify(employeeResult, (_, value) =>
+        typeof value === 'bigint' ? value.toString() : value,
+      ),
+      employeeResult.inputHash,
+      args.hashVersion ?? 1,
+    ],
+  );
+
+  await client.query(
+    `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
+     VALUES ($1, $2, $3, $4, 'OPEN')
+     ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+    [tenantId, runId, employeeId, employeeResult.netPaise.toString()],
+  );
+
+  // The TDS ledger row of this employee, in the SAME transaction as the
+  // lines and the statement: the certificate reads it and the next month's
+  // projection carries its detail forward. A no-op when the employee has no
+  // TDS computation. Unique (tenant_id, run_id, employee_id) from 0072 makes
+  // retries idempotent.
+  await writeTdsLedgerForResult({
+    client,
+    tenantId,
+    runId,
+    periodId: args.periodId,
+    periodStart: args.periodStart,
+    input,
+    employeeResult,
+  });
+}
+
 export interface PersistArgs {
   client: pg.PoolClient;
   tenantId: string;
@@ -67,16 +240,18 @@ export interface PersistArgs {
 }
 
 /**
- * Write the frozen inputs, the money lines and the statements of a computed run.
+ * Legacy single-shot writer kept for signature compatibility. The production
+ * sync and worker paths now go through run-orchestration.ts (freeze → chunk →
+ * finalize) which uses `persistEmployeeResult`; this wrapper delegates to the
+ * same per-employee writer and keeps the retry-hash guard.
  *
  * Lines are APPEND-ONLY, so a re-run never updates: it writes a new run. The
- * only thing updated here is the run header's status and hash.
+ * status transition is a compare-and-swap (`AND status IN ('COMPUTING','DRAFT')`)
+ * so a stale writer can never overwrite an already-finalized run.
  */
 export async function persistRunOutput(args: PersistArgs): Promise<void> {
   const { client, tenantId, runId } = args;
 
-  // Retry safety: if lines already exist, never overwrite the header from new
-  // data. Verify the frozen result hash matches before doing anything.
   const existing = await client.query<{
     snapshot_hash: string | null;
     period_id: string;
@@ -110,77 +285,7 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
       (entry) => entry.employeeId === input.snapshot.employeeId,
     );
     if (!employeeResult) continue;
-
-    await client.query(
-      `INSERT INTO payroll_inputs_snapshot
-         (tenant_id, run_id, employee_id, input_rev, payload, hash)
-       VALUES ($1, $2, $3, 1, $4::jsonb, $5)
-       ON CONFLICT (tenant_id, run_id, employee_id, input_rev) DO NOTHING`,
-      [
-        tenantId,
-        runId,
-        input.snapshot.employeeId,
-        JSON.stringify(input.snapshot, (_, value) =>
-          typeof value === 'bigint' ? value.toString() : value,
-        ),
-        employeeResult.inputHash,
-      ],
-    );
-
-    let seq = 0;
-    for (const line of employeeResult.lines) {
-      await client.query(
-        `INSERT INTO payroll_lines
-           (tenant_id, run_id, employee_id, component_code, kind, amount_paisa, qty,
-            rate_paisa, formula_ref, trace, rule_pack_versions, seq)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12)
-         ON CONFLICT (tenant_id, run_id, employee_id, component_code, seq) DO NOTHING`,
-        [
-          tenantId,
-          runId,
-          input.snapshot.employeeId,
-          line.code,
-          line.kind === 'INFORMATIONAL' ? 'INFO' : line.kind,
-          line.amountPaise.toString(),
-          line.quantity ?? null,
-          line.rate?.toString() ?? null,
-          line.trace?.formula ?? null,
-          JSON.stringify(line.trace ?? {}, (_, value) =>
-            typeof value === 'bigint' ? value.toString() : value,
-          ),
-          JSON.stringify(employeeResult.rulePackVersions),
-          seq++,
-        ],
-      );
-    }
-
-    await client.query(
-      `INSERT INTO payroll_statements
-         (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa,
-          employer_cost_paisa, output_hash, result)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
-       ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-      [
-        tenantId,
-        runId,
-        input.snapshot.employeeId,
-        employeeResult.grossPaise.toString(),
-        employeeResult.employeeDeductionsPaise.toString(),
-        employeeResult.netPaise.toString(),
-        employeeResult.employerContributionsPaise.toString(),
-        employeeResult.outputHash,
-        // Bigints are serialized as strings — the engine's money never becomes a float.
-        JSON.stringify(employeeResult, (_, value) =>
-          typeof value === 'bigint' ? value.toString() : value,
-        ),
-      ],
-    );
-
-    // The TDS ledger row of this employee, in the SAME transaction as the
-    // lines and the statement: the certificate reads it and the next month's
-    // projection carries its detail forward. A no-op when the employee has no
-    // TDS computation.
-    await writeTdsLedgerForResult({
+    await persistEmployeeResult({
       client,
       tenantId,
       runId,
@@ -188,13 +293,14 @@ export async function persistRunOutput(args: PersistArgs): Promise<void> {
       periodStart: run.start_date,
       input,
       employeeResult,
+      writeSnapshot: true,
     });
   }
 
   await client.query(
     `UPDATE payroll_runs
         SET status = 'COMPUTED', snapshot_hash = $3
-      WHERE tenant_id = $1 AND id = $2`,
+      WHERE tenant_id = $1 AND id = $2 AND status IN ('COMPUTING', 'DRAFT')`,
     [tenantId, runId, args.result.runHash],
   );
 }

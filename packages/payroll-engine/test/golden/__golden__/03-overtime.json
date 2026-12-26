@@ -7,7 +7,7 @@
     "wages: the 50% denominator DOES include overtime",
     "gross: overtime is an earning and is paid"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -17,9 +17,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "877d5772c2749a01d9ceaa22e2cdda36c719666a80f7d16727df2c8e2991e04d",
-      "outputHash": "d671c02d1a16df2ffa802da3a1d5187c1a770e64cec4364e1564317a5e133dc0",
+      "engineVersion": "0.3.0",
+      "inputHash": "573ed4ee089fd5d2c971ce2daae7c5c5305751d9b6a1cb0039908e4903736336",
+      "outputHash": "1e8b91b71de725640944d86331d8f2bc9cef866413d4b2901ab34e16646c834f",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -210,14 +210,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

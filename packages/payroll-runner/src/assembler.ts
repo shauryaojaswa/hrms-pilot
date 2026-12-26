@@ -15,7 +15,10 @@ import type {
   AttendanceSummary,
   ComponentDef,
   EmployeeSnapshot,
+  TdsDeductions,
+  WageCharacter,
 } from '@hrms/payroll-engine';
+import { parsePerquisiteAndLtaItems } from '@hrms/payroll-engine';
 import { financialYearOf, readPriorTdsYtd, type TdsYtd } from './tds-ledger.js';
 
 /**
@@ -50,6 +53,8 @@ export interface SettlementInput {
   employeeId: string;
   noticePayDays?: number | null;
   leaveEncashmentDays?: number | null;
+  /** Separation reason for statutory gratuity waivers / routes (CoSS s.53) (F-39). */
+  terminationReason?: EmployeeSnapshot['gratuity']['terminationReason'];
 }
 
 /** The same rule the engine uses: these run kinds carry terminal dues. */
@@ -71,6 +76,9 @@ interface EmployeeRow {
   /** Null while the employee is a DRAFT: the assembler refuses such a run. */
   date_of_joining: string | null;
   date_of_exit: string | null;
+  /** Coverage start dates (migration 0093); null = legacy boolean flags govern. */
+  epf_member_from: string | null;
+  eps_member_from: string | null;
   statutory_flags: Record<string, unknown>;
   state_code: string | null;
   local_body: string | null;
@@ -150,6 +158,8 @@ interface FbpRow {
 
 interface LoanInstalmentRow {
   employee_id: string;
+  id?: string;
+  due_date?: string;
   total_paisa: string;
 }
 
@@ -279,7 +289,9 @@ export async function assembleSnapshots(
 
   const employees = await client.query<EmployeeRow>(
     `SELECT e.id, e.employee_code, e.date_of_birth, e.gender, e.date_of_joining,
-            e.date_of_exit, e.statutory_flags, e.employment_type, l.state_code, l.local_body,
+            e.date_of_exit, e.epf_member_from::text AS epf_member_from,
+            e.eps_member_from::text AS eps_member_from,
+            e.statutory_flags, e.employment_type, l.state_code, l.local_body,
             l.id AS location_id, e.tenant_id
        FROM employees e
        LEFT JOIN work_locations l
@@ -418,16 +430,26 @@ export async function assembleSnapshots(
     [ids, period.periodStart, period.periodEnd],
   );
 
+  // Every unpaid instalment DUE ON OR BEFORE the period end is recovered —
+  // not just instalments whose due month equals the pay month. The old
+  // month-equality filter silently skipped overdue instalments from earlier
+  // months, losing the recovery forever (F-42). The remaining unpaid balance
+  // is selected so a partially recovered instalment is picked up again.
   const loanInstalments = await client.query<LoanInstalmentRow>(
-    `SELECT l.employee_id, li.total_paisa
+    `SELECT l.employee_id,
+            li.id,
+            li.due_date::text AS due_date,
+            (li.total_paisa - COALESCE(li.recovered_paisa, 0))::text AS total_paisa
        FROM employee_loan_instalments li
        JOIN employee_loans l
          ON l.tenant_id = li.tenant_id AND l.id = li.loan_id
       WHERE l.employee_id = ANY($1::uuid[])
         AND l.status = 'ACTIVE'
         AND li.deducted = false
-        AND to_char(li.due_date, 'YYYY-MM') = to_char($2::date, 'YYYY-MM')`,
-    [ids, period.periodStart],
+        AND COALESCE(li.recovered_paisa, 0) < li.total_paisa
+        AND li.due_date <= $2::date
+      ORDER BY l.employee_id, li.due_date, li.id`,
+    [ids, period.periodEnd],
   );
 
   // Leave encashment at settlement is derived from the append-only leave
@@ -507,6 +529,26 @@ export async function assembleSnapshots(
     const list = oneTimeByEmployee.get(row.employee_id) ?? [];
     list.push(row);
     oneTimeByEmployee.set(row.employee_id, list);
+  }
+
+  // Rule 15 perquisite & Rule 278 LTA evidence rows (table added in 0102).
+  // Table-absent (42P01 on a pre-0102 DB or lightweight mock client) degrades to
+  // empty cleanly; every other database error propagates loudly.
+  const parsedPerquisiteRows = new Map<string, unknown>();
+  try {
+    const perqRows = await client.query<{ employee_id: string; items: unknown }>(
+      `SELECT employee_id, items
+         FROM employee_perquisite_inputs
+        WHERE employee_id = ANY($1::uuid[])
+          AND period_start = $2::date
+          AND period_end = $3::date`,
+      [ids, period.periodStart, period.periodEnd],
+    );
+    for (const r of perqRows.rows) {
+      parsedPerquisiteRows.set(r.employee_id, r.items);
+    }
+  } catch (err) {
+    if ((err as { code?: string })?.code !== '42P01') throw err;
   }
 
   const reimbursementsByEmployee = new Map<string, ReimbursementRow[]>();
@@ -689,6 +731,15 @@ export async function assembleSnapshots(
       ? (settlementInput?.noticePayDays ?? null)
       : undefined;
 
+    const perqRaw = parsedPerquisiteRows.get(employee.id);
+    const perqParsed = perqRaw !== undefined ? parsePerquisiteAndLtaItems(perqRaw) : { perquisites: [], ltaClaims: [], errors: [] };
+    if (perqParsed.errors.length > 0) {
+      throw new PayrollInputError(
+        `Employee ${employee.employee_code}: stored perquisite/LTA inputs are invalid: ${perqParsed.errors.slice(0, 5).join('; ')}`,
+      );
+    }
+    const disabledEsi = flags.personWithDisability === true || flags.esiDisabled === true;
+
     assembled.push({
       // Only apprentices carry `employmentType` in the snapshot, so no other
       // employee's inputHash changes for a field it never reads.
@@ -716,20 +767,28 @@ export async function assembleSnapshots(
       days: dayRows.length > 0 ? dayRows : null,
       rosteredOffDates: hasRoster ? rosteredOffDates : undefined,
       oneTime: [
-        ...(oneTimeByEmployee.get(employee.id) ?? []).map((row) => ({
-          code: row.code,
-          name: row.label,
-          kind: row.kind,
-          amountPaise: BigInt(row.amount_paisa) as Paise,
-          character: (row.wage_character as any) ?? 'SPECIAL_ALLOWANCE',
-          tdsWage: false,
-        })),
+        ...(oneTimeByEmployee.get(employee.id) ?? []).map((row) => {
+          const character = ((row.wage_character as WageCharacter | null) ?? 'SPECIAL_ALLOWANCE');
+          // One-time bonus / arrears / incentive EARNING is taxable salary (F-30/F-12):
+          // it was previously forced to tdsWage: false, letting bonuses escape TDS.
+          // Only reimbursement character rows are non-taxable.
+          const tdsWage = row.kind === 'EARNING' && character !== 'REIMBURSEMENT' && row.code !== 'REIMBURSEMENT';
+          return {
+            code: row.code,
+            name: row.label,
+            kind: row.kind,
+            amountPaise: BigInt(row.amount_paisa) as Paise,
+            character,
+            tdsWage,
+            ...(row.kind === 'DEDUCTION' && row.code.startsWith('ARREARS_') ? { statutoryDeduction: true } : {}),
+          };
+        }),
         ...(reimbursementsByEmployee.get(employee.id) ?? []).map((row) => ({
           code: 'REIMBURSEMENT',
           name: `Reimbursement: ${row.purpose}`,
           kind: 'EARNING' as const,
           amountPaise: BigInt(row.amount_paisa) as Paise,
-          character: 'REIMBURSEMENT' as any,
+          character: 'REIMBURSEMENT' as WageCharacter,
           tdsWage: false,
         })),
       ],
@@ -746,10 +805,20 @@ export async function assembleSnapshots(
       pf: {
         applicable: flags.pf !== false,
         wageBasis: flags.pfWageBasis === 'ACTUAL' ? 'ACTUAL' : 'CEILING',
-        epsEligible: flags.pfEps !== false,
+        // EPS diversion of 8.33% is an explicit eligibility decision (wages at
+        // joining/implementation <= ₹25,000). A missing flag must not default
+        // every new employee into EPS (F-38).
+        epsEligible: flags.pfEps === true,
         vpfRate: typeof flags.pfVpfRate === 'string' ? flags.pfVpfRate : null,
+        // Coverage start dates (0093). Included ONLY when recorded, so every
+        // existing snapshot keeps its exact inputHash.
+        ...(employee.epf_member_from !== null ? { epfFrom: employee.epf_member_from } : {}),
+        ...(employee.eps_member_from !== null ? { epsFrom: employee.eps_member_from } : {}),
       },
-      esi: { applicable: flags.esi === true },
+      esi: {
+        applicable: flags.esi === true,
+        ...(disabledEsi ? { disabled: true } : {}),
+      },
       pt: {
         exempt: flags.ptExempt === true,
         exemptReason:
@@ -769,6 +838,7 @@ export async function assembleSnapshots(
       gratuity: {
         eligible: flags.gratuityEligible !== false,
         yearsOfService: typeof flags.yearsOfService === 'string' ? flags.yearsOfService : '0',
+        ...(settlement && settlementInput?.terminationReason ? { terminationReason: settlementInput.terminationReason } : {}),
       },
       bonus: {
         daysWorkedInYear:
@@ -789,8 +859,9 @@ export async function assembleSnapshots(
           deductions[k] = BigInt(String(v));
         }
         // Map declaration deduction keys (80C etc.) to TdsDeductions field names.
-        const mappedDeductions: any = {};
-        const keyMap: Record<string, string> = {
+        // Only the Chapter VI-A sections belong in TdsDeductions; Form 122 keys
+        // (housePropertyLossPaisa etc.) map to their own TdsInput fields (F-25).
+        const sectionKeyMap: Record<string, keyof TdsDeductions> = {
           '80C': 'section80C',
           '80D': 'section80D',
           '80CCD1B': 'section80CCD1B',
@@ -799,10 +870,29 @@ export async function assembleSnapshots(
           '80E': 'section80E',
           '80GG': 'section80GG',
         };
-        for (const [k, v] of Object.entries(deductions)) {
-          mappedDeductions[keyMap[k] ?? k] = v;
+        const mappedDeductions: TdsDeductions = {};
+        for (const [k, sectionKey] of Object.entries(sectionKeyMap)) {
+          if (deductions[k] !== undefined) {
+            (mappedDeductions as Record<string, bigint>)[sectionKey] = deductions[k]!;
+          }
         }
+        const paiseExtra = (key: string): Paise | undefined => {
+          const raw = (decl.deductions ?? {})[key];
+          return typeof raw === 'string' && /^\d+$/.test(raw.trim()) ? (BigInt(raw.trim()) as Paise) : undefined;
+        };
+        const hpLoss = paiseExtra('housePropertyLossPaisa');
+        const otherHeadInc = paiseExtra('otherHeadIncomePaisa');
+        const otherCredits = paiseExtra('otherTdsTcsCreditPaisa');
         const prior = priorTdsByEmployee.get(employee.id);
+        // Senior-citizen old-regime slabs (60–79 / 80+) depend on age at any
+        // time during the tax year, i.e. age on 31 March of the FY end
+        // (s.2(100)). Passed only when senior so the snapshot input of every
+        // under-60 employee stays byte-identical (F-40).
+        const fyStartYear = Number(financialYearOf(period.periodStart).slice(0, 4));
+        const taxYearEnd = Number.isFinite(fyStartYear)
+          ? `${fyStartYear + 1}-03-31`
+          : period.periodEnd;
+        const tdsAgeYears = ageInYears(employee.date_of_birth, taxYearEnd);
         return {
           regime: decl.regime,
           monthsElapsedBefore,
@@ -819,8 +909,16 @@ export async function assembleSnapshots(
           childrenCount: decl.children_count,
           annualClaims,
           annualEmployerNpsPaise: BigInt(decl.annual_employer_nps_paisa) as Paise,
+          ...(tdsAgeYears !== null && tdsAgeYears >= 60 ? { ageYears: tdsAgeYears } : {}),
+          ...(hpLoss !== undefined ? { housePropertyLossPaise: hpLoss } : {}),
+          ...(otherHeadInc !== undefined ? { otherHeadIncomePaise: otherHeadInc } : {}),
+          ...(otherCredits !== undefined ? { otherTdsTcsCreditPaise: otherCredits } : {}),
+          ...(flags.panMissing === true ? { panPresentAndValid: false } : {}),
         };
       })(),
+      // Conditional spread: employees without perquisite rows keep exact prior snapshot/inputHash.
+      ...(perqParsed.perquisites && perqParsed.perquisites.length > 0 ? { perquisites: perqParsed.perquisites } : {}),
+      ...(perqParsed.ltaClaims && perqParsed.ltaClaims.length > 0 ? { ltaClaims: perqParsed.ltaClaims } : {}),
     });
   }
   return assembled;

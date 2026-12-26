@@ -7,7 +7,7 @@
     "run: the employer total INCLUDES the top-ups, not just the per-employee lines",
     "run: the establishment minimum is grouped by state"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-06-01",
     "periodEnd": "2026-06-30",
@@ -17,9 +17,9 @@
     {
       "employeeId": "emp-mp001",
       "employeeCode": "MP001",
-      "engineVersion": "0.2.0",
-      "inputHash": "4a5086dd627eafd4b81fcb2254b88344ac38668938234039c0a695d2245792f7",
-      "outputHash": "049de7b5ff1a8535088e00e2ce6ffe9232db380a5df1f7c69433ab2d89722c96",
+      "engineVersion": "0.3.0",
+      "inputHash": "e334d19930afd6576ebfe2e34004b5c7bdba14c64cdfd8a28705fcb786af02c3",
+      "outputHash": "e50b25a076d9acd5643a1e82078a51e8857a67dccae715647ac38e61ff8f254e",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -246,14 +246,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2018.04.01@MP",
         "LWF": "2026.01.30@MP",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2014.09.01",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {
@@ -266,9 +266,9 @@
     {
       "employeeId": "emp-mp002",
       "employeeCode": "MP002",
-      "engineVersion": "0.2.0",
-      "inputHash": "b096dd796f734e3e96679bf3082514fc004204fc3a5db779f7905eb92df6efd8",
-      "outputHash": "049de7b5ff1a8535088e00e2ce6ffe9232db380a5df1f7c69433ab2d89722c96",
+      "engineVersion": "0.3.0",
+      "inputHash": "ffe32e595492d27b02becdf0a38bd370ccc23f94d1c93c33e76f9ff9324eb77e",
+      "outputHash": "e50b25a076d9acd5643a1e82078a51e8857a67dccae715647ac38e61ff8f254e",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -495,14 +495,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2018.04.01@MP",
         "LWF": "2026.01.30@MP",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2014.09.01",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {
@@ -515,9 +515,9 @@
     {
       "employeeId": "emp-ka-003",
       "employeeCode": "KA003",
-      "engineVersion": "0.2.0",
-      "inputHash": "8aeb427b394be3fefed61691737a28ac807bb44e5fe2f35a33733a25bdb60f7e",
-      "outputHash": "2e418cf3b5650c8cba454beb2ada0444a65d8a2dfd2a179fa6be830d53a0f296",
+      "engineVersion": "0.3.0",
+      "inputHash": "243cc2fdeab3cda781fd98bc55600e0ea4ca314d754d5292dfcec8121f9e5e0c",
+      "outputHash": "557a16513df30b21259ac8ec5d314cb3e6add6dbe93adc348cb3c24b732257eb",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -718,14 +718,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2014.09.01",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {
@@ -794,7 +794,7 @@
         }
       ]
     },
-    "runHash": "3e8bcd2cd8ae30566397beb8f2cf9016557a110730aec09ef002a0e2912f5ef0",
+    "runHash": "251b8ac8da327ad4599d75c27860ac89384069fa7451f9eba045e1d062d69b08",
     "blockers": [],
     "warnings": [
       {

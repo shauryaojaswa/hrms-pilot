@@ -8,7 +8,7 @@
     "professional tax: Maharashtra monthly slab",
     "LWF: a half-yearly charge month (December) — employee ₹25, employer ₹75"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-12-01",
     "periodEnd": "2026-12-31",
@@ -18,9 +18,9 @@
     {
       "employeeId": "emp-mh-001",
       "employeeCode": "MH001",
-      "engineVersion": "0.2.0",
-      "inputHash": "ed863a919bbccc8400218bbea4da46d6ed6f26ba82ddf82e4711fc16055adcc1",
-      "outputHash": "b6abb392f7d5a51ac8f943b397065b2abc1dfb5329db1d865c83388d130af84b",
+      "engineVersion": "0.3.0",
+      "inputHash": "283ebdc0d137a9f5c41e71cb3123f7489ab08d3b448ed108f372a6fced4227a3",
+      "outputHash": "03d293906bc6455f641060c5d9b721b4ab8dd9ca3e78bb15048cfd94c941fd39",
       "periodMath": {
         "payableDays": "31",
         "lopDays": "0",
@@ -247,14 +247,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2023.04.01@MH",
         "LWF": "2024.03.18@MH",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

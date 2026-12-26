@@ -27,6 +27,79 @@ import { log } from '../common/logging.js';
 // 'YYYY-MM-DD' string (see packages/payroll-runner/src/dates.ts).
 configurePgDateParsers();
 
+export type TenantIsolationLevel = 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE';
+
+/**
+ * Per-transaction options for withTenant / withSelf. All optional: existing
+ * two-argument callers keep the READ COMMITTED default and env-configured
+ * bounded statement/lock timeouts.
+ */
+export interface TenantTxOptions {
+  isolationLevel?: TenantIsolationLevel;
+  readOnly?: boolean;
+  /** Largest 600_000 ms (10 minutes). 0 disables the server timeout. */
+  statementTimeoutMs?: number;
+  /** Largest 600_000 ms (10 minutes). 0 disables the lock timeout. */
+  lockTimeoutMs?: number;
+}
+
+const ISOLATION_SQL: Readonly<Record<TenantIsolationLevel, string>> = {
+  'READ COMMITTED': 'READ COMMITTED',
+  'REPEATABLE READ': 'REPEATABLE READ',
+  SERIALIZABLE: 'SERIALIZABLE',
+};
+
+const MAX_TX_TIMEOUT_MS = 600_000;
+const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function validateTimeoutMs(name: string, value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_TX_TIMEOUT_MS) {
+    throw new RangeError(`${name} must be an integer between 0 and ${MAX_TX_TIMEOUT_MS} ms`);
+  }
+  return value;
+}
+
+function timeoutFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new RangeError(`${name} must be an integer between 0 and ${MAX_TX_TIMEOUT_MS} ms`);
+  }
+  return validateTimeoutMs(name, Number(raw));
+}
+
+export interface ResolvedTenantTxOptions {
+  isolationLevel: TenantIsolationLevel;
+  readOnly: boolean;
+  statementTimeoutMs: number;
+  lockTimeoutMs: number;
+}
+
+/** Validate options BEFORE BEGIN/pool checkout; fixed allow-lists only. */
+export function resolveTenantTxOptions(
+  opts: TenantTxOptions = {},
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedTenantTxOptions {
+  const isolationLevel = opts.isolationLevel ?? 'READ COMMITTED';
+  if (!Object.prototype.hasOwnProperty.call(ISOLATION_SQL, isolationLevel)) {
+    throw new RangeError(`unsupported transaction isolation level: ${String(isolationLevel)}`);
+  }
+  if (opts.readOnly !== undefined && typeof opts.readOnly !== 'boolean') {
+    throw new TypeError('readOnly must be a boolean');
+  }
+  const statementTimeoutMs =
+    opts.statementTimeoutMs !== undefined
+      ? validateTimeoutMs('statementTimeoutMs', opts.statementTimeoutMs)
+      : timeoutFromEnv(env, 'API_TX_STATEMENT_TIMEOUT_MS', DEFAULT_STATEMENT_TIMEOUT_MS);
+  const lockTimeoutMs =
+    opts.lockTimeoutMs !== undefined
+      ? validateTimeoutMs('lockTimeoutMs', opts.lockTimeoutMs)
+      : timeoutFromEnv(env, 'API_TX_LOCK_TIMEOUT_MS', DEFAULT_LOCK_TIMEOUT_MS);
+  return { isolationLevel, readOnly: opts.readOnly ?? false, statementTimeoutMs, lockTimeoutMs };
+}
+
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
   private readonly appPool: pg.Pool;
@@ -118,6 +191,7 @@ export class DatabaseService implements OnModuleDestroy {
   async withTenant<T>(
     tenantId: string,
     fn: (client: pg.PoolClient) => Promise<T>,
+    opts?: TenantTxOptions,
   ): Promise<T> {
     if (this.scope.getStore() !== undefined) {
       throw new Error(
@@ -126,21 +200,47 @@ export class DatabaseService implements OnModuleDestroy {
     }
     // Defence in depth: the id is validated as a uuid before it is inlined
     // into the statement below.
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    if (!UUID_PATTERN.test(tenantId)) {
       throw new Error('withTenant: tenantId must be a uuid');
     }
+    // Validate timeouts/isolation BEFORE taking a connection or opening BEGIN.
+    const tx = resolveTenantTxOptions(opts);
     return this.scope.run({ tenantId }, async () => {
       const client = await this.appPool.connect();
+      let rollbackFailed = false;
       try {
-        await client.query(`BEGIN; SELECT set_config('app.tenant_id', '${tenantId}', true)`);
+        // SET TRANSACTION must be the first statement after BEGIN. The
+        // isolation keyword comes from a fixed allow-list and the mode from a
+        // boolean, never from raw caller text.
+        await client.query(
+          `BEGIN; SET TRANSACTION ISOLATION LEVEL ${ISOLATION_SQL[tx.isolationLevel]}, ${
+            tx.readOnly ? 'READ ONLY' : 'READ WRITE'
+          }`,
+        );
+        // Parameterised transaction-local settings (set_config third arg true
+        // = SET LOCAL). Explicitly clear employee scope so a pooled connection
+        // never carries a previous withSelf narrowing into withTenant.
+        await client.query(
+          `SELECT set_config('app.tenant_id', $1, true),
+                  set_config('app.employee_id', $2, true),
+                  set_config('statement_timeout', $3, true),
+                  set_config('lock_timeout', $4, true)`,
+          [tenantId, '', String(tx.statementTimeoutMs), String(tx.lockTimeoutMs)],
+        );
         const result = await fn(client);
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // A connection that cannot even roll back must be discarded by the
+          // pool, not returned with an aborted transaction.
+          rollbackFailed = true;
+        }
         throw error;
       } finally {
-        client.release();
+        client.release(rollbackFailed || undefined);
       }
     });
   }
@@ -190,6 +290,7 @@ export class DatabaseService implements OnModuleDestroy {
     tenantId: string,
     employeeId: string,
     fn: (client: pg.PoolClient) => Promise<T>,
+    opts?: TenantTxOptions,
   ): Promise<T> {
     if (this.scope.getStore() !== undefined) {
       throw new Error(
@@ -197,27 +298,42 @@ export class DatabaseService implements OnModuleDestroy {
       );
     }
     // Defence in depth: both ids are validated as uuids before they are
-    // inlined into the statement below.
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
+    // passed as parameters into the statements below.
+    if (!UUID_PATTERN.test(tenantId)) {
       throw new Error('withSelf: tenantId must be a uuid');
     }
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) {
+    if (!UUID_PATTERN.test(employeeId)) {
       throw new Error('withSelf: employeeId must be a uuid');
     }
+    const tx = resolveTenantTxOptions(opts);
     return this.scope.run({ tenantId, employeeId }, async () => {
       const client = await this.appPool.connect();
+      let rollbackFailed = false;
       try {
         await client.query(
-          `BEGIN; SELECT set_config('app.tenant_id', '${tenantId}', true), set_config('app.employee_id', '${employeeId}', true)`,
+          `BEGIN; SET TRANSACTION ISOLATION LEVEL ${ISOLATION_SQL[tx.isolationLevel]}, ${
+            tx.readOnly ? 'READ ONLY' : 'READ WRITE'
+          }`,
+        );
+        await client.query(
+          `SELECT set_config('app.tenant_id', $1, true),
+                  set_config('app.employee_id', $2, true),
+                  set_config('statement_timeout', $3, true),
+                  set_config('lock_timeout', $4, true)`,
+          [tenantId, employeeId, String(tx.statementTimeoutMs), String(tx.lockTimeoutMs)],
         );
         const result = await fn(client);
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          rollbackFailed = true;
+        }
         throw error;
       } finally {
-        client.release();
+        client.release(rollbackFailed || undefined);
       }
     });
   }

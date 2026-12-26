@@ -8,11 +8,19 @@
  *   3. Intermediate math happens in Decimal at high precision; rounding is an
  *      explicit, named operation applied at defined boundaries only.
  */
-import Decimal from 'decimal.js';
+import RawDecimal from 'decimal.js';
 
-// 50 significant digits: payroll chains many divisions; 50 is far beyond any
+// F-25: package-private Decimal CLONE — never mutate the global module
+// singleton via Decimal.set(...), so an unrelated `import Decimal from
+// 'decimal.js'` in a test or dependency cannot change payroll precision or
+// rounding modes mid-process. 50 significant digits is far beyond any
 // statutory need and removes intermediate drift.
-Decimal.set({ precision: 50, rounding: Decimal.ROUND_HALF_UP });
+export const Decimal: typeof RawDecimal = RawDecimal.clone({
+  precision: 50,
+  rounding: RawDecimal.ROUND_HALF_UP,
+});
+
+export type Decimal = RawDecimal;
 
 /** Integer paise. Branded so a raw bigint cannot be passed where money is expected. */
 export type Paise = bigint & { readonly __brand: 'Paise' };
@@ -30,7 +38,7 @@ export const RoundingMode = {
 } as const;
 export type RoundingMode = (typeof RoundingMode)[keyof typeof RoundingMode];
 
-const DECIMAL_ROUNDING: Record<RoundingMode, Decimal.Rounding> = {
+const DECIMAL_ROUNDING: Record<RoundingMode, RawDecimal.Rounding> = {
   HALF_UP: Decimal.ROUND_HALF_UP,
   HALF_EVEN: Decimal.ROUND_HALF_EVEN,
   FLOOR: Decimal.ROUND_FLOOR,
@@ -192,4 +200,3 @@ export function formatINR(value: Paise, withSymbol = true): string {
   return `${negative ? '-' : ''}${withSymbol ? '₹' : ''}${groupIndian(whole)}.${frac}`;
 }
 
-export { Decimal };

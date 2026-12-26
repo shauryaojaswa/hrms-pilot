@@ -1,23 +1,19 @@
 /**
  * Audit trail reads and chain verification.
  *
- * audit_log is append-only and hash-chained per tenant by a DB trigger:
- * entry_hash = sha256(prev_hash | tenant | actor | action | entity | entity_id |
- *                     before | after | recorded_at).
+ * audit_log is append-only and hash-chained per tenant by a DB trigger. Rows
+ * carry a hash_version: v1 rows use the exact legacy preimage from
+ * 0001_platform.sql, while v2 rows use an injective, domain-separated,
+ * timezone-independent preimage (audit_preimage_v2 in migration 0099).
  *
- * verify() walks the chain oldest → newest and recomputes the hash with the
- * EXACT text Postgres used (the raw `before::text`, `after::text` and
- * `recorded_at::text` are selected from SQL rather than reconstructed from JS
- * values, which would lose microseconds and jsonb canonicalisation). The first
- * mismatch is reported with its id and reason.
- *
- * Caveat: timestamptz::text depends on the session TimeZone. Verification must
- * run against a database whose TimeZone matches the one used when the rows were
- * written (normally both are the server default). A timezone change would show
- * up as an ENTRY_HASH_MISMATCH even though the rows are intact.
+ * verify() walks the chain oldest → newest in bounded keyset batches of 5,000
+ * rows. Each batch is its own short withTenant read transaction (the pool
+ * connection is released between batches), and the expected hash is computed
+ * inside SQL by the same helper the trigger uses: constant Node memory even
+ * for tenants with millions of audit rows, and v1/v2 rows verify identically
+ * regardless of JS formatting.
  */
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
-import { createHash } from 'node:crypto';
 import { DatabaseService } from '../db/database.service.js';
 
 export interface AuditQuery {
@@ -65,26 +61,20 @@ export interface AuditVerifyResult {
     actualPrevHash: string | null;
     expectedEntryHash: string;
     actualEntryHash: string | null;
-  };
+  } | null;
+  /** Additive: last audit row id proven intact (null for an empty chain). */
+  verifiedThroughId?: string | null;
 }
 
 interface ChainRow {
   id: string;
-  tenant_id: string;
-  actor_id: string;
-  action: string;
-  entity: string;
-  entity_id: string;
-  before_text: string;
-  after_text: string;
-  recorded_at_text: string;
+  hash_version: number;
   prev_hash: string | null;
   entry_hash: string | null;
+  expected_hash: string;
 }
 
-function sha256Hex(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
-}
+export const AUDIT_VERIFY_BATCH_SIZE = 5000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -252,28 +242,46 @@ export class AuditService {
   }
 
   async verify(tenantId: string): Promise<AuditVerifyResult> {
-    return this.db.withTenant(tenantId, async (client) => {
-      const result = await client.query<ChainRow>(
-        `SELECT id,
-                tenant_id::text                           AS tenant_id,
-                coalesce(actor_id::text, '')               AS actor_id,
-                action,
-                entity,
-                coalesce(entity_id, '')                    AS entity_id,
-                coalesce(before::text, '')                 AS before_text,
-                coalesce(after::text, '')                  AS after_text,
-                recorded_at::text                         AS recorded_at_text,
-                prev_hash,
-                entry_hash
-           FROM audit_log
-          WHERE tenant_id = $1
-          ORDER BY id ASC`,
+    const maxId = await this.db.withTenant(tenantId, async (client) => {
+      const r = await client.query<{ max_id: string | null }>(
+        `SELECT max(id)::text AS max_id FROM audit_log WHERE tenant_id = $1`,
         [tenantId],
       );
+      return r.rows[0]?.max_id ?? null;
+    });
+    if (maxId === null) {
+      return { ok: true, checked: 0, firstBreak: null, verifiedThroughId: null };
+    }
 
-      let expectedPrev: string | null = null;
-      let checked = 0;
-      for (const row of result.rows) {
+    let lastId = '-9223372036854775808';
+    let expectedPrev: string | null = null;
+    let checked = 0;
+    let verifiedThroughId: string | null = null;
+
+    for (;;) {
+      const rows = await this.db.withTenant(tenantId, async (client) => {
+        const r = await client.query<ChainRow>(
+          `SELECT id::text AS id,
+                  hash_version,
+                  prev_hash,
+                  entry_hash,
+                  audit_entry_hash_for_row(
+                    hash_version, prev_hash, tenant_id, actor_id, action, entity,
+                    entity_id, before::text, after::text, recorded_at
+                  ) AS expected_hash
+             FROM audit_log
+            WHERE tenant_id = $1
+              AND id > $2::bigint
+              AND id <= $3::bigint
+            ORDER BY audit_log.id ASC
+            LIMIT $4`,
+          [tenantId, lastId, maxId, AUDIT_VERIFY_BATCH_SIZE],
+        );
+        return r.rows;
+      });
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
         checked += 1;
 
         if ((row.prev_hash ?? null) !== expectedPrev) {
@@ -288,14 +296,11 @@ export class AuditService {
               expectedEntryHash: '',
               actualEntryHash: row.entry_hash,
             },
+            verifiedThroughId,
           };
         }
 
-        // Identical concatenation to the audit_log_chain() trigger.
-        const expectedEntry = sha256Hex(
-          `${expectedPrev ?? ''}|${row.tenant_id}|${row.actor_id}|${row.action}|${row.entity}|${row.entity_id}|${row.before_text}|${row.after_text}|${row.recorded_at_text}`,
-        );
-        if (row.entry_hash !== expectedEntry) {
+        if (row.entry_hash !== row.expected_hash) {
           return {
             ok: false,
             checked,
@@ -304,17 +309,21 @@ export class AuditService {
               reason: 'ENTRY_HASH_MISMATCH',
               expectedPrevHash: expectedPrev,
               actualPrevHash: row.prev_hash,
-              expectedEntryHash: expectedEntry,
+              expectedEntryHash: row.expected_hash,
               actualEntryHash: row.entry_hash,
             },
+            verifiedThroughId,
           };
         }
 
         expectedPrev = row.entry_hash;
+        verifiedThroughId = String(row.id);
+        lastId = String(row.id);
       }
+      if (rows.length < AUDIT_VERIFY_BATCH_SIZE) break;
+    }
 
-      return { ok: true, checked };
-    });
+    return { ok: true, checked, firstBreak: null, verifiedThroughId };
   }
 
   private validateDate(value: string | undefined, name: string): string | null {

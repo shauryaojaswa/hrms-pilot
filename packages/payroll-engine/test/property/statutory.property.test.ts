@@ -29,6 +29,7 @@ import {
   computeEsi,
   computeMonthlyTds,
   computePf,
+  resolveRulePack,
   type EsiPayload,
   type PfPayload,
   type RulePack,
@@ -48,10 +49,10 @@ import {
 const PF_PACKS = VERIFIED_RULE_PACKS.filter((p) => p.code === 'PF') as RulePack<PfPayload>[];
 const PF_2026 = PF_PACKS.find((p) => p.version === '2026.09.17')!;
 const PF_PRE_2026 = PF_PACKS.find((p) => p.version === '2014.09.01')!;
-const ESI_PACK = VERIFIED_RULE_PACKS.find((p) => p.code === 'ESI') as RulePack<EsiPayload>;
-const TDS_PACK = VERIFIED_RULE_PACKS.find(
-  (p) => p.code === 'TDS' && p.version === 'FY2026-27',
-) as RulePack<TdsPayload>;
+// Property tests assert current law — resolve via resolveRulePack so the versioned `.2`
+// packs apply, while legacy pack version strings stay untouched for immutability.
+const ESI_PACK = resolveRulePack<EsiPayload>(VERIFIED_RULE_PACKS, 'ESI', '2026-11-30');
+const TDS_PACK = resolveRulePack<TdsPayload>(VERIFIED_RULE_PACKS, 'TDS', '2026-11-30');
 
 const RUNS = 500;
 
@@ -200,23 +201,50 @@ describe('provident fund', () => {
 });
 
 describe('employees state insurance', () => {
-  it('charges 0.75% to the employee and 3.25% to the employer, each rounded UP to the rupee', async () => {
+  it('charges 0.75% to the employee (nil up to ₹176/day = ₹4,576/month, Rule 52) and 3.25% to the employer, each rounded UP to the rupee', async () => {
+    expect(ESI_PACK.payload.employeeExemptionDailyWagePaise).toBeDefined();
+    const exemptionThreshold =
+      ESI_PACK.payload.employeeExemptionDailyWagePaise! * BigInt(ESI_PACK.payload.averageDailyWageDivisor!);
+    expect(exemptionThreshold).toBe(4_576n * 100n);
     await fc.assert(
       fc.property(fc.bigInt({ min: 0n, max: 5_000_000n }), (wages) => {
         const result = computeEsi({
           applicable: true,
           segments: [{ ...NOVEMBER, wagesPaise: wages as Paise, pack: ESI_PACK }],
         });
-        expect(result.employeePaise).toBe(roundEsiEmployeeToRupeeCeil(wages));
+        const exempt = wages > 0n && wages <= exemptionThreshold;
+        expect(result.employeeShareExempt).toBe(exempt);
+        // Rule 52 / S.O. 6338(E): an exempted employee pays no 0.75% share.
+        expect(result.employeePaise).toBe(exempt ? 0n : roundEsiEmployeeToRupeeCeil(wages));
+        // The employer share is unaffected by the employee-share exemption.
         expect(result.employerPaise).toBe(roundEsiEmployerToRupeeCeil(wages));
-        // Rounding UP never loses a fraction of a rupee.
-        expect(result.employeePaise * 10_000n >= wages * 75n).toBe(true);
+        if (!exempt) {
+          // Rounding UP never loses a fraction of a rupee.
+          expect(result.employeePaise * 10_000n >= wages * 75n).toBe(true);
+          // And it never adds more than one rupee.
+          expect(result.employeePaise * 10_000n < wages * 75n + 1_000_000n).toBe(true);
+        }
         expect(result.employerPaise * 10_000n >= wages * 325n).toBe(true);
-        // And it never adds more than one rupee.
-        expect(result.employeePaise * 10_000n < wages * 75n + 1_000_000n).toBe(true);
+        expect(result.employerPaise * 10_000n < wages * 325n + 1_000_000n).toBe(true);
       }),
       { numRuns: RUNS },
     );
+  });
+
+  it('exempts only the employee share at ₹4,576/month (₹176 × 26) and charges it at ₹4,577', () => {
+    const at = computeEsi({
+      applicable: true,
+      segments: [{ ...NOVEMBER, wagesPaise: paise(457_600), pack: ESI_PACK }],
+    });
+    expect(at.employeePaise).toBe(0n);
+    expect(at.employerPaise).toBe(14_900n); // 3.25% × 4,576 = 148.72 → 149
+    expect(at.employeeShareExempt).toBe(true);
+    const above = computeEsi({
+      applicable: true,
+      segments: [{ ...NOVEMBER, wagesPaise: paise(457_700), pack: ESI_PACK }],
+    });
+    expect(above.employeeShareExempt).toBe(false);
+    expect(above.employeePaise).toBe(3_500n); // 0.75% × 4,577 = 34.33 → 35
   });
 
   it('ends coverage at exactly ₹21,000 of wages', async () => {
@@ -292,7 +320,10 @@ describe('income tax', () => {
     );
   });
 
-  it('applies the rebate AT the threshold and stops one paise above it', async () => {
+  it('applies the rebate at the s.516-rounded threshold; above it marginal relief caps tax at the excess', async () => {
+    // s.516 ITA 2025 rounds TOTAL INCOME to the nearest ₹10 (ignoring paise,
+    // last digit >= 5 up) before the slabs/rebate. ₹12,00,000.01 therefore
+    // still rounds DOWN to ₹12,00,000 and keeps the full s.156(2) rebate.
     const threshold = TDS_PACK.payload.regimes.NEW.rebate!.thresholdPaise;
     const at = computeAnnualTax({
       regime: 'NEW',
@@ -302,15 +333,50 @@ describe('income tax', () => {
     expect(at.rebatePaise).toBe(6_000_000n);
     expect(at.taxAfterReliefPaise).toBe(0n);
 
-    const above = computeAnnualTax({
+    const onePaisaAbove = computeAnnualTax({
       regime: 'NEW',
       taxableIncomePaise: (threshold + 1n) as Paise,
       pack: TDS_PACK,
     });
+    expect(onePaisaAbove.rebatePaise).toBe(6_000_000n);
+    expect(onePaisaAbove.taxAfterReliefPaise).toBe(0n);
+
+    // ₹12,00,005 rounds UP to ₹12,00,010: no rebate, tax = 15% of ₹10 above
+    // ₹12,00,000 = ₹1.50 on the ₹12L+ band boundary → slab tax ₹60,001.50;
+    // marginal relief (s.156(2)(b)) caps income-tax at the ₹10 excess.
+    const above = computeAnnualTax({
+      regime: 'NEW',
+      taxableIncomePaise: (threshold + 500n) as Paise,
+      pack: TDS_PACK,
+    });
+    expect(above.slabTaxPaise).toBe(6_000_150n);
     expect(above.rebatePaise).toBe(0n);
     expect(above.marginalReliefPaise > 0n).toBe(true);
-    // Marginal relief (s.156 ITA 2025): the tax cannot exceed the excess.
-    expect(above.taxAfterReliefPaise).toBe(1n);
+    expect(above.taxAfterReliefPaise).toBe(1_000n);
+
+    // Old-regime s.156(1) rebate has NO marginal relief (F-34): at ₹5,00,010
+    // slab tax is ₹12,500 (5% band) + 20% × ₹10 = ₹12,502 → 1,250,200 paise;
+    // + 4% cess = ₹13,002.08 → nearest ₹10 = ₹13,000.
+    const oldAbove = computeAnnualTax({
+      regime: 'OLD',
+      taxableIncomePaise: 50_001_000n as Paise,
+      pack: TDS_PACK,
+    });
+    expect(oldAbove.rebatePaise).toBe(0n);
+    expect(oldAbove.marginalReliefPaise).toBe(0n);
+    expect(oldAbove.slabTaxPaise).toBe(1_250_200n);
+    expect(oldAbove.taxAfterReliefPaise).toBe(1_250_200n);
+    expect(oldAbove.totalTaxPaise).toBe(1_300_000n);
+
+    // Verified V2 vector: OLD at ₹5,00,100 → ₹13,020 (not zero via fake MR).
+    const oldVector = computeAnnualTax({
+      regime: 'OLD',
+      taxableIncomePaise: 50_010_000n as Paise,
+      pack: TDS_PACK,
+    });
+    expect(oldVector.rebatePaise).toBe(0n);
+    expect(oldVector.marginalReliefPaise).toBe(0n);
+    expect(oldVector.totalTaxPaise).toBe(1_302_000n);
   });
 
   it('computes the new-regime slab tax to the paisa', async () => {
@@ -377,7 +443,7 @@ describe('income tax', () => {
 });
 
 describe('deductions that exceed earnings', () => {
-  it('raises a BLOCKER and never silently reduces the deduction', async () => {
+  it('applies an oversized loan only up to the s.18(3) cap and carries the rest forward (F-29)', async () => {
     await fc.assert(
       fc.property(snapshotArb, fc.bigInt({ min: 1n, max: 100_000_000n }), (snapshot, emi) => {
         const withLoan = {
@@ -385,19 +451,27 @@ describe('deductions that exceed earnings', () => {
           loans: [{ code: 'LOAN', name: 'Loan', amountPaise: emi as Paise }],
         };
         const r = runPayroll(withLoan);
-        // The loan is deducted in full: the engine reports, it does not reduce.
-        expect(r.lines.find((l) => l.code === 'LOAN')?.amountPaise).toBe(emi);
+        // The DEDUCTION line is the amount actually APPLIED by the s.18(3)
+        // waterfall — never the full requested EMI when that would breach the
+        // 50%-of-wages cap or the net-availability floor. The old engine
+        // deducted the full loan and only raised an informational warning.
+        const applied = r.lines.find((l) => l.code === 'LOAN')?.amountPaise ?? 0n;
+        expect(applied >= 0n).toBe(true);
+        expect(applied <= emi).toBe(true);
+        if (applied < emi) {
+          // The unapplied part is deferred (never silently dropped).
+          const carry = r.lines.find((l) => l.code === 'DEDUCTION_CARRY_FORWARD');
+          expect(carry).toBeDefined();
+          expect(carry!.amountPaise >= emi - applied).toBe(true);
+          expect(
+            r.exceptions.some((e) => e.code === 'DEDUCTION_CAP_EXCEEDED' && e.severity === 'WARNING'),
+          ).toBe(true);
+        } else {
+          expect(r.lines.find((l) => l.code === 'DEDUCTION_CARRY_FORWARD')).toBeUndefined();
+        }
         if (r.netPaise < 0n) {
           expect(
             r.exceptions.some((e) => e.code === 'NEGATIVE_NET' && e.severity === 'BLOCKER'),
-          ).toBe(true);
-        }
-        // The s.18(3) cap is reported as a warning with a carry-forward line.
-        const excess = r.lines.find((l) => l.code === 'DEDUCTION_CARRY_FORWARD');
-        if (excess) {
-          expect(excess.amountPaise > 0n).toBe(true);
-          expect(
-            r.exceptions.some((e) => e.code === 'DEDUCTION_CAP_EXCEEDED' && e.severity === 'WARNING'),
           ).toBe(true);
         }
       }),

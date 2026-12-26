@@ -40,6 +40,8 @@ import { RateLimitModule } from './ratelimit/rate-limit.module.js';
 import { ReleaseModule } from './release/release.module.js';
 import { ReportsModule } from './reports/reports.module.js';
 import { PayslipsModule } from './payslips/payslips.module.js';
+import { PerquisitesModule } from './perquisites/perquisites.module.js';
+import { WithholdReleaseModule } from './withhold-release/withhold-release.module.js';
 import { ReferenceModule } from './reference/reference.module.js';
 import { RulePacksModule } from './rule-packs/rule-packs.module.js';
 import { SalaryComponentsModule } from './salary-components/salary-components.module.js';
@@ -92,6 +94,8 @@ import { HttpExceptionFilter } from './common/error.filter.js';
     DocumentBulkUploadModule,
     EmployeeOnboardingModule,
     LettersModule,
+    PerquisitesModule,
+    WithholdReleaseModule,
   ],
   providers: [
     // One filter for every module: a validation mistake is 400, unencoded law

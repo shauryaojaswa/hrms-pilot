@@ -2,13 +2,15 @@
   "scenario": "full-and-final-settlement",
   "title": "Full and final settlement — gratuity, leave encashment and notice pay",
   "covers": [
-    "settlement: gratuity = last drawn wages × 15 ÷ 26 × completed years",
-    "settlement: a part-year of exactly six months counts as a whole year",
+    "settlement: gratuity = last drawn wages × 15 ÷ 26 × credited years (CoSS s.53(2), Rule 33)",
+    "settlement: service counted from join 2020-01-01 to exit 2026-11-30 = 6 years + 11 months → 7 credited years (a remainder STRICTLY over six months only)",
+    "settlement: gratuity capped at the ₹20,00,000 statutory maximum",
     "settlement: leave encashment = wages ÷ 30 × leave days",
     "settlement: notice pay = wages ÷ 30 × notice days",
-    "settlement: the terminal dues are earnings and are paid"
+    "settlement: the terminal dues are earnings and are paid",
+    "settlement: taxable terminal dues enter TDS — with no TDS declaration on this snapshot the run raises TDS_INPUT_MISSING (never silent zero TDS) (F-12)"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -18,9 +20,9 @@
     {
       "employeeId": "emp-fnf-001",
       "employeeCode": "FNF001",
-      "engineVersion": "0.2.0",
-      "inputHash": "b07cee291d333b094a639f0b86f8f78b753facc6239dcf7b38e328b0714e0a64",
-      "outputHash": "1117db822ed19c30e74a60d7450b2977801d848d92a73cfe13aaeae28353ecb6",
+      "engineVersion": "0.3.0",
+      "inputHash": "1291756e6ede0ab80c963128b714f31bbfbb3e269431070cabfbbae790e131d2",
+      "outputHash": "e4adf665f5e703265236c2bda83c483b159f733751d736955f6fdf4d30f2e5c3",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -180,13 +182,13 @@
           "name": "Gratuity (full and final)",
           "kind": "EARNING",
           "amount": {
-            "paise": 10384615,
-            "rupee": "₹1,03,846.15"
+            "paise": 12115385,
+            "rupee": "₹1,21,153.85"
           },
           "quantity": null,
           "rate": null,
           "rule": "GRATUITY.payout",
-          "formula": "wages x 15 / 26 x completedYears"
+          "formula": "round(lastDrawnWages × 15 / 26 × creditedYears), capped at statutory maximum"
         },
         {
           "code": "LEAVE_ENCASHMENT",
@@ -217,16 +219,16 @@
       ],
       "totals": {
         "gross": {
-          "paise": 21684615,
-          "rupee": "₹2,16,846.15"
+          "paise": 23415385,
+          "rupee": "₹2,34,153.85"
         },
         "employeeDeductions": {
           "paise": 320000,
           "rupee": "₹3,200.00"
         },
         "net": {
-          "paise": 21364615,
-          "rupee": "₹2,13,646.15"
+          "paise": 23095385,
+          "rupee": "₹2,30,953.85"
         },
         "employerContributions": {
           "paise": 469300,
@@ -234,14 +236,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

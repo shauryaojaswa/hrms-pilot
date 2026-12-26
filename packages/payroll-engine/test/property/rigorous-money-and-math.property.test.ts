@@ -625,10 +625,18 @@ describe('period.ts pure period, service and LOP arithmetic', () => {
         expect(m.attendanceMatches).toBe(m.attendanceDayCount.eq(m.serviceDays));
 
         // Factor formula within 50-digit Decimal precision, always clamped to [0, 1].
+        // CALENDAR_DAYS: payable/daysInPeriod = 1 − effectiveLop/daysInPeriod.
+        // FIXED_DIVISOR (F-26): non-service days earn only their calendar share
+        // serviceDays/daysInPeriod; LOP days cost lopDays/divisor on top, and the
+        // result is capped at the service share (never a credit, never < 0).
+        const serviceShare = new Decimal(expectedServiceDays).div(m.daysInPeriod);
         const rawFactor =
           c.lopModel === 'CALENDAR_DAYS'
             ? new Decimal(m.daysInPeriod).minus(m.effectiveLopDays).div(m.daysInPeriod)
-            : new Decimal(1).minus(m.effectiveLopDays.div(c.lopDivisor));
+            : (() => {
+                const raw = serviceShare.minus(m.lopDays.div(c.lopDivisor));
+                return raw.gt(serviceShare) ? serviceShare : raw;
+              })();
         const expectedClamped = rawFactor.lt(0) ? new Decimal(0) : rawFactor.gt(1) ? new Decimal(1) : rawFactor;
         expect(m.factor.gte(0)).toBe(true);
         expect(m.factor.lte(1)).toBe(true);
@@ -1026,15 +1034,22 @@ describe('wages.ts s.2(y) / s.2(88) 50% wage-base paise reconciliation', () => {
 
         let allSum = 0n;
         let basicDa = 0n;
-        let secondProviso = 0n;
+        let retaining = 0n;
+        let secondExcluded = 0n;
+        let secondMoved = 0n;
         const secondSet = new Set<string>(['CONVEYANCE', 'HRA', 'AWARD_SETTLEMENT', 'OVERTIME']);
         for (const item of items) {
           allSum += item.amountPaise as bigint;
           if (pack.payload.basicDaCharacters.includes(item.character)) {
             basicDa += item.amountPaise as bigint;
           }
+          if (item.character === 'RETAINING_ALLOWANCE') retaining += item.amountPaise as bigint;
           if (secondSet.has(item.character)) {
-            secondProviso += item.amountPaise as bigint;
+            // Second proviso to s.2(y): these items move OUT of the exclusion
+            // pool into payment core; re-apply the 50% proviso to the remainder.
+            const cls = classOfCharacter(pack, item.character);
+            if (cls === 'EXCLUDED') secondExcluded += item.amountPaise as bigint;
+            else if (cls !== 'CORE') secondMoved += item.amountPaise as bigint;
           }
         }
 
@@ -1068,9 +1083,21 @@ describe('wages.ts s.2(y) / s.2(88) 50% wage-base paise reconciliation', () => {
         // 50% add-back never reduces wages below core wages.
         expect(w.statutoryWagesPaise >= w.corePaise).toBe(true);
 
-        // Payment wages and Basic+DA views reconcile exactly to their documented membership.
-        expect(w.paymentWagesPaise).toBe(w.statutoryWagesPaise + secondProviso);
+        // Payment wages (second proviso to s.2(y)): move the four items out of
+        // the exclusion pool into core, then re-apply the 50% proviso on the
+        // REMAINING pool against the unchanged denominator. It is NOT
+        // statutoryWages + secondProviso (that double-counted the add-back) (F-40).
+        const excludedPrime = w.excludedPoolPaise - secondExcluded;
+        const addBackPrime =
+          pack.payload.addBackEnabled && excludedPrime > w.limitPaise
+            ? excludedPrime - w.limitPaise
+            : 0n;
+        expect(w.paymentWagesPaise).toBe(w.corePaise + secondExcluded + secondMoved + addBackPrime);
+        // "Basic + DA" in s.2(y) includes retaining allowance; the HRA/NPS
+        // salary base (Rule 279 / s.124) EXCLUDES retaining allowance (F-31).
         expect(w.basicDaPaise).toBe(basicDa);
+        expect(w.hraSalaryPaise).toBe(basicDa - retaining);
+        expect(w.hraSalaryPaise <= w.basicDaPaise).toBe(true);
 
         for (const field of [
           w.corePaise,
@@ -1215,16 +1242,18 @@ describe('arrears.ts diff and one-time entry net-pay reconciliation', () => {
           fc.constantFrom('BASIC', 'PF_EMPLOYEE', 'LOAN', 'BONUS_LINE'),
           fc.constantFrom<ComponentKind>('EARNING', 'DEDUCTION', 'EMPLOYER', 'INFORMATIONAL'),
           fc.bigInt({ min: -50_000_000n, max: 50_000_000n }),
+          fc.constantFrom<WageCharacter>('BASIC', 'HRA', 'SPECIAL_ALLOWANCE', 'RETAINING_ALLOWANCE'),
         ),
         { minLength: 0, maxLength: 25 },
       )
       .map((rows) => ({
         employeeId: 'emp-arrears',
-        deltas: rows.map(([code, kind, delta]) => ({
+        deltas: rows.map(([code, kind, delta, character]) => ({
           code,
           name: `Name ${code}`,
           kind,
           deltaPaise: paise(delta),
+          character,
         })),
         netDeltaPaise: paise(0),
       }));
@@ -1252,7 +1281,24 @@ describe('arrears.ts diff and one-time entry net-pay reconciliation', () => {
           expect(e.kind).toBe(expectedMovement < 0n ? 'DEDUCTION' : 'EARNING');
           expect(actualMovement).toBe(expectedMovement);
           expect(e.amountPaise).toBe(absBig(expectedMovement as bigint));
-          expect(e.tdsWage).toBe(e.kind === 'EARNING');
+          // Only a non-negative movement of an original EARNING is taxable
+          // salary. A negative EARNING delta is a recovery, and a refund of an
+          // over-deduction is an EARNING of money coming back, not wages — both
+          // are non-taxable and carry REIMBURSEMENT (F-28).
+          const expectedKind = expectedMovement < 0n ? 'DEDUCTION' : 'EARNING';
+          expect(e.tdsWage).toBe(d.kind === 'EARNING' && expectedKind === 'EARNING');
+          if (d.kind === 'EARNING' && expectedKind === 'EARNING') {
+            // Salary arrears keep the original wage character (BASIC stays
+            // BASIC, HRA stays HRA, RETAINING_ALLOWANCE stays so).
+            expect(e.character).toBe(d.character ?? 'SPECIAL_ALLOWANCE');
+            expect(e.statutoryDeduction).toBeUndefined();
+          } else {
+            expect(e.character).toBe('REIMBURSEMENT');
+            expect(e.statutoryDeduction === true).toBe(
+              expectedKind === 'DEDUCTION' &&
+                ['PF_EMPLOYEE', 'VPF', 'ESI_EMPLOYEE', 'PT', 'LWF_EMPLOYEE', 'TDS'].includes(d.code),
+            );
+          }
           expect(e.code).toBe(`ARREARS_${d.code}`);
           expect(e.trace?.arrears?.deltaPaise).toBe(d.deltaPaise.toString());
 

@@ -17,6 +17,7 @@ import {
   type Paise,
 } from '@hrms/money';
 import type { PayrollLine, TraceNode } from './types.js';
+import { daysBetween } from './period.js';
 import {
   RulePackError,
   type BonusPayload,
@@ -53,6 +54,14 @@ export interface PfSegmentInput {
   /** Statutory wages attributable to this segment. */
   wagesPaise: Paise;
   pack: RulePack<PfPayload>;
+  /** Calendar days in the pay period; the MONTHLY ceiling is prorated by service days (F-32). */
+  daysInPeriod?: number;
+  /** In-service days inside this segment. */
+  serviceDays?: number;
+  /** EPF coverage in this segment (default true when the segment is supplied). */
+  covered?: boolean;
+  /** EPS coverage in this segment (defaults to input.epsEligible). */
+  epsCovered?: boolean;
 }
 
 export interface PfInput {
@@ -101,8 +110,46 @@ export function computePf(input: PfInput): PfResult {
 
   for (const segment of input.segments) {
     const { payload } = segment.pack;
+    const daysInPeriod = segment.daysInPeriod ?? daysBetween(segment.from, segment.to);
+    const serviceDays = segment.serviceDays ?? daysInPeriod;
+    const covered = segment.covered ?? true;
+    const epsCovered = covered && (segment.epsCovered ?? input.epsEligible);
+    if (!covered) {
+      segmentTraces.push({
+        rule: 'PF.segment',
+        rulePack: packRef(segment.pack),
+        rounding: payload.rounding,
+        inputs: {
+          from: segment.from,
+          to: segment.to,
+          wagesPaise: segment.wagesPaise.toString(),
+          covered: false,
+          serviceDays,
+          daysInPeriod,
+          contributionWagePaise: ZERO.toString(),
+          epsWagePaise: ZERO.toString(),
+          edliWagePaise: ZERO.toString(),
+        },
+        notes: ['Not covered under EPF in this segment — no contribution.'],
+      });
+      continue;
+    }
     const wages = toDecimal(segment.wagesPaise);
-    const ceiling = toDecimal(payload.wageCeilingPaise);
+
+    // The ceiling is a MONTHLY ceiling. Where a pack (or coverage) applies for
+    // only part of the pay period, the ceiling is prorated by the in-service
+    // days of the segment BEFORE it caps that segment's wages (EPFO FAQ Q7
+    // Scenario C: 1-16 Sep ceiling 15,000 x 16/30 = 8,000; 17-30 Sep ceiling
+    // 25,000 x 14/30 = 11,666.67). Capping the already-prorated wages at the
+    // full monthly ceiling over-contributed in split months and for mid-month
+    // joiners (F-32).
+    const proratedCeiling = (ceilingPaise: Paise): Decimal => {
+      const ceiling = toDecimal(ceilingPaise);
+      if (daysInPeriod <= 0 || serviceDays >= daysInPeriod) return ceiling;
+      return ceiling.mul(serviceDays).div(daysInPeriod);
+    };
+
+    const ceiling = proratedCeiling(payload.wageCeilingPaise);
     const contributionWage = input.wageBasis === 'CEILING' ? Decimal.min(wages, ceiling) : wages;
 
     const round = (value: Decimal): Paise =>
@@ -113,13 +160,25 @@ export function computePf(input: PfInput): PfResult {
     const segmentEmployee = round(contributionWage.mul(payload.employeeRate));
     const segmentEmployer = round(contributionWage.mul(payload.employerRate));
 
-    // EPS is computed on wages capped at the EPS ceiling, and only for members
-    // whose wages did not exceed the ceiling at joining / implementation.
-    const epsWage = Decimal.min(wages, toDecimal(payload.epsWageCeilingPaise));
+    // EPS is computed on wages capped at the EPS ceiling (prorated by service
+    // days like the EPF ceiling), never above the EPF contribution wage (ECR
+    // invariant EPS wages <= EPF wages), and only for EPS-covered segments.
+    const epsWage = Decimal.min(
+      Decimal.min(wages, proratedCeiling(payload.epsWageCeilingPaise)),
+      contributionWage,
+    );
     const epsRaw = round(epsWage.mul(payload.epsRate));
-    const segmentEps = input.epsEligible ? (epsRaw > segmentEmployer ? segmentEmployer : epsRaw) : ZERO;
+    const segmentEps = epsCovered ? (epsRaw > segmentEmployer ? segmentEmployer : epsRaw) : ZERO;
 
-    const edliWage = Decimal.min(wages, toDecimal(payload.edliWageCeilingPaise));
+    // EDLI wage is the EPF wage (ECR 2.0 field 6 "equal to EPF wages but
+    // maximum ceiling"). On ACTUAL basis the member already contributes on
+    // actual wages above the ceiling and EDLI follows those EPF wages (EPFO
+    // FAQ Q7 Scenario B: EDLI 0.50% of 10,666.67 = 53.33 in period 1); on
+    // CEILING basis it is capped at the (prorated) EDLI ceiling.
+    const edliWage =
+      input.wageBasis === 'ACTUAL'
+        ? contributionWage
+        : Decimal.min(contributionWage, proratedCeiling(payload.edliWageCeilingPaise));
     const segmentEdli = round(edliWage.mul(payload.edliRate));
     const segmentEdliAdmin = round(edliWage.mul(payload.edliAdminRate));
     const segmentAdmin = round(contributionWage.mul(payload.adminRate));
@@ -142,17 +201,22 @@ export function computePf(input: PfInput): PfResult {
         to: segment.to,
         wagesPaise: segment.wagesPaise.toString(),
         wageBasis: input.wageBasis,
+        serviceDays,
+        daysInPeriod,
+        covered: true,
         contributionWagePaise: fromDecimal(contributionWage).toString(),
         wageCeilingPaise: payload.wageCeilingPaise.toString(),
-        epsEligible: input.epsEligible,
+        proratedCeilingPaise: fromDecimal(ceiling).toString(),
+        epsCovered,
+        epsWagePaise: fromDecimal(epsWage).toString(),
+        epsEligible: epsCovered,
+        edliWagePaise: fromDecimal(edliWage).toString(),
         employeePaise: segmentEmployee.toString(),
         employerPaise: segmentEmployer.toString(),
         epsPaise: segmentEps.toString(),
         edliPaise: segmentEdli.toString(),
       },
-      notes: input.epsEligible
-        ? []
-        : ['Not an EPS member — the full employer share goes to EPF.'],
+      notes: epsCovered ? [] : ['Not an EPS member in this segment — the full employer share goes to EPF.'],
     });
   }
 
@@ -225,10 +289,15 @@ export interface EsiSegmentInput {
   to: string;
   wagesPaise: Paise;
   pack: RulePack<EsiPayload>;
+  /** Calendar days in the pay period and in-service days inside the segment. */
+  daysInPeriod?: number;
+  serviceDays?: number;
 }
 
 export interface EsiInput {
   applicable: boolean;
+  /** Person with disability: the higher pack wage limit (₹25,000) applies. */
+  disabled?: boolean;
   segments: readonly EsiSegmentInput[];
   /** Present only when a client-convention component base was configured. */
   convention?: {
@@ -244,28 +313,55 @@ export interface EsiResult {
   employeePaise: Paise;
   employerPaise: Paise;
   crossedLimit: boolean;
+  /** At least one segment was exempt from the employee share under Rule 52 (₹176/day). */
+  employeeShareExempt: boolean;
   lines: PayrollLine[];
 }
 
 export function computeEsi(input: EsiInput): EsiResult {
   if (!input.applicable || input.segments.length === 0) {
-    return { employeePaise: ZERO, employerPaise: ZERO, crossedLimit: false, lines: [] };
+    return { employeePaise: ZERO, employerPaise: ZERO, crossedLimit: false, employeeShareExempt: false, lines: [] };
   }
 
   let employee = ZERO;
   let employer = ZERO;
   let crossedLimit = false;
+  let employeeShareExempt = false;
   const traces: TraceNode[] = [];
 
   for (const segment of input.segments) {
     const { payload } = segment.pack;
     const wages = toDecimal(segment.wagesPaise);
+    const daysInPeriod = segment.daysInPeriod ?? daysBetween(segment.from, segment.to);
+    const serviceDays = segment.serviceDays ?? daysInPeriod;
+    const wageLimit = input.disabled ? payload.disabilityWageLimitPaise : payload.wageLimitPaise;
+
+    // Rule 52 / S.O. 6338(E): an employee whose average daily wages are up to
+    // and including ₹176 (monthly-rated: full-month wages ÷ 26 = ₹4,576) is an
+    // "exempted employee" — the 0.75% EMPLOYEE share is not payable, while the
+    // 3.25% EMPLOYER share and ESI coverage continue (F-31). Wages are
+    // annualised over service days to compare the full-month wage.
+    const fullMonthWages =
+      serviceDays > 0 && daysInPeriod > 0 && serviceDays !== daysInPeriod
+        ? wages.mul(daysInPeriod).div(serviceDays)
+        : wages;
+    // Packs that do not encode Rule 52 (legacy version strings kept immutable)
+    // apply no automatic exemption; the .2 version carries the fields.
+    const hasRule52 = payload.employeeExemptionDailyWagePaise !== undefined && payload.averageDailyWageDivisor !== undefined;
+    const exemptThreshold = hasRule52
+      ? toDecimal(payload.employeeExemptionDailyWagePaise!).mul(payload.averageDailyWageDivisor!)
+      : new Decimal(0);
+    const segmentExempt = hasRule52 && segment.wagesPaise > ZERO && fullMonthWages.lte(exemptThreshold);
+    if (segmentExempt) employeeShareExempt = true;
+
     // Each share is rounded UP to the next higher rupee.
-    const segmentEmployee = roundDecimalToRupee(wages.mul(payload.employeeRate), RoundingMode.CEIL);
+    const segmentEmployee = segmentExempt
+      ? ZERO
+      : roundDecimalToRupee(wages.mul(payload.employeeRate), RoundingMode.CEIL);
     const segmentEmployer = roundDecimalToRupee(wages.mul(payload.employerRate), RoundingMode.CEIL);
     employee = (employee + segmentEmployee) as Paise;
     employer = (employer + segmentEmployer) as Paise;
-    if (segment.wagesPaise > payload.wageLimitPaise) crossedLimit = true;
+    if (segment.wagesPaise > wageLimit) crossedLimit = true;
     traces.push({
       rule: 'ESI.segment',
       rulePack: packRef(segment.pack),
@@ -274,7 +370,13 @@ export function computeEsi(input: EsiInput): EsiResult {
         from: segment.from,
         to: segment.to,
         wagesPaise: segment.wagesPaise.toString(),
-        wageLimitPaise: payload.wageLimitPaise.toString(),
+        fullMonthWagesPaise: fromDecimal(fullMonthWages).toString(),
+        serviceDays,
+        daysInPeriod,
+        wageLimitPaise: wageLimit.toString(),
+        disabilityLimitApplied: input.disabled === true,
+        employeeShareExempt: segmentExempt,
+        exemptThresholdPaise: fromDecimal(exemptThreshold).toString(),
         employeePaise: segmentEmployee.toString(),
         employerPaise: segmentEmployer.toString(),
       },
@@ -299,6 +401,9 @@ export function computeEsi(input: EsiInput): EsiResult {
       ...(input.convention
         ? ['Client convention (RULE difference): ESI base computed from configured components rather than statutory wages.']
         : []),
+      ...(employeeShareExempt
+        ? ['Rule 52 / S.O. 6338(E): average daily wages up to ₹176 — exempted employee; employee share nil, employer share continues.']
+        : []),
       ...(crossedLimit
         ? ['Wages exceed the ESI limit — coverage continues only to the end of the contribution period (Apr–Sep / Oct–Mar).']
         : []),
@@ -309,6 +414,7 @@ export function computeEsi(input: EsiInput): EsiResult {
     employeePaise: employee,
     employerPaise: employer,
     crossedLimit,
+    employeeShareExempt,
     lines: [
       line('ESI_EMPLOYEE', 'ESI (Employee)', 'DEDUCTION', employee, trace),
       line('ESI_EMPLOYER', 'ESI (Employer)', 'EMPLOYER', employer, trace),

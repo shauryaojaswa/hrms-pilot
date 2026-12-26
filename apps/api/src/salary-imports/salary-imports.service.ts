@@ -105,7 +105,7 @@ const SALARY_COLUMNS: readonly SalaryColumn[] = [
   {
     code: 'HRA',
     name: 'House Rent Allowance',
-    character: 'HOUSE_ACCOMMODATION',
+    character: 'HRA',
     exemptUnder: 'HRA',
     aliases: ['hra'],
   },

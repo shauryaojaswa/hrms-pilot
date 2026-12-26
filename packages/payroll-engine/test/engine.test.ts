@@ -341,12 +341,16 @@ describe('payroll golden scenarios', () => {
     );
 
     // Segment 1 (1–16 Sep, ₹15,000 ceiling) + segment 2 (17–30 Sep, ₹25,000).
+    // EPFO FAQ Q7 Scenario C semantics (F-32): the MONTHLY ceiling is prorated
+    // by the in-service days of the segment before capping that segment's wages
+    // — segment 1: 15,000 × 16/30 = 8,000 (not min(17,066.67, 15,000));
+    // segment 2: 25,000 × 14/30 = 11,666.67.
     expect(result.rulePackVersions.PF).toBe('2014.09.01+2026.09.17');
-    expect(line(result, 'PF_EMPLOYEE')).toBe(R('3592')); // 1,800 + 1,792
-    expect(line(result, 'PF_EMPLOYER_EPS')).toBe(R('2494')); // 1,250 + 1,244
-    expect(line(result, 'PF_EMPLOYER_EPF')).toBe(R('1098'));
-    expect(line(result, 'EDLI')).toBe(R('150')); // 75 + 75
-    expect(result.netPaise).toBe(R('36208'));
+    expect(line(result, 'PF_EMPLOYEE')).toBe(R('2360')); // 960 + 1,400
+    expect(line(result, 'PF_EMPLOYER_EPS')).toBe(R('1638')); // 666 + 972
+    expect(line(result, 'PF_EMPLOYER_EPF')).toBe(R('722')); // 294 + 428
+    expect(line(result, 'EDLI')).toBe(R('98')); // 40 + 58
+    expect(result.netPaise).toBe(R('37440')); // 40,000 − 2,360 PF − 200 PT
   });
 
   it('D: above-ceiling employee gets NO EPS — full 12% to EPF', () => {
@@ -420,8 +424,21 @@ describe('payroll golden scenarios', () => {
   });
 
   it('I: flags a negative net pay as a blocker instead of paying it', () => {
+    // Other-law statutory levies are outside the s.18(3) pool and are deducted
+    // in full. A prior-period statutory recovery (arrears) larger than the
+    // month's net therefore drives net negative, which must block the run.
+    // (A private loan can no longer do this: the F-29 waterfall caps it instead.)
     const result = run({
-      loans: [{ code: 'LOAN_EMI', name: 'Loan EMI', amountPaise: R('40000') }],
+      oneTime: [
+        {
+          code: 'ARREARS_PF_EMPLOYEE',
+          name: 'PF arrears recovery',
+          kind: 'DEDUCTION',
+          character: 'REIMBURSEMENT',
+          tdsWage: false,
+          amountPaise: R('40000'),
+        },
+      ],
     });
     expect(result.netPaise).toBeLessThan(0n);
     expect(result.exceptions.some((e) => e.code === 'NEGATIVE_NET' && e.severity === 'BLOCKER')).toBe(true);
@@ -432,6 +449,9 @@ describe('payroll golden scenarios', () => {
       loans: [{ code: 'LOAN_EMI', name: 'Loan EMI', amountPaise: R('20000') }],
     });
     expect(result.exceptions.some((e) => e.code === 'DEDUCTION_CAP_EXCEEDED')).toBe(true);
+    // The DEDUCTION line itself is reduced to the amount actually applied
+    // (50% of the ₹24,000 statutory wages = ₹12,000); ₹8,000 is carried forward.
+    expect(line(result, 'LOAN_EMI')).toBe(R('12000'));
     expect(line(result, 'DEDUCTION_CARRY_FORWARD')).toBe(R('8000')); // 20,000 − 50% × 24,000
   });
 

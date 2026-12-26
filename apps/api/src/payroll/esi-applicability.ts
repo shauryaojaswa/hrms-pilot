@@ -64,6 +64,8 @@ export interface EsiApplicabilityInput {
   packs: readonly RulePack[];
   /** The date whose ESI pack decides the wage limit (the version's validFrom). */
   asOf: string;
+  /** Person with disability: the pack's ₹25,000 disability limit applies (S.O. 6339(E)). */
+  disabled?: boolean;
 }
 
 export interface EsiApplicabilityDecision {
@@ -92,15 +94,16 @@ export function esiApplicabilityCodes(policy: Partial<PayrollPolicy>): string[] 
  * read, and refusing to create a salary version over it would be worse than
  * applying the only limit the product knows.
  */
-function esiWageLimitPaise(packs: readonly RulePack[], asOf: string): bigint {
+function esiWageLimitPaise(packs: readonly RulePack[], asOf: string, disabled = false): bigint {
+  const pick = (p: EsiPayload): bigint => (disabled ? p.disabilityWageLimitPaise : p.wageLimitPaise);
   try {
-    return resolveRulePack<EsiPayload>(packs, 'ESI', asOf).payload.wageLimitPaise;
+    return pick(resolveRulePack<EsiPayload>(packs, 'ESI', asOf).payload);
   } catch {
     const earliest = packs
       .filter((pack) => pack.code === 'ESI')
       .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
     if (!earliest) throw new Error('no ESI rule-pack is published: the applicability limit is unknown');
-    return (earliest.payload as EsiPayload).wageLimitPaise;
+    return pick(earliest.payload as EsiPayload);
   }
 }
 
@@ -163,7 +166,7 @@ export function esiApplicabilityForMonthly(input: EsiApplicabilityInput): EsiApp
     rulePacks: input.packs,
   });
 
-  const limitPaise = esiWageLimitPaise(input.packs, input.asOf);
+  const limitPaise = esiWageLimitPaise(input.packs, input.asOf, input.disabled === true);
 
   let basisPaise: Paise;
   if (configured !== null) {
@@ -184,4 +187,40 @@ export function esiApplicabilityForMonthly(input: EsiApplicabilityInput): EsiApp
     basisCodes: configured ?? [],
     basisMode: configured !== null ? 'COMPONENTS' : 'STATUTORY_WAGES',
   };
+}
+
+/**
+ * Contribution-period key for S.O. 2351(E): Apr–Sep ('YYYY-04') or Oct–Mar ('YYYY-10').
+ */
+export function esiContributionPeriodKey(asOfIso: string): string {
+  const y = Number(asOfIso.slice(0, 4));
+  const m = Number(asOfIso.slice(5, 7));
+  if (m >= 4 && m <= 9) return String(y) + '-04';
+  if (m >= 10) return String(y) + '-10';
+  return String(y - 1) + '-10';
+}
+
+/**
+ * S.O. 2351(E) (Gazette 8 May 2026) first proviso to CoSS s.2(26):
+ * an employee whose wages exceed the ceiling AFTER the beginning of a
+ * contribution period continues to be covered for the remainder of that
+ * contribution period (F-14). Caller supplies whether the employee was already
+ * covered (and employed) at the start of this contribution period — so
+ * `statutory_flags` gains NO extra keys.
+ */
+export function applyEsiContinuation(
+  existingFlags: Record<string, unknown>,
+  applicableNow: boolean,
+  opts: { apprentice?: boolean; coveredAtPeriodStart?: boolean } = {},
+): { flags: Record<string, unknown>; applicable: boolean; continued: boolean } {
+  if (opts.apprentice === true) {
+    return { flags: existingFlags.esi === false ? existingFlags : { ...existingFlags, esi: false }, applicable: false, continued: false };
+  }
+  if (!applicableNow && existingFlags.esi === true && opts.coveredAtPeriodStart === true) {
+    return { flags: existingFlags, applicable: true, continued: true };
+  }
+  if (existingFlags.esi === applicableNow) {
+    return { flags: existingFlags, applicable: applicableNow, continued: false };
+  }
+  return { flags: { ...existingFlags, esi: applicableNow }, applicable: applicableNow, continued: false };
 }

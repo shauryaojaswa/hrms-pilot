@@ -9,6 +9,7 @@ import pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
 import { readSheet } from 'read-excel-file/node';
 import { AppModule } from '../src/app.module.js';
+import { encryptIdentifier } from '../src/common/crypto.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
@@ -52,7 +53,7 @@ beforeAll(async () => {
 
   const entity = (await owner.query(`INSERT INTO legal_entities (tenant_id, name) VALUES ($1,'Xlsx Ltd') RETURNING id`, [tenant])).rows[0].id;
   const location = (await owner.query(`INSERT INTO work_locations (tenant_id, entity_id, name, state_code) VALUES ($1,$2,'Pune','MH') RETURNING id`, [tenant, entity])).rows[0].id;
-  const employee = (await owner.query(`INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags) VALUES ($1,'XL-API-1','Workbook Employee','1990-01-01','FEMALE','2020-01-01',$2,'{}'::jsonb) RETURNING id`, [tenant, location])).rows[0].id;
+  const employee = (await owner.query(`INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id, statutory_flags, esic_ip_number) VALUES ($1,'XL-API-1','Workbook Employee','1990-01-01','FEMALE','2020-01-01',$2,'{}'::jsonb,$3) RETURNING id`, [tenant, location, encryptIdentifier('3100000999')])).rows[0].id;
 
   const period = (await owner.query(`INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date) VALUES ($1,2026,6,'2026-06-01','2026-06-30') RETURNING id`, [tenant])).rows[0].id;
   runId = (await owner.query(`INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version) VALUES ($1,$2,$3,'COMPUTED','test') RETURNING id`, [tenant, period, entity])).rows[0].id;
@@ -175,7 +176,8 @@ describe('the ESI workbook', () => {
       'ESI Employee Contribution',
       'ESI Employer Contribution',
     ]);
-    expect(rows[1]).toEqual([null, 'Workbook Employee', 30, 30000, 225, 975]);
+    expect(String(rows[1]![0])).toBe('3100000999');
+    expect(rows[1]!.slice(1)).toEqual(['Workbook Employee', 30, 30000, 225, 975]);
   });
 
   it('needs the payroll.export role', async () => {

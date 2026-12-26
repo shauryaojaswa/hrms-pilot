@@ -53,6 +53,16 @@ export interface EsiPayload {
   wageLimitPaise: Paise;
   /** Higher limit for persons with disability. */
   disabilityWageLimitPaise: Paise;
+  /**
+   * Rule 52 ESI (Central) Rules 1950 / S.O. 6338(E): an employee whose average
+   * daily wages are up to and including this amount (₹176) pays NO employee
+   * share; the employer share continues (F-31).
+   * Optional so historical pack versions keep their exact published payload;
+   * packs carrying this field also set `averageDailyWageDivisor`.
+   */
+  employeeExemptionDailyWagePaise?: Paise;
+  /** Days divisor for the monthly-rated average daily wage test (26). */
+  averageDailyWageDivisor?: number;
   employeeRate: string;
   employerRate: string;
   /** Each share is rounded UP to the next higher rupee. */
@@ -194,9 +204,9 @@ export interface WagesPayload {
   denominatorIncludesDenominatorOnly: boolean;
   /** Code on Wages s.18(3): total deductions cannot exceed this share of wages. */
   deductionCapRatio: string;
-  /** character → class. Law, not code. */
-  classes: Record<WageCharacter, WageClass>;
-  /** Characters that form "basic + DA + retaining allowance" for HRA/gratuity-tax purposes. */
+  /** character → class (missing characters default to CORE). Law, not code. */
+  classes: Partial<Record<WageCharacter, WageClass>>;
+  /** Characters forming statutory "basic + DA + retaining allowance" (the s.2(y) basic-wages view; HRA/NPS uses `hraSalaryPaise` which excludes retaining). */
   basicDaCharacters: WageCharacter[];
 }
 
@@ -207,6 +217,10 @@ export interface GratuityPayload {
   /** Fixed-term employees qualify pro-rata after this many years. */
   fixedTermEligibilityYears: number;
   taxFreeCapPaise: Paise;
+  /** Optional SME pack fields for s.19 tax exemption (defaults in settlement-dues when absent). */
+  leaveEncashmentTaxFreeLimitPaise?: Paise;
+  daFormsPartOfRetirementBenefits?: boolean;
+  gratuityTaxSlabMode?: 'SL5_STATUTORY' | 'SL6_OTHER';
 }
 
 export interface BonusPayload {
@@ -234,12 +248,53 @@ function matches(pack: RulePack, asOf: string, state?: string, localBody?: strin
   return true;
 }
 
+/** Jurisdiction specificity: local body (2) beats state (1) beats national (0). */
+function specificity(pack: RulePack): number {
+  if (pack.localBody !== null) return 2;
+  if (pack.state !== null) return 1;
+  return 0;
+}
+
+/**
+ * Pure numeric-segment version comparison with NO locale dependence (F-02).
+ * `'2026.10.1'` > `'2026.9.2'`; `'FY2026-27.2'` > `'FY2026-27'`; shorter prefix
+ * sorts before its extension.
+ */
+export function compareRulePackVersions(a: string, b: string): number {
+  if (a === b) return 0;
+  const ta = a.match(/\d+|\D+/g) ?? [];
+  const tb = b.match(/\d+|\D+/g) ?? [];
+  const n = Math.min(ta.length, tb.length);
+  for (let i = 0; i < n; i++) {
+    const x = ta[i]!;
+    const y = tb[i]!;
+    if (x === y) continue;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      const bx = BigInt(x);
+      const by = BigInt(y);
+      if (bx !== by) return bx < by ? -1 : 1;
+      // Equal numeric value, different leading zeros: shorter token first.
+      return x.length < y.length ? -1 : 1;
+    }
+    if (xNum !== yNum) {
+      // Numeric revision segments outrank bare alpha separators like "-rc".
+      return xNum ? 1 : -1;
+    }
+    return x < y ? -1 : 1;
+  }
+  return ta.length < tb.length ? -1 : 1;
+}
+
 function latest(candidates: RulePack[]): RulePack {
-  candidates.sort((a, b) =>
-    a.effectiveFrom === b.effectiveFrom
-      ? a.version.localeCompare(b.version)
-      : a.effectiveFrom.localeCompare(b.effectiveFrom),
-  );
+  candidates.sort((a, b) => {
+    if (specificity(a) !== specificity(b)) return specificity(a) - specificity(b);
+    if (a.effectiveFrom !== b.effectiveFrom) {
+      return a.effectiveFrom < b.effectiveFrom ? -1 : 1;
+    }
+    return compareRulePackVersions(a.version, b.version);
+  });
   return candidates[candidates.length - 1]!;
 }
 
@@ -397,6 +452,18 @@ export function validateRulePack(pack: RulePack): string[] {
       ['employeeRate', 'employerRate'].forEach((k) => requireRate(k));
       requireMoney('wageLimitPaise');
       requireMoney('disabilityWageLimitPaise');
+      if (p.employeeExemptionDailyWagePaise !== undefined) {
+        requireMoney('employeeExemptionDailyWagePaise');
+      }
+      if (p.averageDailyWageDivisor !== undefined) {
+        if (
+          typeof p.averageDailyWageDivisor !== 'number' ||
+          !Number.isInteger(p.averageDailyWageDivisor) ||
+          p.averageDailyWageDivisor <= 0
+        ) {
+          problems.push(`averageDailyWageDivisor must be a positive integer, got ${JSON.stringify(p.averageDailyWageDivisor)}`);
+        }
+      }
       break;
     case 'PT': {
       const variants = p.variants;

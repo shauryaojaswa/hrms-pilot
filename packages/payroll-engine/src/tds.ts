@@ -16,10 +16,12 @@ import {
   paise,
   roundDecimalToTenRupees,
   roundDecimalToRupee,
+  rupeesToPaise,
   toDecimal,
   type Paise,
 } from '@hrms/money';
 import type { ExemptionKind, TdsInput, TraceNode } from './types.js';
+import { computeSalaryArrearsReliefV2 } from './v2/arrears-relief.js';
 import type { RegimePayload, RulePack, TaxSlab, TdsPayload } from './rulepacks.js';
 
 const ZERO = paise(0);
@@ -66,63 +68,105 @@ export interface AnnualTaxResult {
   trace: TraceNode;
 }
 
-/** Tax (including cess) payable if income were exactly `income` — for surcharge relief. */
-function taxAtIncome(regime: RegimePayload, income: Decimal, cessRate: string): Decimal {
-  let tax = computeSlabTax(regime.slabs, income);
-  if (regime.rebate && income.lte(toDecimal(regime.rebate.thresholdPaise))) {
-    tax = tax.minus(Decimal.min(tax, toDecimal(regime.rebate.maxRebatePaise)));
+/**
+ * Income-tax (after s.156 rebate / new-regime marginal relief) BEFORE
+ * surcharge and cess. Surcharge marginal relief is computed in this pre-cess
+ * domain: comparing (tax + surcharge) against (tax at threshold + surcharge at
+ * threshold + excess income). The earlier helper multiplied by (1 + cess)
+ * while the relief was subtracted from a pre-cess surcharge (F-34).
+ */
+function taxBeforeSurcharge(
+  regime: RegimePayload,
+  income: Decimal,
+  isResidentIndividual = true,
+): { slabTax: Decimal; rebate: Decimal; marginalRelief: Decimal; taxAfterRelief: Decimal } {
+  const slabTax = computeSlabTax(regime.slabs, income);
+  let rebate = new Decimal(0);
+  let marginalRelief = new Decimal(0);
+  // s.156 rebates are available to a resident individual only.
+  if (regime.rebate && isResidentIndividual) {
+    const threshold = toDecimal(regime.rebate.thresholdPaise);
+    if (income.lte(threshold)) {
+      rebate = Decimal.min(slabTax, toDecimal(regime.rebate.maxRebatePaise));
+    } else if (regime.rebate.marginalRelief) {
+      // s.156(2)(b) + s.156(3): new-regime rebate marginal relief, pre-cess.
+      const excess = income.minus(threshold);
+      if (slabTax.gt(excess)) marginalRelief = Decimal.min(slabTax.minus(excess), slabTax);
+    }
   }
-  return tax.mul(new Decimal(1).plus(cessRate));
+  return { slabTax, rebate, marginalRelief, taxAfterRelief: slabTax.minus(rebate).minus(marginalRelief) };
+}
+
+/**
+ * Resident senior-citizen old-regime slabs (FA 2026 First Schedule Part I-B
+ * Para A(II)/(III); same thresholds as the 1961 Act):
+ *   60–79: nil up to ₹3,00,000; 5% ₹3L–5L; 20% ₹5L–10L; 30% above.
+ *   80+  : nil up to ₹5,00,000; 20% ₹5L–10L; 30% above.
+ */
+function slabsForAge(slabs: readonly TaxSlab[], ageYears: number | undefined): readonly TaxSlab[] {
+  if (ageYears === undefined || ageYears < 60) return slabs;
+  if (ageYears >= 80) {
+    return [
+      { fromPaise: rupeesToPaise('0'), toPaise: rupeesToPaise('500000'), rate: '0' },
+      { fromPaise: rupeesToPaise('500000.01'), toPaise: rupeesToPaise('1000000'), rate: '0.20' },
+      { fromPaise: rupeesToPaise('1000000.01'), toPaise: null, rate: '0.30' },
+    ];
+  }
+  return [
+    { fromPaise: rupeesToPaise('0'), toPaise: rupeesToPaise('300000'), rate: '0' },
+    { fromPaise: rupeesToPaise('300000.01'), toPaise: rupeesToPaise('500000'), rate: '0.05' },
+    { fromPaise: rupeesToPaise('500000.01'), toPaise: rupeesToPaise('1000000'), rate: '0.20' },
+    { fromPaise: rupeesToPaise('1000000.01'), toPaise: null, rate: '0.30' },
+  ];
 }
 
 export function computeAnnualTax(args: {
   regime: 'NEW' | 'OLD';
   taxableIncomePaise: Paise;
   pack: RulePack<TdsPayload>;
+  ageYears?: number;
+  residentialStatus?: 'RESIDENT' | 'NON_RESIDENT';
 }): AnnualTaxResult {
   const { payload } = args.pack;
-  const regime = payload.regimes[args.regime];
-  const income = toDecimal(args.taxableIncomePaise);
-  const slabTax = computeSlabTax(regime.slabs, income);
-
-  let tax = slabTax;
-  let rebate = new Decimal(0);
-  let marginalRelief = new Decimal(0);
-
-  if (regime.rebate) {
-    const threshold = toDecimal(regime.rebate.thresholdPaise);
-    if (income.lte(threshold)) {
-      rebate = Decimal.min(slabTax, toDecimal(regime.rebate.maxRebatePaise));
-      tax = slabTax.minus(rebate);
-    } else if (regime.rebate.marginalRelief) {
-      // s.156 ITA 2025: tax payable must not exceed the amount by which income
-      // exceeds the rebate threshold (relief runs out around ₹12.7L).
-      const excess = income.minus(threshold);
-      if (tax.gt(excess)) {
-        marginalRelief = tax.minus(excess);
-        tax = excess;
-      }
-    }
-  }
+  const baseRegime = payload.regimes[args.regime];
+  const regime: RegimePayload =
+    args.regime === 'OLD'
+      ? { ...baseRegime, slabs: slabsForAge(baseRegime.slabs, args.ageYears) as TaxSlab[] }
+      : baseRegime;
+  const isResident = (args.residentialStatus ?? 'RESIDENT') === 'RESIDENT';
+  // s.516: round total income to the nearest ₹10 before applying the slabs.
+  const income = toDecimal(roundDecimalToTenRupees(toDecimal(args.taxableIncomePaise), RoundingMode.HALF_UP));
+  const { slabTax, rebate, marginalRelief, taxAfterRelief: tax } = taxBeforeSurcharge(regime, income, isResident);
 
   const applicable = regime.surcharge.filter((s) => income.gt(toDecimal(s.thresholdPaise)));
   let surcharge = new Decimal(0);
   let surchargeRelief = new Decimal(0);
+  let surchargeBeforeRelief = new Decimal(0);
   if (applicable.length > 0) {
-    const highest = applicable[applicable.length - 1]!;
-    surcharge = tax.mul(highest.rate);
-    const computedTotal = tax.plus(surcharge).mul(new Decimal(1).plus(payload.cessRate));
+    const top = applicable[applicable.length - 1]!;
+    surchargeBeforeRelief = toDecimal(fromDecimal(tax.mul(top.rate), RoundingMode.HALF_UP));
+    // Marginal relief compares tax + surcharge (pre-cess) at the threshold
+    // (using the surcharge rate applicable AT the threshold, i.e. the highest
+    // tier strictly below it) plus the excess income.
+    let minAllowedAfterS = tax.plus(surchargeBeforeRelief);
     for (const slab of applicable) {
       const threshold = toDecimal(slab.thresholdPaise);
-      const limit = taxAtIncome(regime, threshold, payload.cessRate).plus(income.minus(threshold));
-      const relief = computedTotal.minus(limit);
-      if (relief.gt(surchargeRelief)) surchargeRelief = relief;
+      const atThreshold = taxBeforeSurcharge(regime, threshold, isResident).taxAfterRelief;
+      const lowerTiers = regime.surcharge.filter((t) => slab.thresholdPaise > t.thresholdPaise);
+      const rateAtThreshold = lowerTiers.length > 0 ? lowerTiers[lowerTiers.length - 1]!.rate : new Decimal(0);
+      const surchargeAtThreshold = toDecimal(
+        fromDecimal(atThreshold.mul(rateAtThreshold), RoundingMode.HALF_UP),
+      );
+      const limit = atThreshold.plus(surchargeAtThreshold).plus(income.minus(threshold));
+      if (limit.lt(minAllowedAfterS)) minAllowedAfterS = limit;
     }
-    surcharge = surcharge.minus(surchargeRelief);
+    const allowedS = minAllowedAfterS.gt(tax) ? minAllowedAfterS.minus(tax) : new Decimal(0);
+    surcharge = Decimal.min(surchargeBeforeRelief, allowedS);
     if (surcharge.lt(0)) surcharge = new Decimal(0);
+    surchargeRelief = Decimal.max(new Decimal(0), surchargeBeforeRelief.minus(surcharge));
   }
 
-  const cess = tax.plus(surcharge).mul(payload.cessRate);
+  const cess = toDecimal(fromDecimal(tax.plus(surcharge).mul(payload.cessRate), RoundingMode.HALF_UP));
   const total = tax.plus(surcharge).plus(cess);
   // s.516 ITA 2025: round the ANNUAL amount payable to the nearest ₹10.
   const rounded = roundDecimalToTenRupees(total, RoundingMode.HALF_UP);
@@ -166,6 +210,12 @@ export interface TdsArgs {
   /** Projected annual salary (basic + DA) used for the s.124 NPS cap. */
   projectedAnnualSalaryPaise: Paise;
   pack: RulePack<TdsPayload>;
+  /** Recurring monthly perquisite value expected this and future months (projected over remaining months) (F-37). */
+  monthlyRecurringPerquisitePaise?: Paise;
+  /** One-off taxable income of THIS period only (terminal dues, gifts, ESOP) — added ONCE, never multiplied (F-12/F-37). */
+  nonRecurringTaxablePaise?: Paise;
+  /** One-off exemption of THIS period only (Rule 278 LTA verified) — subtracted ONCE (F-33/F-37). */
+  nonRecurringExemptionPaise?: Paise;
 }
 
 export interface TdsResult {
@@ -174,6 +224,8 @@ export interface TdsResult {
   projectedTaxableSalaryPaise: Paise;
   exemptionsPaise: Paise;
   deductionsPaise: Paise;
+  /** Non-blocking audit warnings raised by Form 122 / PAN / arrears-relief rules. */
+  warnings?: string[];
   trace: TraceNode;
 }
 
@@ -205,12 +257,33 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
     // an annual-only part, both of which must stay NON-NEGATIVE: a cap that
     // binds below `monthly * remaining` may never make us subtract money that
     // was never exempted (which previously drove projected taxable salary up).
+    // Defence in depth: enforce the pack's MONTHLY cap here too. compute.ts
+    // already caps per component before calling, but a direct caller could
+    // otherwise pass more than the statutory monthly limit — or a non-zero
+    // FOOD claim when the pack sets the FOOD monthly cap to 0 (F-35). For
+    // per-child kinds the upper bound is cap × maxChildren (compute.ts has
+    // already multiplied by the actual child count).
     let recurringMonthly = monthly;
+    if (rule.monthlyCapPaise !== null) {
+      const monthlyCap = toDecimal(rule.monthlyCapPaise);
+      const effectiveCap =
+        rule.perChild && rule.maxChildren !== null ? monthlyCap.mul(rule.maxChildren) : monthlyCap;
+      recurringMonthly = Decimal.min(monthly, effectiveCap);
+    }
     let annualOnly = annualClaim;
     if (rule.annualCapPaise !== null) {
       const cap = toDecimal(rule.annualCapPaise);
-      const recurringTotal = monthly.mul(remainingDecimal);
-      if (recurringTotal.gt(cap)) {
+      const recurringTotal = recurringMonthly.mul(remainingDecimal);
+      if (kind === 'GIFT') {
+        // Rule 15 Table IV Sl. 4: gifts are exempt only while the aggregate
+        // value in the tax year is STRICTLY BELOW the threshold. At exactly
+        // ₹15,000 the whole value is taxable (cliff, not a deduction) (F-35).
+        const aggregate = recurringTotal.plus(annualClaim);
+        if (aggregate.gte(cap)) {
+          recurringMonthly = new Decimal(0);
+          annualOnly = new Decimal(0);
+        }
+      } else if (recurringTotal.gt(cap)) {
         // The recurring exemption alone exceeds the cap: scale it down and
         // drop the annual-only claim entirely.
         recurringMonthly = cap.div(remainingDecimal);
@@ -227,15 +300,29 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
     exemptionTrace[kind] = fromDecimal(total).toString();
   }
 
+  const currentTaxableBeforeExemptions = toDecimal(args.currentMonthTaxablePaise).plus(
+    toDecimal(args.monthlyRecurringPerquisitePaise ?? ZERO),
+  );
   const currentAfterExemptions = Decimal.max(
     new Decimal(0),
-    toDecimal(args.currentMonthTaxablePaise).minus(monthlyExemptionTotal),
+    currentTaxableBeforeExemptions.minus(monthlyExemptionTotal),
   );
+  // One-off perquisites / terminal dues belong to THIS period only — never projected.
+  const nonRecurringTaxable = Decimal.max(new Decimal(0), toDecimal(args.nonRecurringTaxablePaise ?? ZERO));
+  const nonRecurringExemption = Decimal.max(new Decimal(0), toDecimal(args.nonRecurringExemptionPaise ?? ZERO));
 
-  const projectedTaxableSalary = toDecimal(input.ytdTaxablePaise)
-    .plus(currentAfterExemptions.mul(remainingDecimal))
-    .plus(toDecimal(input.previousEmployerIncomePaise))
-    .plus(annualOnlyExemptionTotal);
+  // Annual-only exemptions REDUCE projected taxable salary. They were added
+  // with a plus sign, turning an exemption claim into extra taxable income
+  // (F-33) and letting e.g. uncapped Chapter VI-A deductions mask the error.
+  const projectedTaxableSalary = Decimal.max(
+    new Decimal(0),
+    toDecimal(input.ytdTaxablePaise)
+      .plus(currentAfterExemptions.mul(remainingDecimal))
+      .plus(nonRecurringTaxable)
+      .plus(toDecimal(input.previousEmployerIncomePaise))
+      .minus(annualOnlyExemptionTotal)
+      .minus(nonRecurringExemption),
+  );
 
   // ── Deductions ──
   const standardDeduction = toDecimal(regime.standardDeductionPaise);
@@ -257,36 +344,152 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
     '80E': input.deductions.section80E,
     '80GG': input.deductions.section80GG,
   };
+  // Statutory ceilings. Scalar declarations carry no itemisation/senior-age
+  // evidence, so each cap is the conservative statutory maximum: 80C ₹1.5L,
+  // 80CCD(1B) ₹50k, 80TTA ₹10k, 80D ₹25k (below-60 self/family scalar),
+  // 80GG ₹60k. 80G and 80E are uncapped here (quantum/qualifying limits need
+  // documents). Previously every declared amount was deducted uncapped (F-34).
+  const ceiling: Record<string, bigint> = {
+    '80C': 15_000_000n,
+    '80CCD1B': 5_000_000n,
+    '80TTA': 1_000_000n,
+    '80D': 2_500_000n,
+    '80GG': 6_000_000n,
+  };
+  const hasHraExemption =
+    (args.monthlyExemptions.HRA ?? ZERO) > ZERO || (input.annualClaims.HRA ?? ZERO) > ZERO;
   for (const [section, amount] of Object.entries(declared)) {
-    if (amount !== undefined && allowedDeductions.has(section)) {
-      chapterVIA = chapterVIA.plus(toDecimal(amount));
-    }
+    if (amount === undefined || !allowedDeductions.has(section)) continue;
+    // 80GG is not available to an employee who receives HRA exemption.
+    if (section === '80GG' && hasHraExemption) continue;
+    const cap = ceiling[section];
+    const requested = toDecimal(amount);
+    chapterVIA = chapterVIA.plus(cap === undefined ? requested : Decimal.min(requested, toDecimal(cap)));
   }
 
   const npsCap = toDecimal(args.projectedAnnualSalaryPaise).mul(regime.employerNpsMaxRate);
   const employerNps = Decimal.min(toDecimal(input.annualEmployerNpsPaise), npsCap);
 
   const totalDeductions = standardDeduction.plus(ptDeduction).plus(chapterVIA).plus(employerNps);
-  const taxableIncome = Decimal.max(new Decimal(0), projectedTaxableSalary.minus(totalDeductions));
+
+  // ── Form 122 inputs under s.392(4)(a): HP loss set-off & other-head income ──
+  // HP loss is set off against salary ONLY under old regime (s.202(2)(b)(ii)
+  // blocks it in new regime), capped at ₹2,00,000 (s.109(1)(b) inter-head limit).
+  const hpDeclared = Decimal.max(new Decimal(0), toDecimal(input.housePropertyLossPaise ?? ZERO));
+  const hpCap = toDecimal(rupeesToPaise('200000'));
+  const hpAllowed = input.regime === 'OLD' && hpDeclared.gt(0) ? Decimal.min(hpDeclared, hpCap) : new Decimal(0);
+  const otherHeadIncome = Decimal.max(new Decimal(0), toDecimal(input.otherHeadIncomePaise ?? ZERO));
+  const taxableIncome = Decimal.max(
+    new Decimal(0),
+    projectedTaxableSalary.minus(totalDeductions).minus(hpAllowed).plus(otherHeadIncome),
+  );
 
   const annual = computeAnnualTax({
     regime: input.regime,
     taxableIncomePaise: fromDecimal(taxableIncome),
     pack,
+    ...(input.ageYears !== undefined ? { ageYears: input.ageYears } : {}),
+    ...(input.residentialStatus !== undefined ? { residentialStatus: input.residentialStatus } : {}),
   });
 
-  const alreadyDeducted = toDecimal(input.ytdTdsPaise).plus(toDecimal(input.previousEmployerTdsPaise));
-  const monthlyRaw = toDecimal(annual.totalTaxPaise).minus(alreadyDeducted).div(remainingDecimal);
+  // ── s.397(2)(b)(i) PAN-less 20% floor, other TDS/TCS credits (s.392(4)(a)(v)) ──
+  const nonPanFloorApplies =
+    input.panPresentAndValid === false &&
+    !(input.residentialStatus === 'NON_RESIDENT' && input.nonResidentPanExemptionVerified === true);
+  const nonPanFloorPaise = nonPanFloorApplies
+    ? BigInt(fromDecimal(projectedTaxableSalary.mul('0.2'), RoundingMode.HALF_UP))
+    : 0n;
+  const annualTaxBig = BigInt(annual.totalTaxPaise);
+  const taxBeforeCreditsPaise = nonPanFloorPaise > annualTaxBig ? nonPanFloorPaise : annualTaxBig;
+  const otherCreditsPaise = BigInt(input.otherTdsTcsCreditPaise ?? 0n);
+  // s.392(4)(b) credits reduce total tax ONCE (never added to alreadyDeducted too).
+  let taxAfterCreditsPaise = taxBeforeCreditsPaise - otherCreditsPaise;
+  if (taxAfterCreditsPaise < 0n) taxAfterCreditsPaise = 0n;
+
+  // ── s.157 (or 1961 s.89) arrears relief — gated on Form 39 / Form 10E + PAN ──
+  let arrearsReliefAppliedPaise = 0n;
+  let arrearsGateBlockedReason: string | null = null;
+  const arrearsTrace: Record<string, string> = {};
+  if (input.arrearsRelief) {
+    const ar = input.arrearsRelief;
+    const tiBig = BigInt(fromDecimal(taxableIncome));
+    const totalAdd = BigInt(ar.totalAdditionalArrearsReceivedPaise);
+    const currentTiWithoutAdd = tiBig > totalAdd ? tiBig - totalAdd : 0n;
+    const quotes = new Map(ar.priorYearTaxQuotes.map((q) => [q.financialYear, q]));
+    const receiptYear = pack.payload.financialYear;
+    const rel = computeSalaryArrearsReliefV2({
+      receiptTaxYear: receiptYear,
+      currentTotalIncomeBeforeAdditionalPaise: currentTiWithoutAdd,
+      currentAdditionalSalaryPaise: totalAdd,
+      priorYears: ar.priorYears.map((y) => ({
+        financialYear: y.financialYear,
+        totalIncomeBeforeArrearsPaise: BigInt(y.totalIncomeBeforeArrearsPaise),
+        additionalSalaryPaise: BigInt(y.additionalSalaryPaise),
+      })),
+      taxForFinancialYear: (fy, income) => {
+        if (fy === receiptYear) {
+          return BigInt(
+            computeAnnualTax({
+              regime: input.regime,
+              taxableIncomePaise: paise(income),
+              pack,
+              ...(input.ageYears !== undefined ? { ageYears: input.ageYears } : {}),
+              ...(input.residentialStatus !== undefined ? { residentialStatus: input.residentialStatus } : {}),
+            }).totalTaxPaise,
+          );
+        }
+        const q = quotes.get(fy);
+        const yRow = ar.priorYears.find((p) => p.financialYear === fy);
+        if (!q || !yRow) {
+          throw new Error(`ARREARS_PRIOR_YEAR_TAX_QUOTE_MISSING: supply precomputed tax quotes for prior FY ${fy} under its own law.`);
+        }
+        const baseTi = BigInt(yRow.totalIncomeBeforeArrearsPaise);
+        if (income === baseTi) return BigInt(q.withoutArrearsTotalTaxPaise);
+        if (income === baseTi + BigInt(yRow.additionalSalaryPaise)) return BigInt(q.withArrearsTotalTaxPaise);
+        throw new Error(`ARREARS_PRIOR_YEAR_TAX_QUOTE_MISMATCH: quote for ${fy} does not cover income ${income}.`);
+      },
+      claimFormFiledAndVerified: ar.claimFormFiledAndVerified,
+      panPresentAndValid: !nonPanFloorApplies,
+      employeePanMatchesForm: ar.employeePanMatchesForm,
+    });
+    arrearsReliefAppliedPaise = rel.reliefAppliedInTdsPaise;
+    arrearsGateBlockedReason = rel.gateBlockedReason;
+    arrearsTrace['arrearsA'] = rel.A.toString();
+    arrearsTrace['arrearsB'] = rel.B.toString();
+    arrearsTrace['arrearsComputedReliefPaise'] = rel.reliefComputedPaise.toString();
+    arrearsTrace['arrearsReliefFormNumber'] = rel.form39FormNumber;
+    arrearsTrace['arrearsReliefGateBlockedReason'] = rel.gateBlockedReason ?? '';
+    taxAfterCreditsPaise -= arrearsReliefAppliedPaise;
+    if (taxAfterCreditsPaise < 0n) taxAfterCreditsPaise = 0n;
+  }
+
+  const annualPayableRounded = BigInt(
+    roundDecimalToTenRupees(toDecimal(taxAfterCreditsPaise), RoundingMode.HALF_UP),
+  );
+  const alreadyDeducted = BigInt(input.ytdTdsPaise) + BigInt(input.previousEmployerTdsPaise);
+  const balanceToDeduct = annualPayableRounded > alreadyDeducted ? annualPayableRounded - alreadyDeducted : 0n;
+  const monthlyRaw = toDecimal(balanceToDeduct).div(remainingDecimal);
   // The monthly instalment is a withholding, not "an amount payable under this
   // Act" — so s.516's ₹10 rounding applies to the annual figure only.
   const monthly = monthlyRaw.lt(0) ? ZERO : roundDecimalToRupee(monthlyRaw, RoundingMode.HALF_UP);
+
+  const warnings: string[] = [];
+  if (nonPanFloorApplies) {
+    warnings.push('PAN_MISSING_TDS_RAISED_TO_20PCT_FLOOR_S397_2_B_I');
+    warnings.push('PAN_MISSING_FOR_TDS');
+  }
+  if (input.regime === 'NEW' && hpDeclared.gt(0)) {
+    warnings.push('HP_LOSS_SET_OFF_BLOCKED_NEW_REGIME_S202_2_B_II');
+  }
+  if (arrearsGateBlockedReason) warnings.push(arrearsGateBlockedReason);
 
   return {
     tdsPaise: monthly,
     annual,
     projectedTaxableSalaryPaise: fromDecimal(projectedTaxableSalary),
-    exemptionsPaise: fromDecimal(monthlyExemptionTotal.mul(remainingDecimal).plus(annualOnlyExemptionTotal)),
+    exemptionsPaise: fromDecimal(monthlyExemptionTotal.mul(remainingDecimal).plus(annualOnlyExemptionTotal).plus(nonRecurringExemption)),
     deductionsPaise: fromDecimal(totalDeductions),
+    ...(warnings.length > 0 ? { warnings } : {}),
     trace: {
       rule: `TDS.monthly.${input.regime}`,
       rulePack: { code: pack.code, version: pack.version },
@@ -295,6 +498,9 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
         monthsElapsedBefore: input.monthsElapsedBefore,
         remainingMonths: remaining,
         currentMonthTaxablePaise: args.currentMonthTaxablePaise.toString(),
+        monthlyRecurringPerquisitePaise: BigInt(args.monthlyRecurringPerquisitePaise ?? ZERO).toString(),
+        nonRecurringTaxablePaise: BigInt(args.nonRecurringTaxablePaise ?? ZERO).toString(),
+        nonRecurringExemptionPaise: fromDecimal(nonRecurringExemption).toString(),
         monthlyExemptions: JSON.stringify(
           Object.fromEntries(
             Object.entries(args.monthlyExemptions).map(([k, v]) => [k, (v ?? ZERO).toString()]),
@@ -302,13 +508,23 @@ export function computeMonthlyTds(args: TdsArgs): TdsResult {
         ),
         exemptionTotals: JSON.stringify(exemptionTrace),
         professionalTaxDeductible: regime.professionalTaxDeductible,
+        // Basic + DA (excluding retaining allowance) × 12 — the s.124 NPS cap
+        // base, pinned in the trace so the exclusion is auditable (F-40).
+        projectedAnnualSalaryPaise: args.projectedAnnualSalaryPaise.toString(),
         projectedTaxableSalaryPaise: fromDecimal(projectedTaxableSalary).toString(),
         standardDeductionPaise: regime.standardDeductionPaise.toString(),
         ptDeductionPaise: fromDecimal(ptDeduction).toString(),
         chapterVIAPaise: fromDecimal(chapterVIA).toString(),
+        hpLossAllowedPaise: fromDecimal(hpAllowed).toString(),
+        otherHeadIncomePaise: fromDecimal(otherHeadIncome).toString(),
+        otherTdsTcsCreditPaise: otherCreditsPaise.toString(),
         employerNpsPaise: fromDecimal(employerNps).toString(),
         taxableIncomePaise: fromDecimal(taxableIncome).toString(),
         annualTaxPaise: annual.totalTaxPaise.toString(),
+        nonPanTwentyPercentFloorPaise: nonPanFloorPaise.toString(),
+        arrearsReliefAppliedPaise: arrearsReliefAppliedPaise.toString(),
+        annualTaxPayableAfterCreditsAndReliefPaise: annualPayableRounded.toString(),
+        ...arrearsTrace,
         ytdTdsPaise: input.ytdTdsPaise.toString(),
         previousEmployerTdsPaise: input.previousEmployerTdsPaise.toString(),
         monthlyTdsPaise: monthly.toString(),

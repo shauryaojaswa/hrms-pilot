@@ -27,8 +27,18 @@ import {
 } from '@hrms/money';
 import { orderComponents } from './dag.js';
 import { evaluateFormula } from './formula.js';
-import { hashObject } from './hash.js';
-import { computePeriodMath, computeSegmentPayableDays, daysBetween, lopWeight, monthOf } from './period.js';
+import { hashObject, hashObjectV2 } from './hash.js';
+import { computeSettlementDues } from './settlement-dues.js';
+import { computeLtaBridge, computePerquisitesBridge } from './perquisites-bridge.js';
+import {
+  computePeriodMath,
+  computeSegmentPayableDays,
+  daysBetween,
+  lopWeight,
+  monthOf,
+  serviceDaysInRange,
+} from './period.js';
+import { applyWageDeductionsWaterfall, type S18Category } from './v2/deduction-waterfall.js';
 import {
   resolveRulePack,
   resolveRulePackSegments,
@@ -66,7 +76,7 @@ import type {
   WageCharacter,
 } from './types.js';
 
-export const ENGINE_VERSION = '0.2.0';
+export const ENGINE_VERSION = '0.3.0';
 
 export class PayrollError extends Error {
   constructor(message: string) {
@@ -81,6 +91,8 @@ export interface ComputeInput {
   policy: PayrollPolicy;
   rulePacks: readonly RulePack[];
   engineVersion?: string;
+  /** Canonical hash version for new runs: 1 = legacy V1, 2 = injective V2 (default 2). */
+  hashVersion?: 1 | 2;
   /** Run kind �?" drives full-and-final settlement terminal dues. */
   runKind?: string;
   settlement?: boolean;
@@ -218,13 +230,31 @@ function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLi
       exitDate: snapshot.exitDate,
       totalPayableDays: math.payableDays,
       daysInPeriod: math.daysInPeriod,
+      serviceDays: math.serviceDays,
     });
     const cal = daysBetween(sl.from, sl.to);
-    const lop = new Decimal(cal).minus(seg.payableDays);
+    const serviceDays = serviceDaysInRange({
+      from: sl.from,
+      to: sl.to,
+      joinDate: snapshot.joinDate,
+      exitDate: snapshot.exitDate,
+    });
+    const rawLop = new Decimal(serviceDays).minus(seg.payableDays);
+    const lop = rawLop.lt(0) ? new Decimal(0) : rawLop;
     const calShare = new Decimal(cal).div(math.daysInPeriod);
-    const sliceFactor = policy.lopModel === 'CALENDAR_DAYS'
+    const serviceShare = new Decimal(serviceDays).div(math.daysInPeriod);
+    // FIXED_DIVISOR inside a slice: the slice earns its calendar share of
+    // service days (never the whole month for a part-month slice) and loses
+    // 1/divisor per LOP day; non-service days in the slice earn nothing but
+    // are not LOP either (F-26).
+    const rawSliceFactor = policy.lopModel === 'CALENDAR_DAYS'
       ? seg.payableDays.div(math.daysInPeriod)
-      : calShare.minus(lop.div(policy.lopDivisor));
+      : serviceShare.minus(lop.div(policy.lopDivisor));
+    const sliceFactor = policy.lopModel === 'CALENDAR_DAYS'
+      ? rawSliceFactor
+      : rawSliceFactor.gt(serviceShare)
+        ? serviceShare
+        : rawSliceFactor;
     const clamped = sliceFactor.lt(0) ? new Decimal(0) : sliceFactor.gt(1) ? new Decimal(1) : sliceFactor;
     const credited = clamped.mul(credit);
     const finalFactor = credited.gt(1) ? new Decimal(1) : credited;
@@ -297,6 +327,12 @@ function computeEmployeePayrollSliced(input: ComputeInput, slices: SalarySliceLi
     policy,
     rulePacks: input.rulePacks,
     engineVersion: input.engineVersion,
+    ...(input.hashVersion !== undefined ? { hashVersion: input.hashVersion } : {}),
+    // Preserve settlement/bonus run kind across the sliced recursion: without
+    // this a final-settlement run with a mid-period revision silently dropped
+    // terminal dues and bonus runs paid monthly provisions (F-26).
+    ...(input.runKind !== undefined ? { runKind: input.runKind } : {}),
+    ...(input.settlement !== undefined ? { settlement: input.settlement } : {}),
   });
 
   // Annotate trace with per-slice breakdown.
@@ -363,7 +399,40 @@ function resolveSalarySlices(snapshot: EmployeeSnapshot, period: PeriodContext):
     if (from > to) continue;
     out.push({ from, to, structure, monthly, label: entry?.label ?? src?.label });
   }
-  return out.length > 0 ? out : null;
+  if (out.length === 0) return null;
+
+  // Salary slices must be a gap-free, overlap-free partition of the pay
+  // period. Previously overlapping slices were summed, paying the same day
+  // twice (F-26) and gaps were silently underpaid.
+  out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  for (let i = 0; i < out.length; i++) {
+    const cur = out[i]!;
+    if (i === 0 && cur.from !== period.periodStart) {
+      throw new PayrollError(
+        `Salary slices do not cover the pay period: first slice starts ${cur.from}, period starts ${period.periodStart}.`,
+      );
+    }
+    if (i > 0) {
+      const prev = out[i - 1]!;
+      if (cur.from <= prev.to) {
+        throw new PayrollError(
+          `Salary slices overlap: ${prev.from}..${prev.to} overlaps ${cur.from}..${cur.to}. Fix the salary version effective dates.`,
+        );
+      }
+      // daysBetween is INCLUSIVE: adjacent dates (prev.to + 1 day) count 2.
+      if (daysBetween(prev.to, cur.from) !== 2) {
+        throw new PayrollError(
+          `Salary slices leave a gap between ${prev.to} and ${cur.from}. Fix the salary version effective dates.`,
+        );
+      }
+    }
+    if (i === out.length - 1 && cur.to !== period.periodEnd) {
+      throw new PayrollError(
+        `Salary slices do not cover the pay period: last slice ends ${cur.to}, period ends ${period.periodEnd}.`,
+      );
+    }
+  }
+  return out;
 }
 
 function cloneStructureWithFixed(slices: SalarySliceLike[]): any {
@@ -378,8 +447,25 @@ function cloneStructureWithFixed(slices: SalarySliceLike[]): any {
   return { code: 'BLENDED', name: 'Blended salary slices', components };
 }
 
+const TDS_WARNING_MESSAGES: Record<string, string> = {
+  PAN_MISSING_TDS_RAISED_TO_20PCT_FLOOR_S397_2_B_I:
+    'No valid PAN on record: TDS raised to the s.397(2)(b)(i) 20% floor on estimated salary income.',
+  PAN_MISSING_FOR_TDS: 'Employee PAN missing for salary TDS — 20% withholding applies under s.397(2)(b)(i).',
+  HP_LOSS_SET_OFF_BLOCKED_NEW_REGIME_S202_2_B_II:
+    'Declared house-property loss is not set off against salary under the new regime (s.202(2)(b)(ii)).',
+  FORM_39_NOT_FILED_OR_VERIFIED:
+    's.157 arrears relief not applied in TDS: Form 39 not filed/verified on portal (Rule 73(4)).',
+  FORM_10E_NOT_FILED_OR_VERIFIED:
+    'Arrears relief not applied in TDS: Form 10E not filed/verified (s.89, 1961 Act).',
+  PAN_REQUIRED_FOR_ARREARS_RELIEF: 'Arrears relief requires a valid PAN on record.',
+  FORM_PAN_MISMATCH_WITH_EMPLOYEE_PAN: 'PAN on arrears-relief form does not match employee PAN.',
+};
+
 export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   const engineVersion = input.engineVersion ?? ENGINE_VERSION;
+  // New runs default to V2 collision-free hashing (F-09); old runs keep V1.
+  const hashVersion: 1 | 2 = input.hashVersion ?? 2;
+  const hashFn = (value: unknown): string => (hashVersion === 2 ? hashObjectV2(value) : hashObject(value));
   const resolvedSlices = resolveSalarySlices(input.snapshot, input.period);
   if (resolvedSlices && resolvedSlices.length > 1) {
     return computeEmployeePayrollSliced(input, resolvedSlices);
@@ -482,7 +568,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   // library. Two tenants running identical data under identical packs now share
   // an inputHash, and a pack change that does not affect this employee leaves
   // the hash untouched.
-  const inputHash = hashObject({
+  const inputHash = hashFn({
     snapshot,
     period,
     policy,
@@ -774,9 +860,12 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
 
   // ── 6b. FBP (food & beverage) per-day allowance ───────────────────────
-  // FBP is a PER-DAY allowance: daily amount times payable days (service
-  // days minus LOP), computed outside the salary structure so it does not
-  // dilute the 50% wages add-back. FBP is OUTSIDE wages (not part of CTC).
+  // FBP is a PER-DAY CASH allowance: daily amount times payable days (service
+  // days minus LOP). Cash food allowance paid in money is salary and wages —
+  // it is not one of the s.2(y) exclusions (free meals are a perquisite only
+  // when provided in kind). It therefore enters TDS salary and the wage base
+  // with character OTHER_ALLOWANCE; it sits outside the salary structure so
+  // it still does not dilute the 50% add-back denominator (F-30).
   const fbpEntries = snapshot.fbp ?? [];
   let fbpAmountTotal = ZERO;
   let fbpPayableDaysTotal = new Decimal('0');
@@ -808,13 +897,16 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       name: 'Food & Beverage Allowance (FBP)',
       kind: 'EARNING',
       amountPaise: fbpAmountTotal,
+      wageCharacter: 'OTHER_ALLOWANCE',
       trace: {
         rule: 'FBP.perDay',
         inputs: {
           entries: fbpEntries.length,
           payableDays: fbpPayableDaysTotal.toString(),
         },
-        notes: ['FBP is a per-day allowance, paid for payable days; outside wages (not part of CTC).'],
+        notes: [
+          'FBP is a per-day cash allowance, paid for payable days; taxable salary and s.2(y) wages (OTHER_ALLOWANCE), outside the structure denominator.',
+        ],
       },
     });
   }
@@ -833,6 +925,9 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     })),
     ...(otAmount > ZERO
       ? [{ code: 'OVERTIME', character: 'OVERTIME' as const, amountPaise: otAmount }]
+      : []),
+    ...(fbpAmountTotal > ZERO
+      ? [{ code: 'FBP', character: 'OTHER_ALLOWANCE' as const, amountPaise: fbpAmountTotal }]
       : []),
   ];
   const wages = computeStatutoryWages(wageItems, wagesPack);
@@ -853,6 +948,49 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
 
   // Taxable salary for TDS: all structure earnings, overtime and the rounding
   // adjustment, plus one-time earnings the snapshot marks as taxable.
+  // ── Terminal dues & non-cash perquisites prepared BEFORE TDS (F-12/F-37/F-39) ──
+  const settlementDues = isSettlementRun(input)
+    ? computeSettlementDues({
+        snapshot,
+        lastDayOfServiceIso: snapshot.exitDate ?? period.periodEnd,
+        policy,
+        gratuityPack,
+        wagesPack,
+        fullMonthlyWageItems: earnings.map(({ def }) => ({
+          code: def.code,
+          character: def.character,
+          amountPaise: fromDecimal(scope[def.code]!, RoundingMode.HALF_UP),
+        })),
+        fullMonthlyS19SalaryInputs: earnings.map(({ def }) => ({
+          character: def.character,
+          amountPaise: fromDecimal(scope[def.code]!, RoundingMode.HALF_UP) as bigint,
+        })),
+      })
+    : null;
+
+  // Non-cash perquisites become INFORMATIONAL lines (never cash EARNING) whose
+  // taxable value feeds TDS. LTA exemption applies once to current-period TDS.
+  const perqBridge = computePerquisitesBridge(snapshot.perquisites ?? [], {
+    financialYear: tdsPack.payload.financialYear,
+    regime: snapshot.tds?.regime ?? 'NEW',
+    pack: tdsPack,
+  });
+  const ltaBridge = computeLtaBridge(snapshot.ltaClaims ?? [], {
+    regime: snapshot.tds?.regime ?? 'NEW',
+  });
+  if (perqBridge.lines.length > 0) {
+    lines.push(...perqBridge.lines);
+    exceptions.push(...perqBridge.exceptions);
+  }
+  if (ltaBridge.lines.length > 0) {
+    lines.push(...ltaBridge.lines);
+    exceptions.push(...ltaBridge.exceptions);
+  }
+
+  const nonRecurringTaxableTotal = (
+    BigInt(perqBridge.oneTimeTaxablePaise) + BigInt(settlementDues?.nonRecurringTaxablePaise ?? 0n)
+  ) as Paise;
+
   const tdsTaxablePaise = (
     earnings.reduce((total, { def }) => (total + amounts.get(def.code)!) as Paise, ZERO) +
     otAmount +
@@ -865,7 +1003,9 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     // The gross-up follows its source entry's taxability.
     grossUps
       .filter((g) => g.tdsWage)
-      .reduce((total, g) => (total + g.amountPaise) as Paise, ZERO)
+      .reduce((total, g) => (total + g.amountPaise) as Paise, ZERO) +
+    // Cash FBP is taxable salary; it was previously omitted entirely (F-30).
+    fbpAmountTotal
   ) as Paise;
 
   // ── 8. PF and ESI, per rule-pack segment ────────────────────────────────
@@ -874,8 +1014,28 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     segments: { from: string; to: string }[],
   ): { from: string; to: string; amountPaise: Paise }[] => {
     if (segments.length === 0) return [];
+    // When there are no payable days (e.g. a full-month LOP period that still
+    // carries a one-time taxable earning, or a settlement) the wage base is
+    // still apportioned across law segments by calendar day share so mid-period
+    // statutory changes are not silently collapsed to zero (F-26). The last
+    // segment absorbs the rounding residual so the sum equals `total`.
     if (math.payableDays.lte(0)) {
-      return segments.map((s) => ({ ...s, amountPaise: ZERO }));
+      const allocations: { from: string; to: string; amountPaise: Paise }[] = [];
+      let allocated = ZERO;
+      segments.forEach((segment, index) => {
+        if (index === segments.length - 1) {
+          allocations.push({ ...segment, amountPaise: (total - allocated) as Paise });
+          return;
+        }
+        const days = daysBetween(segment.from, segment.to);
+        const share = fromDecimal(
+          toDecimal(total).mul(days).div(math.daysInPeriod),
+          RoundingMode.HALF_UP,
+        );
+        allocated = (allocated + share) as Paise;
+        allocations.push({ ...segment, amountPaise: share });
+      });
+      return allocations;
     }
     const allocations: { from: string; to: string; amountPaise: Paise }[] = [];
     let allocated = ZERO;
@@ -893,6 +1053,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
         exitDate: snapshot.exitDate,
         totalPayableDays: math.payableDays,
         daysInPeriod: math.daysInPeriod,
+        serviceDays: math.serviceDays,
       });
       if (!seg.exact) {
         exceptions.push({
@@ -913,10 +1074,39 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     return allocations;
   };
 
-  versions.PF = pfSegments.map((s) => s.pack.version).join('+');
+  // Coverage start dates (employees.epf_member_from / eps_member_from): cut
+  // the pack segments so EPF/EPS coverage is constant inside each segment
+  // (EPFO FAQ Q7 Scenario B: existing EPF member enrolled in EPS only from 17
+  // Sep 2026) (F-32).
+  const epfFrom = snapshot.pf.epfFrom ?? null;
+  const epsFrom = snapshot.pf.epsFrom ?? null;
+  const dayBefore = (iso: string): string => {
+    const d = new Date(`${iso}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return d.toISOString().slice(0, 10);
+  };
+  const coverageSegments = (() => {
+    const cuts = [epfFrom, epsFrom].filter(
+      (d): d is string => typeof d === 'string' && d > period.periodStart && d <= period.periodEnd,
+    );
+    if (cuts.length === 0) return pfSegments;
+    const out: typeof pfSegments = [];
+    for (const seg of pfSegments) {
+      const inner = [...new Set(cuts.filter((c) => c > seg.from && c <= seg.to))].sort();
+      let start = seg.from;
+      for (const cut of inner) {
+        out.push({ ...seg, from: start, to: dayBefore(cut) });
+        start = cut;
+      }
+      out.push({ ...seg, from: start, to: seg.to });
+    }
+    return out;
+  })();
+
+  versions.PF = [...new Set(coverageSegments.map((s) => s.pack.version))].join('+');
   const pfAllocated = allocate(
     wages.statutoryWagesPaise,
-    pfSegments.map((s) => ({ from: s.from, to: s.to })),
+    coverageSegments.map((s) => ({ from: s.from, to: s.to })),
   );
   const pf = computePf({
     applicable: snapshot.pf.applicable,
@@ -927,7 +1117,16 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       from: allocation.from,
       to: allocation.to,
       wagesPaise: allocation.amountPaise,
-      pack: pfSegments[index]!.pack,
+      pack: coverageSegments[index]!.pack,
+      daysInPeriod: math.daysInPeriod,
+      serviceDays: serviceDaysInRange({
+        from: allocation.from,
+        to: allocation.to,
+        joinDate: snapshot.joinDate,
+        exitDate: snapshot.exitDate,
+      }),
+      covered: snapshot.pf.applicable && (epfFrom === null || allocation.from >= epfFrom),
+      epsCovered: snapshot.pf.applicable && snapshot.pf.epsEligible && (epsFrom === null || allocation.from >= epsFrom),
     })) as PfSegmentInput[],
   });
   lines.push(...pf.lines);
@@ -989,11 +1188,19 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
   }
   const esi = computeEsi({
     applicable: snapshot.esi.applicable,
+    disabled: snapshot.esi.disabled === true,
     segments: esiAllocated.map((allocation, index) => ({
       from: allocation.from,
       to: allocation.to,
       wagesPaise: allocation.amountPaise,
       pack: esiSegments[index]!.pack,
+      daysInPeriod: math.daysInPeriod,
+      serviceDays: serviceDaysInRange({
+        from: allocation.from,
+        to: allocation.to,
+        joinDate: snapshot.joinDate,
+        exitDate: snapshot.exitDate,
+      }),
     })) as EsiSegmentInput[],
     convention:
       esiComponentTotal !== null
@@ -1218,7 +1425,9 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
           snapshot.tds.hra
             ? computeHraExemption({
                 hraReceivedPaise: hraReceived,
-                monthlySalaryPaise: wages.basicDaPaise,
+                // Rule 279(2)(b): salary = basic + DA only; retaining allowance
+                // (and every other allowance) is excluded (F-34).
+                monthlySalaryPaise: wages.hraSalaryPaise,
                 monthlyRentPaise: snapshot.tds.hra.monthlyRentPaise,
                 city: snapshot.tds.hra.city,
                 pack: tdsPack,
@@ -1244,9 +1453,20 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       currentMonthTaxablePaise: tdsTaxablePaise,
       monthlyExemptions,
       currentMonthPtPaise: pt.amountPaise,
-      projectedAnnualSalaryPaise: fromDecimal(toDecimal(wages.basicDaPaise).mul(12), RoundingMode.HALF_UP),
+      // Statutory salary base for the s.124 NPS cap (basic + DA, no retaining).
+      projectedAnnualSalaryPaise: fromDecimal(toDecimal(wages.hraSalaryPaise).mul(12), RoundingMode.HALF_UP),
       pack: tdsPack,
+      monthlyRecurringPerquisitePaise: perqBridge.recurringMonthlyPaise,
+      nonRecurringTaxablePaise: nonRecurringTaxableTotal,
+      nonRecurringExemptionPaise: ltaBridge.exemptThisPeriodPaise,
     });
+    for (const w of tds.warnings ?? []) {
+      exceptions.push({
+        code: w,
+        severity: 'WARNING',
+        message: TDS_WARNING_MESSAGES[w] ?? w,
+      });
+    }
     lines.push({
       code: 'TDS',
       name: 'Income Tax (TDS)',
@@ -1254,7 +1474,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       amountPaise: tds.tdsPaise,
       trace: tds.trace,
     });
-  } else if (tdsTaxablePaise > ZERO) {
+  } else if (tdsTaxablePaise > ZERO || nonRecurringTaxableTotal > ZERO || perqBridge.recurringMonthlyPaise > ZERO) {
     exceptions.push({
       code: 'TDS_INPUT_MISSING',
       severity: 'WARNING',
@@ -1278,49 +1498,149 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
       name: entry.name,
       kind: 'DEDUCTION',
       amountPaise: entry.amountPaise,
+      ...(entry.statutoryDeduction === true ? { statutoryDeduction: true } : {}),
       trace: entry.trace ?? { rule: 'DEDUCTION.oneTime', inputs: { amountPaise: entry.amountPaise.toString() } },
     });
   }
 
-  // ── 11b. Deduction cap (Code on Wages s.18(3)) ──────────────────────────
-  // Non-statutory deductions (loans, advances, penalties) cannot exceed the
-  // configured share of wages. Deductions under other laws (TDS, PF, ESI) are
-  // outside the cap by the section's own proviso. The engine does NOT silently
-  // reduce pay: it flags the excess so payroll can carry it forward.
+  // ── 11b. Wage deduction waterfall (Code on Wages s.18(3), s.19, s.23;
+  //        Wages (Central) Rules 2026 Rules 13, 16-19) ─────────────────────
+  // Other-law levies (PF, ESI, PT, LWF, TDS) are deducted in full outside the
+  // s.18(2) pool. Every other deduction is requested from the waterfall, which
+  // applies it only up to the lawful cap (50% of wages AND net availability),
+  // reduces the actual DEDUCTION line to the amount applied, and reports the
+  // unapplied part as a Rule 13 carry-forward. Previously the engine flagged
+  // the excess but still deducted the full amount from net pay (F-29).
   const STATUTORY_DEDUCTIONS = new Set(['PF_EMPLOYEE', 'VPF', 'ESI_EMPLOYEE', 'PT', 'LWF_EMPLOYEE', 'TDS']);
-  const nonStatutoryDeductions = lines
-    .filter((l) => l.kind === 'DEDUCTION' && !STATUTORY_DEDUCTIONS.has(l.code))
+  const isStatutoryDeductionCode = (code: string, flagged?: boolean): boolean => {
+    if (flagged === true) return true;
+    const bare = code.startsWith('ARREARS_') ? code.slice('ARREARS_'.length) : code;
+    return STATUTORY_DEDUCTIONS.has(bare);
+  };
+  const statutoryLevyDeductionsPaise = lines
+    .filter((l) => l.kind === 'DEDUCTION' && isStatutoryDeductionCode(l.code, l.statutoryDeduction))
     .reduce((total, l) => (total + l.amountPaise) as Paise, ZERO);
-  const deductionCap = fromDecimal(
-    toDecimal(wages.statutoryWagesPaise).mul(wagesPack.payload.deductionCapRatio),
-    RoundingMode.HALF_UP,
+  const nonStatutoryLines = lines.filter(
+    (l) => l.kind === 'DEDUCTION' && !isStatutoryDeductionCode(l.code, l.statutoryDeduction),
   );
-  if (nonStatutoryDeductions > deductionCap) {
-    const excess = (nonStatutoryDeductions - deductionCap) as Paise;
-    exceptions.push({
-      code: 'DEDUCTION_CAP_EXCEEDED',
-      severity: 'WARNING',
-      message:
-        `Non-statutory deductions (${nonStatutoryDeductions.toString()} paise) exceed the ` +
-        `${wagesPack.payload.deductionCapRatio} cap on wages (${deductionCap.toString()} paise). ` +
-        `Carry ${excess.toString()} paise forward — s.18(3) read with Rule 13, Wages (Central) Rules 2026.`,
+  const nonStatutoryDeductions = nonStatutoryLines.reduce(
+    (total, l) => (total + l.amountPaise) as Paise,
+    ZERO,
+  );
+  if (nonStatutoryLines.length > 0) {
+    const capRatioPpm = BigInt(
+      fromDecimal(new Decimal(wagesPack.payload.deductionCapRatio).mul(1_000_000), RoundingMode.HALF_UP),
+    );
+    const requests = nonStatutoryLines.map((line, index) => {
+      const upper = line.code.toUpperCase();
+      const category: S18Category =
+        upper.includes('LOAN') || upper.includes('ADVANCE') ? 'ADVANCE' : 'S18_OTHER';
+      return {
+        code: line.code,
+        requestedPaise: BigInt(line.amountPaise),
+        category,
+        priority: index,
+      };
     });
-    lines.push({
-      code: 'DEDUCTION_CARRY_FORWARD',
-      name: 'Deduction Carry-forward (excess over cap)',
-      kind: 'INFORMATIONAL',
-      amountPaise: excess,
-      trace: {
-        rule: 'WAGES.deductionCap',
-        rulePack: { code: wagesPack.code, version: wagesPack.version },
+    const minimumNet = policy.minimumNetPaise ?? null;
+    const waterfall = applyWageDeductionsWaterfall({
+      grossPaise: BigInt(grossPaise),
+      wagesPaise: BigInt(wages.statutoryWagesPaise),
+      statutoryLevyDeductionsPaise: BigInt(statutoryLevyDeductionsPaise),
+      paymentDateIso: period.periodEnd,
+      capRatioPpm,
+      ...(minimumNet !== null && BigInt(minimumNet) > 0n ? { netFloorPaise: BigInt(minimumNet) } : {}),
+      requests,
+    });
+
+    // Apply the waterfall's decision back onto the actual deduction lines.
+    const byCode = new Map<string, (typeof waterfall.items)[number][]>();
+    for (const item of waterfall.items) {
+      const queue = byCode.get(item.code) ?? [];
+      queue.push(item);
+      byCode.set(item.code, queue);
+    }
+    let totalDeferred = ZERO;
+    let totalExpired = ZERO;
+    for (const line of nonStatutoryLines) {
+      const item = byCode.get(line.code)?.shift();
+      if (!item) continue;
+      line.amountPaise = item.appliedPaise as Paise;
+      if (item.deferredPaise > 0n) totalDeferred = (totalDeferred + item.deferredPaise) as Paise;
+      if (item.expiredOrWrittenOffPaise > 0n) totalExpired = (totalExpired + item.expiredOrWrittenOffPaise) as Paise;
+      line.trace = {
+        ...line.trace,
+        rule: line.trace?.rule ?? 'WAGES.deductionWaterfall',
         inputs: {
-          nonStatutoryDeductionsPaise: nonStatutoryDeductions.toString(),
-          capPaise: deductionCap.toString(),
-          excessPaise: excess.toString(),
+          ...(line.trace?.inputs ?? {}),
+          requestedPaise: item.requestedPaise.toString(),
+          appliedPaise: item.appliedPaise.toString(),
+          deferredPaise: item.deferredPaise.toString(),
+          expiredOrWrittenOffPaise: item.expiredOrWrittenOffPaise.toString(),
         },
-        notes: ['Not deducted this period — recover in a subsequent wage period.'],
-      },
-    });
+        notes: [
+          ...(line.trace?.notes ?? []),
+          ...item.reasons,
+          ...(item.deferredPaise > 0n
+            ? [`Deferred ${item.deferredPaise} paise to a subsequent wage period (Rule 13 carry-forward).`]
+            : []),
+        ],
+      };
+    }
+
+    for (const warning of waterfall.warnings) {
+      if (warning.code === 'DEDUCTION_DEFERRED') continue;
+      exceptions.push({
+        code: warning.code,
+        severity: 'WARNING',
+        message: warning.message,
+      });
+    }
+    if (totalDeferred > ZERO) {
+      exceptions.push({
+        code: 'DEDUCTION_CAP_EXCEEDED',
+        severity: 'WARNING',
+        message:
+          `Non-statutory deductions requested (${nonStatutoryDeductions.toString()} paise) exceeded the ` +
+          `lawful limit (${waterfall.s18CapPaise.toString()} paise s.18(3) cap; statutory levies ` +
+          `${statutoryLevyDeductionsPaise.toString()} paise). ${totalDeferred.toString()} paise deferred — ` +
+          `s.18(3) read with Rule 13, Wages (Central) Rules 2026.`,
+      });
+      lines.push({
+        code: 'DEDUCTION_CARRY_FORWARD',
+        name: 'Deduction Carry-forward (excess over cap)',
+        kind: 'INFORMATIONAL',
+        amountPaise: totalDeferred,
+        trace: {
+          rule: 'WAGES.deductionCap',
+          rulePack: { code: wagesPack.code, version: wagesPack.version },
+          inputs: {
+            nonStatutoryDeductionsPaise: nonStatutoryDeductions.toString(),
+            capPaise: waterfall.s18CapPaise.toString(),
+            deferredPaise: totalDeferred.toString(),
+          },
+          notes: ['Not deducted this period — carry forward and recover in a subsequent wage period.'],
+        },
+      });
+    }
+    if (totalExpired > ZERO) {
+      exceptions.push({
+        code: 'DEDUCTION_NOT_RECOVERABLE',
+        severity: 'WARNING',
+        message: `${totalExpired.toString()} paise of requested deductions are barred by law and must not be carried forward.`,
+      });
+      lines.push({
+        code: 'DEDUCTION_WRITTEN_OFF',
+        name: 'Deduction not recoverable (statutory bar / expiry)',
+        kind: 'INFORMATIONAL',
+        amountPaise: totalExpired,
+        trace: {
+          rule: 'WAGES.deductionBarred',
+          inputs: { writtenOffPaise: totalExpired.toString() },
+          notes: ['Never carried forward — see s.19(4), s.19(6), s.23(a) Code on Wages.'],
+        },
+      });
+    }
   }
 
   // ── 12. Employer provisions (monthly runs only) ────────────────────────
@@ -1442,123 +1762,10 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     }
   }
 
-  // ── 13. LOP impact (explainability, not a deduction) ────────────────────
-  let lastDrawnWages = wages.statutoryWagesPaise;
-  if (isSettlementRun(input)) {
-    const lastDrawnItems: WageItem[] = earnings.map(({ def }) => ({
-      code: def.code,
-      character: def.character,
-      amountPaise: fromDecimal(scope[def.code]!, RoundingMode.HALF_UP),
-    }));
-    lastDrawnWages = computeStatutoryWages(lastDrawnItems, wagesPack).statutoryWagesPaise;
-    if (snapshot.gratuity.eligible) {
-      const years = Number(snapshot.gratuity.yearsOfService);
-      if (Number.isFinite(years) && years >= gratuityPack.payload.eligibilityYears) {
-        let completedYears = Math.floor(years);
-        const fraction = years - completedYears;
-        if (fraction >= 0.5) completedYears += 1;
-        const gratuityPayout = fromDecimal(
-          toDecimal(lastDrawnWages)
-            .mul(gratuityPack.payload.numeratorDays)
-            .mul(completedYears)
-            .div(gratuityPack.payload.daysInMonth),
-          RoundingMode.HALF_UP,
-        );
-        lines.push({
-          code: 'GRATUITY',
-          name: 'Gratuity (full and final)',
-          kind: 'EARNING',
-          amountPaise: gratuityPayout,
-          trace: {
-            rule: 'GRATUITY.payout',
-            rulePack: { code: gratuityPack.code, version: gratuityPack.version },
-            formula: 'wages x ' + gratuityPack.payload.numeratorDays + ' / ' + gratuityPack.payload.daysInMonth + ' x completedYears',
-            inputs: {
-              lastDrawnWagesPaise: lastDrawnWages.toString(),
-              yearsOfService: snapshot.gratuity.yearsOfService,
-              completedYears,
-              eligibilityYears: gratuityPack.payload.eligibilityYears,
-            },
-            notes: ['Terminal gratuity payout at separation - not a monthly provision.'],
-          },
-        });
-      } else {
-        exceptions.push({
-          code: 'GRATUITY_NOT_ELIGIBLE',
-          severity: 'WARNING',
-          message:
-            'Settlement run: gratuity not payable (years of service ' +
-            snapshot.gratuity.yearsOfService +
-            ' is below the ' +
-            gratuityPack.payload.eligibilityYears +
-            '-year eligibility).',
-        });
-      }
-    }
-
-    const leaveDays = snapshot.leaveEncashmentDays ?? snapshot.leaveBalanceDays ?? null;
-    if (leaveDays !== null && leaveDays !== undefined && Number(leaveDays) > 0) {
-      const leavePayout = applyRounding(
-        toDecimal(lastDrawnWages).mul(Number(leaveDays)).div(policy.lopDivisor),
-        'PAISE_HALF_UP',
-      );
-      lines.push({
-        code: 'LEAVE_ENCASHMENT',
-        name: 'Leave Encashment (full and final)',
-        kind: 'EARNING',
-        amountPaise: leavePayout,
-        trace: {
-          rule: 'SETTLEMENT.leaveEncashment',
-          formula: 'wages / ' + policy.lopDivisor + ' x leaveDays',
-          inputs: {
-            lastDrawnWagesPaise: wages.statutoryWagesPaise.toString(),
-            leaveDays: Number(leaveDays),
-            divisor: policy.lopDivisor,
-          },
-          notes: ['Terminal leave encashment on separation.'],
-        },
-      });
-    } else if (leaveDays === null || leaveDays === undefined) {
-      exceptions.push({
-        code: 'LEAVE_ENCASHMENT_DATA_MISSING',
-        severity: 'WARNING',
-        message:
-          'Settlement run: leave-balance days not supplied - leave encashment was not computed. ' +
-          'Supply leaveEncashmentDays on the snapshot before approving.',
-      });
-    }
-
-    const noticeDays = snapshot.noticePayDays ?? snapshot.noticePeriodDays ?? null;
-    if (noticeDays !== null && noticeDays !== undefined && Number(noticeDays) > 0) {
-      const noticePayout = applyRounding(
-        toDecimal(lastDrawnWages).mul(Number(noticeDays)).div(policy.lopDivisor),
-        'PAISE_HALF_UP',
-      );
-      lines.push({
-        code: 'NOTICE_PAY',
-        name: 'Notice Pay (full and final)',
-        kind: 'EARNING',
-        amountPaise: noticePayout,
-        trace: {
-          rule: 'SETTLEMENT.noticePay',
-          formula: 'wages / ' + policy.lopDivisor + ' x noticeDays',
-          inputs: {
-            lastDrawnWagesPaise: wages.statutoryWagesPaise.toString(),
-            noticeDays: Number(noticeDays),
-            divisor: policy.lopDivisor,
-          },
-          notes: ['Notice pay in lieu of notice period.'],
-        },
-      });
-    } else if (noticeDays === null || noticeDays === undefined) {
-      exceptions.push({
-        code: 'NOTICE_PAY_DATA_MISSING',
-        severity: 'WARNING',
-        message:
-          'Settlement run: notice pay days not recorded for this employee - notice pay was not computed. ' +
-          'Record notice pay days on the settlement run (0 if notice was served) before approving.',
-      });
-    }
+  // ── 13. Terminal dues (already computed once before TDS above) ─────────────
+  if (settlementDues !== null) {
+    lines.push(...settlementDues.lines);
+    exceptions.push(...settlementDues.exceptions);
   }
 
   const lopImpactPaise = fromDecimal(lopImpact, RoundingMode.HALF_UP);
@@ -1608,12 +1815,32 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     });
   }
 
-  const outputHash = hashObject({
-    lines: lines.map((l) => ({ code: l.code, kind: l.kind, amountPaise: l.amountPaise })),
+  // F-45: the outputHash used to cover money only, so two runs with identical
+  // amounts but a different wage base, proration factor, rule-pack version,
+  // deduction character or blocker set shared a hash. It now pins the whole
+  // decision surface (still deterministic and order-stable).
+  const outputHash = hashFn({
+    hashVersion,
+    engineVersion,
+    lines: lines.map((l) => ({
+      code: l.code,
+      kind: l.kind,
+      amountPaise: l.amountPaise,
+      ...(l.wageCharacter ? { wageCharacter: l.wageCharacter } : {}),
+      ...(l.statutoryDeduction === true ? { statutoryDeduction: true } : {}),
+    })),
     grossPaise: finalGrossPaise,
     employeeDeductionsPaise,
     netPaise,
     employerContributionsPaise,
+    statutoryWagesPaise: wages.statutoryWagesPaise,
+    paymentWagesPaise: wages.paymentWagesPaise,
+    wageAddBackPaise: wages.addBackPaise,
+    payableDays: math.payableDays.toString(),
+    lopDays: math.lopDays.toString(),
+    factor: math.factor.toString(),
+    rulePackVersions: versions,
+    exceptions: exceptions.map((e) => ({ code: e.code, severity: e.severity })),
   });
 
   return {
@@ -1635,6 +1862,7 @@ export function computeEmployeePayroll(input: ComputeInput): PayrollResult {
     engineVersion,
     inputHash,
     outputHash,
+    hashVersion,
     exceptions,
   };
 }

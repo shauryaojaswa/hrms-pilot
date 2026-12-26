@@ -130,8 +130,17 @@ export function computePeriodMath(
     if (policy.lopModel === 'CALENDAR_DAYS') {
       return new Decimal(daysInPeriod).minus(effectiveLopDays).div(daysInPeriod);
     }
-    // FIXED_DIVISOR: the monthly salary is fixed; each LOP day costs 1/divisor.
-    return new Decimal(1).minus(effectiveLopDays.div(policy.lopDivisor));
+    // FIXED_DIVISOR: the monthly salary is fixed for a full service month and
+    // each LOP day costs 1/divisor. Non-service days (pre-join / post-exit)
+    // are NOT LOP: they earn only their calendar share serviceDays/daysInPeriod.
+    // Mixing both at the divisor rate overpaid mid-month joiners (F-26):
+    // 11 Mar join, 31-day month, divisor 30 paid 31,000 × (1 − 10/30) =
+    // 20,666.67 instead of 31,000 × 21/31 = 21,000.
+    const serviceShare = new Decimal(serviceDays).div(daysInPeriod);
+    const raw = serviceShare.minus(lopDays.div(policy.lopDivisor));
+    // LOP can extinguish service pay but never create a credit against
+    // non-service days; the factor is capped at the service share.
+    return raw.gt(serviceShare) ? serviceShare : raw;
   })();
   const clampedFactor = factor.lt(0) ? new Decimal(0) : factor.gt(1) ? new Decimal(1) : factor;
 
@@ -147,6 +156,18 @@ export function computePeriodMath(
     attendanceMatches: attendanceDayCount.eq(serviceDays),
     otHours: new Decimal(otMinutes).div(60),
   };
+}
+
+/** In-service days inside [from, to], clipped to the employee's service window. */
+export function serviceDaysInRange(args: {
+  from: string;
+  to: string;
+  joinDate: string;
+  exitDate: string | null;
+}): number {
+  const start = args.from > args.joinDate ? args.from : args.joinDate;
+  const end = args.exitDate !== null && args.exitDate < args.to ? args.exitDate : args.to;
+  return start <= end ? daysBetween(start, end) : 0;
 }
 
 export interface SegmentPayableDays {
@@ -168,9 +189,26 @@ export function computeSegmentPayableDays(args: {
   exitDate: string | null;
   totalPayableDays: Decimal;
   daysInPeriod: number;
+  /**
+   * In-service days of the period. When supplied, the approximated (no day
+   * rows) path attributes payable days in proportion to the SERVICE days
+   * inside [from, to], so a mid-month joiner's pre-join segment gets zero
+   * payable days instead of a calendar-day share (F-32 EPFO Q7 Scenario A).
+   */
+  serviceDays?: number;
 }): SegmentPayableDays {
   const spanDays = daysBetween(args.from, args.to);
   if (args.days === null) {
+    if (args.serviceDays !== undefined) {
+      if (args.serviceDays <= 0) return { payableDays: new Decimal(0), exact: false };
+      const svcStart = args.from > args.joinDate ? args.from : args.joinDate;
+      const svcEnd = args.exitDate !== null && args.exitDate < args.to ? args.exitDate : args.to;
+      const svcSpan = svcStart <= svcEnd ? daysBetween(svcStart, svcEnd) : 0;
+      return {
+        payableDays: args.totalPayableDays.mul(svcSpan).div(args.serviceDays),
+        exact: false,
+      };
+    }
     return {
       payableDays: args.totalPayableDays.mul(spanDays).div(args.daysInPeriod),
       exact: false,

@@ -69,4 +69,24 @@ describe('money invariants', () => {
     expect(fromDecimal(third).toString()).toBe('33333');
     expect(sum([paise(33333), paise(33333), paise(33334)])).toBe(100000n);
   });
+
+  it('F-25: is immune to global decimal.js Decimal.set() mutations by unrelated code', async () => {
+    const rawModule = await import('decimal.js');
+    const RawDefault = (rawModule.default ?? rawModule) as unknown as {
+      set: (cfg: { precision: number; rounding: number }) => void;
+      ROUND_DOWN: number;
+      ROUND_HALF_UP: number;
+    };
+    try {
+      RawDefault.set({ precision: 5, rounding: RawDefault.ROUND_DOWN });
+      // 100000 / 7 at 50-digit HALF_UP precision is 14285 (2 dp after rounding to paise),
+      // whereas 5-digit ROUND_DOWN precision would compute 14285.71 → 14285 differently on
+      // a direct division check — assert exact intermediate string precision:
+      expect(toDecimal(paise(100000)).div(7).toString()).toBe('14285.714285714285714285714285714285714285714285714');
+      expect(fromDecimal(toDecimal(paise(100000)).div(7))).toBe(14286n);
+    } finally {
+      // Restore decimal.js's own defaults so nothing else in the worker sees a mutated global.
+      RawDefault.set({ precision: 20, rounding: RawDefault.ROUND_HALF_UP });
+    }
+  });
 });

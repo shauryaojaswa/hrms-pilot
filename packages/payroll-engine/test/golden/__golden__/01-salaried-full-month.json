@@ -8,7 +8,7 @@
     "LWF: not a Karnataka charge month, so no LWF line at all",
     "employer provisions: gratuity provision booked, bonus not eligible"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -18,9 +18,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "f104c9c6657000394e5dd8c968a59280a0e0e17e5c112e84e4ada0ff1c28f327",
-      "outputHash": "7bb56d1df840f271506388b96c4c90c52b90766134ab41d2a804441fa04287f1",
+      "engineVersion": "0.3.0",
+      "inputHash": "0fad61a7633ae1568e06e6a5c2d75c4aec2fd38fd2af8ff568304c7084b0968f",
+      "outputHash": "0eef7a89209d1256d42ac70ac7429e697eb8cdad849f657fb3ddeab1c3cf4bef",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -195,14 +195,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

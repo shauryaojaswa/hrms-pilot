@@ -235,10 +235,10 @@ resource "aws_ecs_task_definition" "api" {
         { name = "COGNITO_DOMAIN", value = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.aws_region}.amazoncognito.com" },
         { name = "COGNITO_REDIRECT_URI", value = "${local.api_public_base_url}/v1/auth/callback" },
         { name = "API_PUBLIC_URL", value = local.api_public_base_url },
-        { name = "WEB_APP_URL", value = "${local.public_scheme}://${var.domain_name}" },
-        # The web app and the API live on sibling hosts, so the session cookie
-        # is issued for their shared parent domain.
-        { name = "COOKIE_DOMAIN", value = var.use_cloudfront ? "" : ".${var.domain_name}" },
+        { name = "WEB_APP_URL", value = local.web_app_url },
+        # Session cookie scope mirrors config.ts sameHost(): host-only when the
+        # web app and API share one host; parent domain on sibling hosts only.
+        { name = "COOKIE_DOMAIN", value = local.session_cookie_domain },
         # The web app is the browser origin that calls this API. It defaults to
         # the app's own origin, because an empty CORS list means the browser
         # cannot call the API at all - and the API refuses to start without it.
@@ -628,6 +628,11 @@ resource "aws_ecs_task_definition" "db_tools" {
         # for a RESTORED instance (whose host is passed as a run-task override).
         { name = "DB_USERNAME", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_USERNAME::" },
         { name = "MASTER_PASSWORD", valueFrom = "${aws_secretsmanager_secret.database_direct_url.arn}:DB_PASSWORD::" },
+        # Injected by ECS from Secrets Manager (execution role already grants both) so
+        # one-off maintenance/probe scripts can sign session cookies and encrypt test
+        # identifiers in memory — never passed through RunTask CLI overrides or CloudTrail.
+        { name = "SESSION_SECRET", valueFrom = "${aws_secretsmanager_secret.session.arn}:SESSION_SECRET::" },
+        { name = "HRMS_IDENTIFIER_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.identifier_encryption.arn}:HRMS_IDENTIFIER_ENCRYPTION_KEY::" },
       ]
 
       logConfiguration = {

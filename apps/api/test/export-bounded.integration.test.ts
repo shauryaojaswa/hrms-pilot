@@ -20,6 +20,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
+import { encryptIdentifier } from '../src/common/crypto.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL = process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
@@ -91,9 +92,9 @@ beforeAll(async () => {
   for (let i = 1; i <= 3; i++) {
     const employee = (await owner.query(
       `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining,
-                             location_id, status)
-       VALUES ($1,$2,$3,'1990-01-01','MALE','2026-01-01',$4,'ACTIVE') RETURNING id`,
-      [tenant, `EXP-${i}`, `Exp Bound ${i}`, location],
+                             location_id, status, uan)
+       VALUES ($1,$2,$3,'1990-01-01','MALE','2026-01-01',$4,'ACTIVE',$5) RETURNING id`,
+      [tenant, `EXP-${i}`, `Exp Bound ${i}`, location, encryptIdentifier(String(100000000001n + BigInt(i)))],
     )).rows[0].id;
     employees.push(employee);
     await owner.query(

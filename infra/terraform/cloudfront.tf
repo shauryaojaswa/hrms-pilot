@@ -63,6 +63,15 @@ resource "aws_cloudfront_distribution" "app" {
     allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"]
     cached_methods         = ["GET", "HEAD"]
 
+    # Dynamic and empty by default: only created when var.viewer_ip_allowlist is set.
+    dynamic "function_association" {
+      for_each = length(var.viewer_ip_allowlist) > 0 ? [1] : []
+      content {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.viewer_allowlist[0].arn
+      }
+    }
+
     forwarded_values {
       query_string = true
       headers      = ["*"]

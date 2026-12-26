@@ -274,12 +274,16 @@ export class OnboardingPreflightService {
           const version = salaryByEmployee.get(employee.id);
           if (version) {
             try {
+              const disabled =
+                employee.statutory_flags?.['personWithDisability'] === true ||
+                employee.statutory_flags?.['esiDisabled'] === true;
               const decision = esiApplicabilityForMonthly({
                 monthly: version.components.monthly ?? {},
                 components: (version.components.components ?? []) as any,
                 policy: payrollPolicy,
                 packs: VERIFIED_RULE_PACKS,
                 asOf: version.valid_from,
+                disabled,
               });
               const crossed = BigInt(decision.basisPaise) > BigInt(decision.limitPaise);
               const esiFlag = employee.statutory_flags?.['esi'] === true;

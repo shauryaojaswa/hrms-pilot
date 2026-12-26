@@ -1,144 +1,113 @@
 /**
- * Rule-packs: platform law (compiled into the engine) + tenant overrides (in the
+ * Rule-packs: platform law (compiled into the engine) + tenant overrides (the
  * database).
  *
- * A tenant pack REPLACES the platform pack with the same key
- * (code + state + local body) rather than competing with it — otherwise the
- * engine's "latest effective date wins" rule would make the outcome depend on
- * version strings, which is not a governance model.
+ * A tenant pack overrides platform packs with the same key (code + state +
+ * local body) ONLY inside its own effective date interval — see
+ * `mergeRulePacks` in @hrms/payroll-runner, the single canonical
+ * implementation shared with the worker.
  */
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import {
   VERIFIED_RULE_PACKS,
   validateRulePack,
   type RulePack,
-  type RulePackCode,
 } from '@hrms/payroll-engine';
+import {
+  mergeRulePacks,
+  normalizePayload,
+  packKey,
+  rowToPack,
+  type TenantPackRow,
+} from '@hrms/payroll-runner';
 import { DatabaseService } from '../db/database.service.js';
 
-interface RulePackRow {
-  code: string;
-  state: string | null;
-  local_body: string | null;
-  version: string;
-  effective_from: string;
-  effective_to: string | null;
-  payload: unknown;
-  notes: string[] | null;
-}
-
-/**
- * JSON stores paise as decimal strings; the engine needs bigint. Every field
- * whose name ends in "Paise" is money, so the conversion is mechanical and
- * total — a pack loaded from the database is indistinguishable from one
- * compiled into the engine.
- */
-export function normalizePayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalizePayload);
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      if (key.endsWith('Paise') && typeof item === 'string' && /^-?\d+$/.test(item)) {
-        out[key] = BigInt(item);
-      } else {
-        out[key] = normalizePayload(item);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-export function rowToPack(row: RulePackRow): RulePack {
-  return {
-    code: row.code as RulePackCode,
-    version: row.version,
-    effectiveFrom: row.effective_from,
-    effectiveTo: row.effective_to,
-    state: row.state,
-    localBody: row.local_body,
-    notes: row.notes ?? [],
-    payload: normalizePayload(row.payload),
-  } as RulePack;
-}
-
-export function packKey(pack: {
-  code: string;
-  state: string | null;
-  localBody: string | null;
-}): string {
-  return `${pack.code}|${pack.state ?? ''}|${pack.localBody ?? ''}`;
-}
-
-/** Tenant packs replace the platform pack with the same key. */
-export function mergeRulePacks(
-  platform: readonly RulePack[],
-  tenant: readonly RulePack[],
-): RulePack[] {
-  if (tenant.length === 0) return [...platform];
-  const overridden = new Set(tenant.map(packKey));
-  return [...platform.filter((pack) => !overridden.has(packKey(pack))), ...tenant];
-}
+// Single canonical implementations live in @hrms/payroll-runner; re-exported
+// here for existing callers/tests that imported them from this module.
+export { mergeRulePacks, normalizePayload, packKey, rowToPack };
+export type { TenantPackRow };
 
 @Injectable()
 export class RulePacksService {
   /**
    * Effective packs per tenant, cached for a few seconds.
    *
-   * The platform law is compiled in; only the tenant's own packs come from the
-   * database, and they change a handful of times a year. Reading them on every
-   * payroll request held a pool connection for a query that almost always
-   * returned the same rows.
+   * The cached value is ALWAYS the tenant's complete unfiltered merged pack
+   * list. Request filters are applied only after the cache read: caching a
+   * filtered subset under the tenant key let a browser opening
+   * `/v1/rule-packs?code=PF` replace the tenant's complete law with only PF
+   * packs for five seconds, silently dropping approved tenant overrides from
+   * a payroll run in the same process.
+   *
+   * Bounded to 512 tenant entries (insertion-order LRU) so an unbounded set
+   * of tenant ids cannot grow this process's memory.
    */
   private readonly packCache = new Map<string, { at: number; packs: RulePack[] }>();
   private static readonly CACHE_MS = 5_000;
+  private static readonly MAX_CACHE_ENTRIES = 512;
 
   constructor(@Inject(DatabaseService) private readonly db: DatabaseService) {}
+
+  /** Drop a tenant's cached effective packs (call after any status change). */
+  invalidate(tenantId: string): void {
+    this.packCache.delete(tenantId);
+  }
 
   /** Every pack that could apply to this tenant, platform + tenant overrides. */
   async effective(
     tenantId: string,
     filter: { code?: string; state?: string | null } = {},
   ): Promise<RulePack[]> {
-    const cached = this.packCache.get(tenantId);
-    if (cached && Date.now() - cached.at < RulePacksService.CACHE_MS) {
-      return applyFilter(cached.packs, filter);
+    const cached = this.readCache(tenantId);
+    if (cached) {
+      return applyFilter(cached, filter);
     }
     const tenantPacks = await this.db.withTenant(tenantId, async (client) => {
-      const conditions: string[] = ["status = 'PUBLISHED'"];
-      const params: unknown[] = [];
-      if (filter.code !== undefined) {
-        params.push(filter.code);
-        conditions.push(`code = $${params.length}`);
-      }
-      if (filter.state !== undefined) {
-        if (filter.state === null) {
-          conditions.push('state IS NULL');
-        } else {
-          params.push(filter.state);
-          conditions.push(`state = $${params.length}`);
-        }
-      }
-      const { rows } = await client.query<RulePackRow>(
+      // UNFILTERED on purpose: only status and tenant scope belong in the
+      // cached read. code/state filters are applied after the cache read.
+      const { rows } = await client.query<TenantPackRow>(
         `SELECT code, state, local_body, version, effective_from, effective_to, payload, notes
            FROM rule_packs
-          WHERE ${conditions.join(' AND ')}
+          WHERE status = 'PUBLISHED'
+            AND tenant_id = app_current_tenant()
           ORDER BY code, effective_from`,
-        params,
       );
       return rows.map(rowToPack);
     });
 
     const merged = mergeRulePacks(VERIFIED_RULE_PACKS, tenantPacks);
-    this.packCache.set(tenantId, { at: Date.now(), packs: merged });
+    this.writeCache(tenantId, merged);
     return applyFilter(merged, filter);
+  }
+
+  private readCache(tenantId: string): RulePack[] | null {
+    const cached = this.packCache.get(tenantId);
+    if (!cached) return null;
+    if (Date.now() - cached.at >= RulePacksService.CACHE_MS) {
+      this.packCache.delete(tenantId);
+      return null;
+    }
+    // Refresh insertion order: a frequently used tenant stays in the cache.
+    this.packCache.delete(tenantId);
+    this.packCache.set(tenantId, cached);
+    return cached.packs;
+  }
+
+  private writeCache(tenantId: string, packs: RulePack[]): void {
+    this.packCache.delete(tenantId);
+    while (this.packCache.size >= RulePacksService.MAX_CACHE_ENTRIES) {
+      const oldest = this.packCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.packCache.delete(oldest);
+    }
+    this.packCache.set(tenantId, { at: Date.now(), packs });
   }
 
   /**
    * Propose a tenant rule-pack (maker).
    *
    * The pack is written as DRAFT and a maker-checker request is opened. Nothing
-   * is applied until a DIFFERENT authenticated user approves it ? the approver
+   * is applied until a DIFFERENT authenticated user approves it — the approver
    * is never a value the caller supplies in the body.
    */
   async propose(
@@ -242,8 +211,8 @@ export class RulePacksService {
         [tenantId, requestId, approverId],
       );
     });
-    // A published pack takes effect immediately ? drop the cached copy.
-    this.packCache.delete(tenantId);
+    // A published pack takes effect immediately — drop the cached copy.
+    this.invalidate(tenantId);
   }
 }
 

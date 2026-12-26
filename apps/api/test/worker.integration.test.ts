@@ -274,9 +274,14 @@ describe('worker integration: enqueued payroll run', () => {
       );
     }
 
-    // Re-run completes.
-    const second = await processNextJob(workerDb);
-    expect(second).toBe(true);
+    // Re-run completes (F-07 full-jitter backoff sets run_at slightly in the
+    // future on failure, so poll up to 15s rather than assuming immediate retry).
+    let resumed = false;
+    for (let attempt = 0; attempt < 75 && !resumed; attempt++) {
+      resumed = await processNextJob(workerDb);
+      if (!resumed) await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    expect(resumed).toBe(true);
     const afterDone = await owner.query<{ status: string }>(
       `SELECT status FROM payroll_runs WHERE tenant_id=$1 AND id=$2`,
       [tenantA, runId],

@@ -5,10 +5,11 @@
     "PF: TWO rule-packs in ONE run (2014.09.01 + 2026.09.17)",
     "PF: each segment rounded separately, one ECR",
     "PF: segment wages allocated by payable days from the day-level sheet",
-    "EPS: segment 1 capped at ₹15,000 (₹1,250.00), segment 2 uncapped (₹1,244.00)",
-    "EDLI: ₹75.00 + ₹75.00"
+    "PF: the MONTHLY ceiling is prorated by segment service days — segment 1 capped at 15,000 × 16/30 = ₹8,000, segment 2 at 25,000 × 14/30 = ₹11,666.67 (EPFO FAQ Q7 Scenario C, F-32)",
+    "EPS: 8.33% of the prorated-capped wage — ₹666.40 → ₹666 and ₹971.83 → ₹972",
+    "EDLI: 0.5% of the prorated-capped wage — ₹40 + ₹58"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-09-01",
     "periodEnd": "2026-09-30",
@@ -18,9 +19,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "dd5ea348550fc2316ee4fefc898c330e95785f71a6a9cf47e7e98dc52587cff1",
-      "outputHash": "5dd89808da2a00232041896a324fac6ab73f228f6a5808fe832182c0cd37bfea",
+      "engineVersion": "0.3.0",
+      "inputHash": "63a9dee98b7b24dcd8b0ba5f5fe61f1d8991f7b6fee35a48fadd1e5ada08b3f0",
+      "outputHash": "7f07085cb3dc41cc62a5f732ace1906e4428eee4d604519bef5dd726ec515b73",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -76,8 +77,8 @@
           "name": "Provident Fund (Employee)",
           "kind": "DEDUCTION",
           "amount": {
-            "paise": 359200,
-            "rupee": "₹3,592.00"
+            "paise": 236000,
+            "rupee": "₹2,360.00"
           },
           "quantity": null,
           "rate": null,
@@ -89,8 +90,8 @@
           "name": "Pension Fund (Employer)",
           "kind": "EMPLOYER",
           "amount": {
-            "paise": 249400,
-            "rupee": "₹2,494.00"
+            "paise": 163800,
+            "rupee": "₹1,638.00"
           },
           "quantity": null,
           "rate": null,
@@ -102,8 +103,8 @@
           "name": "Provident Fund (Employer)",
           "kind": "EMPLOYER",
           "amount": {
-            "paise": 109800,
-            "rupee": "₹1,098.00"
+            "paise": 72200,
+            "rupee": "₹722.00"
           },
           "quantity": null,
           "rate": null,
@@ -115,8 +116,8 @@
           "name": "EDLI Contribution",
           "kind": "EMPLOYER",
           "amount": {
-            "paise": 15000,
-            "rupee": "₹150.00"
+            "paise": 9800,
+            "rupee": "₹98.00"
           },
           "quantity": null,
           "rate": null,
@@ -128,8 +129,8 @@
           "name": "EPF Admin Charges",
           "kind": "EMPLOYER",
           "amount": {
-            "paise": 15000,
-            "rupee": "₹150.00"
+            "paise": 9800,
+            "rupee": "₹98.00"
           },
           "quantity": null,
           "rate": null,
@@ -169,27 +170,27 @@
           "rupee": "₹32,000.00"
         },
         "employeeDeductions": {
-          "paise": 379200,
-          "rupee": "₹3,792.00"
+          "paise": 256000,
+          "rupee": "₹2,560.00"
         },
         "net": {
-          "paise": 2820800,
-          "rupee": "₹28,208.00"
+          "paise": 2944000,
+          "rupee": "₹29,440.00"
         },
         "employerContributions": {
-          "paise": 543120,
-          "rupee": "₹5,431.20"
+          "paise": 409520,
+          "rupee": "₹4,095.20"
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2014.09.01+2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

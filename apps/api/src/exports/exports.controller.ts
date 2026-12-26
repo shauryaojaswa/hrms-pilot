@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Inject, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Inject, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { toJsonSafe } from '../common/serialize.js';
 import { isUuid } from '../common/validation.js';
@@ -20,6 +20,27 @@ export class ExportsController {
   @Get('ecr')
   async ecr(@Tenant() context: TenantContext, @Query('runId') runId?: string): Promise<unknown> {
     return this.build(context, 'ecr', runId);
+  }
+
+  @Post('ecr/filings')
+  async recordEcrFiling(@Tenant() context: TenantContext, @Body() body: unknown): Promise<unknown> {
+    requireRoles(context, 'payroll.export');
+    return toJsonSafe(await this.exports.recordEcrFiling(context, body));
+  }
+
+  @Get('ecr/re-ecr')
+  async planReEcr(
+    @Tenant() context: TenantContext,
+    @Query('runId') runId?: string,
+    @Query('returnType') returnType?: string,
+    @Query('targetUans') targetUans?: string,
+    @Query('otherReturnInProcess') otherReturnInProcess?: string,
+    @Query('paymentProcessInitialized') paymentProcessInitialized?: string,
+  ): Promise<unknown> {
+    requireRoles(context, 'payroll.export');
+    return toJsonSafe(
+      await this.exports.planReEcr(context, { runId, returnType, targetUans, otherReturnInProcess, paymentProcessInitialized }),
+    );
   }
 
   @Get('esi')

@@ -449,13 +449,24 @@ describe('payroll API', () => {
     expect(published.status).toBe(201);
     expect(published.json.status).toBe('PUBLISHED');
 
-    // Only the tenant's pack is listed now — the platform one was replaced, not stacked.
+    // Interval-aware replacement (F-02): tenant and platform intervals are
+    // pairwise disjoint (never stacked), and the override interval covers Nov 2026.
     const listed = await call('/v1/rule-packs?code=PT&state=MH', {
       tenantId: tenantA,
       userId: USER_1,
       roles: ['payroll.view', 'payroll.run'],
     });
-    expect(listed.json.packs.map((pack: any) => pack.version)).toEqual(['tenant-mh-flat-300']);
+    const packs = listed.json.packs as Array<{ version: string; effectiveFrom: string; effectiveTo: string | null }>;
+    expect(packs.map((pack) => pack.version)).toContain('tenant-mh-flat-300');
+    const sortedPacks = [...packs].sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+    for (let i = 1; i < sortedPacks.length; i++) {
+      const prevTo = sortedPacks[i - 1]!.effectiveTo ?? '9999-12-31';
+      expect(sortedPacks[i]!.effectiveFrom > prevTo).toBe(true);
+    }
+    const coveringNov = packs.filter(
+      (p) => p.effectiveFrom <= '2026-11-15' && (p.effectiveTo === null || p.effectiveTo >= '2026-11-15'),
+    );
+    expect(coveringNov.map((p) => p.version)).toEqual(['tenant-mh-flat-300']);
 
     // And the payroll uses it.
     const after = await call('/v1/payroll/preview', {

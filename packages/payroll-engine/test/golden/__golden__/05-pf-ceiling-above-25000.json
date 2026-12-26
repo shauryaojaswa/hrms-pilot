@@ -7,7 +7,7 @@
     "EDLI: 0.5% on the capped ₹25,000 → ₹125.00",
     "professional tax: Karnataka slab above ₹25,000"
   ],
-  "engineVersion": "0.2.0",
+  "engineVersion": "0.3.0",
   "period": {
     "periodStart": "2026-11-01",
     "periodEnd": "2026-11-30",
@@ -17,9 +17,9 @@
     {
       "employeeId": "emp-001",
       "employeeCode": "E001",
-      "engineVersion": "0.2.0",
-      "inputHash": "cc6373851bab72f450d0df3ef96cd3602a45c7bec5adf758b75ed96e840bc742",
-      "outputHash": "f450aa9f673796692690f1901c342c85e665f6987eb3d187dfec62b57fe0a07b",
+      "engineVersion": "0.3.0",
+      "inputHash": "9584b1944b11cf55a3f793326e5a6cfa177b5ee463fb72f3ab343a02cb117c83",
+      "outputHash": "7a9fa0b2fa951739efcfb7fb3dc9d1dd3fa88a9c7c7f7d9583bc05c3afab12f6",
       "periodMath": {
         "payableDays": "30",
         "lopDays": "0",
@@ -181,14 +181,14 @@
         }
       },
       "rulePackVersions": {
-        "WAGES": "2025.11.21",
-        "TDS": "FY2026-27",
+        "WAGES": "2025.11.21.2",
+        "TDS": "FY2026-27.2",
         "PT": "2025.04.01@KA",
         "LWF": "2026.01.07@KA",
         "GRATUITY": "2025.11.21",
         "BONUS": "2026.08.25",
         "PF": "2026.09.17",
-        "ESI": "2019.07.01"
+        "ESI": "2019.07.01.2"
       },
       "exceptions": [
         {

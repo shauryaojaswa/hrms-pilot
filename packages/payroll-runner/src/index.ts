@@ -37,3 +37,43 @@ export {
   type TdsLedgerRow,
   type TdsYtd,
 } from './tds-ledger.js';
+
+export {
+  encodeTypedSnapshot,
+  decodeTypedSnapshot,
+  SNAPSHOT_ENCODING_VERSION,
+} from './snapshot-codec.js';
+
+export {
+  insertFrozenSnapshotRow,
+  persistEmployeeResult,
+  type FrozenSnapshotRowArgs,
+  type PersistEmployeeArgs,
+} from './persist.js';
+
+export {
+  RUN_LEGACY_SNAPSHOT_RESTART_REQUIRED,
+  LegacySnapshotRestartRequiredError,
+  RunIncompleteError,
+  JobLeaseLostError,
+  SnapshotHashMismatchError,
+  financialYearOfPeriodStart,
+  resolveFinancialYear,
+  computeRunInputHash,
+  lockPayrollRun,
+  assertRunJobFence,
+  withFrozenSnapshotTransaction,
+  freezeRunInputs,
+  computeAndPersistFrozenChunk,
+  finalizeFrozenRun,
+  type JobRunKind,
+  type FrozenSnapshotTxSource,
+  type FreezeRunInputsArgs,
+  type FreezeRunInputsResult,
+  type ComputeChunkArgs,
+  type ComputeChunkResult,
+  type FinalizeRunArgs,
+  type FinalizedRun,
+} from './run-orchestration.js';
+
+export { canonicalEncodeV2 } from './canonical-v2.js';

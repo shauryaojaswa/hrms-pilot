@@ -90,8 +90,8 @@ IMP-001,Imported Emp,2026-05-01,180000,123456789012,HDFC0001234,HDFC Bank`;
     const csv = `employee_code,name,date_of_joining,ctc,account_number,ifsc,bank_name
 IMP-001,Imported Emp,2026-05-01,180000,123456789012,HDFC0001234,HDFC Bank`;
     const res = await postCsv('/v1/importers/excel', csv, tenantA, USER_1);
-    expect(res.status).toBeGreaterThanOrEqual(200);
-    expect(res.status).toBeLessThan(300);
+    expect(res.status, JSON.stringify(res.json)).toBeGreaterThanOrEqual(200);
+    expect(res.status, JSON.stringify(res.json)).toBeLessThan(300);
     // second import should not add a new account
     const emp = (await owner.query(`SELECT id FROM employees WHERE tenant_id=$1 AND employee_code='IMP-001'`, [tenantA])).rows[0];
     const cnt = (await owner.query(`SELECT count(*)::int AS c FROM employee_bank_accounts WHERE tenant_id=$1 AND employee_id=$2`, [tenantA, emp.id])).rows[0].c;

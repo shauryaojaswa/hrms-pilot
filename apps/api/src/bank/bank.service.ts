@@ -33,6 +33,7 @@ import {
   type BankFileLine,
   type BankFormat,
 } from './index.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 import {
   DisbursementTransitionError,
   assertBatchTransition,
@@ -654,10 +655,13 @@ export class BankService {
     entityId: string,
     after: Record<string, unknown>,
   ): Promise<void> {
-    await client.query(
-      `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-       VALUES ($1, $2, $3, 'disbursement_batch', $4, $5::jsonb)`,
-      [context.tenantId, context.userId, action, entityId, JSON.stringify(after)],
-    );
+    await writeAuditLog(client, {
+      tenantId: context.tenantId,
+      actorId: context.userId,
+      action,
+      entity: 'disbursement_batch',
+      entityId,
+      after,
+    });
   }
 }

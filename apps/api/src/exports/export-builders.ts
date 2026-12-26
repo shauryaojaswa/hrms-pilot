@@ -18,7 +18,8 @@
  *     FY 2026-27.
  */
 import writeXlsxFile from 'write-excel-file/node';
-import { rupees, rupeesWithPaise } from './export-money.js';
+import { rupees, rupeesWithPaise, paiseToRupees } from './export-money.js';
+import { buildAndValidateEcr, type EcrMemberInput } from '@hrms/payroll-engine';
 import { tdsFormForPeriod } from './tds-form.js';
 import type { ExportEmployee, ExportFile, ExportRun, ExportWorkbook } from './exports.types.js';
 
@@ -32,13 +33,48 @@ function sorted(employees: readonly ExportEmployee[]): ExportEmployee[] {
   );
 }
 
-/** Sum every line with this component code (there is normally exactly one). */
+/**
+ * Statutory arrears routing (F-28): ARREARS_<code> lines fold back into their
+ * statutory component for remittance (PF, ESI, PT, LWF, TDS). A DEDUCTION
+ * recovery adds to the liability; an EARNING refund of an over-deduction
+ * reduces it (signed by line kind; unsigned fixtures default to +).
+ */
+const REMITTABLE_CODES = new Set(['PF_EMPLOYEE', 'VPF', 'ESI_EMPLOYEE', 'PT', 'LWF_EMPLOYEE', 'TDS']);
+
 function amount(employee: ExportEmployee, code: string): bigint {
   let total = 0n;
+  const isStatutory = REMITTABLE_CODES.has(code);
+  const arrearsCode = isStatutory ? 'ARREARS_' + code : '';
   for (const line of employee.lines) {
-    if (line.code === code) total += BigInt(line.amountPaise);
+    if (line.code === code) {
+      total += BigInt(line.amountPaise);
+    } else if (isStatutory && line.code === arrearsCode) {
+      const amt = BigInt(line.amountPaise);
+      total += line.kind === 'EARNING' ? -amt : amt;
+    }
   }
   return total;
+}
+
+export class StatutoryExportValidationError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly issues: Array<{ employeeCode: string; code: string; message: string }>,
+    readonly warnings: Array<{ employeeCode: string; code: string; message: string }> = [],
+    readonly plan?: unknown,
+  ) {
+    super(message);
+    this.name = 'StatutoryExportValidationError';
+  }
+}
+
+function maskUansInText(text: string): string {
+  return text.replace(/\d{12}/g, (d) => '******' + d.slice(-4));
+}
+
+function sanitizeIssue(u: { employeeCode: string; code: string; message: string }): { employeeCode: string; code: string; message: string } {
+  return { employeeCode: u.employeeCode, code: u.code, message: maskUansInText(u.message) };
 }
 
 function hasLine(employee: ExportEmployee, ...codes: string[]): boolean {
@@ -60,10 +96,6 @@ function csvField(value: string): string {
 
 function csvRow(fields: readonly string[]): string {
   return fields.map(csvField).join(',');
-}
-
-function textFile(filename: string, lines: readonly string[]): ExportFile {
-  return { filename, contentType: 'text/plain; charset=utf-8', content: `${lines.join('\n')}\n` };
 }
 
 function csvFile(filename: string, lines: readonly string[]): ExportFile {
@@ -95,43 +127,125 @@ export function buildEcrExport(run: ExportRun): ExportFile {
     (employee) => employee.pf !== null || hasLine(employee, 'PF_EMPLOYEE'),
   );
 
-  const lines = members.map((employee) => {
-    const grossPaise = BigInt(employee.grossPaise);
-    const rawWagesPaise = employee.pf === null ? grossPaise : BigInt(employee.pf.wagesPaise);
-    const ceilingPaise = employee.pf === null ? rawWagesPaise : BigInt(employee.pf.ceilingPaise);
-    const epfWagesPaise =
-      employee.pf === null ? rawWagesPaise : BigInt(employee.pf.contributionWagePaise);
+  const issues: Array<{ employeeCode: string; code: string; message: string }> = [];
 
+  const ecrInputs: EcrMemberInput[] = [];
+  for (const employee of members) {
+    const code = employee.employeeCode;
+    const uan = employee.uan ?? '';
+    if (!/^\d{12}$/.test(uan)) {
+      issues.push({ employeeCode: code, code: 'ECR_UAN_INVALID_OR_MISSING', message: 'PF member requires a valid 12-digit UAN before an ECR file can be generated (UAN withheld in response)' });
+    }
+    // Never allow delimiter, newline or control characters into a #~# text file.
+    if (/[#\r\n\x00-\x1F\x7F]/.test(employee.fullName)) {
+      issues.push({ employeeCode: code, code: 'ECR_FORBIDDEN_CHARACTER', message: 'Employee name contains # or a newline/control character forbidden in ECR' });
+    }
+    // Refuse the old fallback that substituted gross salary for missing PF trace wages.
+    if (employee.pf === null) {
+      issues.push({ employeeCode: code, code: 'ECR_MISSING_PF_TRACE', message: 'Employee has PF lines but no PF wage trace — refusing to substitute gross salary as EPF wages' });
+      continue;
+    }
+
+    const rawWagesPaise = BigInt(employee.pf.wagesPaise);
+    const ceilingPaise = BigInt(employee.pf.ceilingPaise);
+    const epfWagesPaise = BigInt(employee.pf.contributionWagePaise);
     const epsContributionPaise = amount(employee, 'PF_EMPLOYER_EPS');
     const edliContributionPaise = amount(employee, 'EDLI');
-    // EPS/EDLI wages are the uncapped wage capped at the PF ceiling. The 2026
-    // pack uses the same ₹25,000 ceiling for PF, EPS and EDLI; a pack with a
-    // lower EPS/EDLI ceiling would need that ceiling in the trace to be exact.
-    const epsWagesPaise = epsContributionPaise > 0n ? min(rawWagesPaise, ceilingPaise) : 0n;
-    const edliWagesPaise = edliContributionPaise > 0n ? min(rawWagesPaise, ceilingPaise) : 0n;
+    // Exact per-segment trace bases (F-32); legacy trace fallback only when the
+    // trace was persisted by an older engine without epsWagePaise/edliWagePaise.
+    const epsWagesPaise =
+      employee.pf.epsWagesPaise !== undefined
+        ? BigInt(employee.pf.epsWagesPaise)
+        : epsContributionPaise > 0n
+          ? min(rawWagesPaise, ceilingPaise)
+          : 0n;
+    const edliWagesPaise =
+      employee.pf.edliWagesPaise !== undefined
+        ? BigInt(employee.pf.edliWagesPaise)
+        : edliContributionPaise > 0n
+          ? min(rawWagesPaise, ceilingPaise)
+          : 0n;
 
-    const epfContributionPaise = amount(employee, 'PF_EMPLOYEE') + amount(employee, 'VPF');
-    const epsPaise = epsContributionPaise;
-    const epfEpsDiffPaise = amount(employee, 'PF_EMPLOYER_EPF');
-    const refundPaise = 0n;
+    const rawEe = amount(employee, 'PF_EMPLOYEE');
+    const rawVpf = amount(employee, 'VPF');
+    const rawErEpf = amount(employee, 'PF_EMPLOYER_EPF');
+    if (rawEe < 0n || rawVpf < 0n || epsContributionPaise < 0n || rawErEpf < 0n || edliContributionPaise < 0n || epfWagesPaise < 0n) {
+      issues.push({ employeeCode: code, code: 'ECR_NEGATIVE_AMOUNT', message: 'Net PF contribution or wage after arrears adjustments is negative — reconcile before filing' });
+      continue;
+    }
+    ecrInputs.push({
+      uan: uan || null,
+      fullName: employee.fullName,
+      employeeCode: code,
+      grossWagesPaise: BigInt(employee.grossPaise),
+      epfWagesPaise: epfWagesPaise > 0n ? epfWagesPaise : 0n,
+      epsWagesPaise: epsWagesPaise > 0n ? epsWagesPaise : 0n,
+      edliWagesPaise: edliWagesPaise > 0n ? edliWagesPaise : 0n,
+      eeSharePaise: amount(employee, 'PF_EMPLOYEE'),
+      vpfPaise: amount(employee, 'VPF'),
+      epsSharePaise: epsContributionPaise > 0n ? epsContributionPaise : 0n,
+      erEpfSharePaise: amount(employee, 'PF_EMPLOYER_EPF') > 0n ? amount(employee, 'PF_EMPLOYER_EPF') : 0n,
+      edliContributionPaise: edliContributionPaise > 0n ? edliContributionPaise : 0n,
+      epfAdminPaise: 0n,
+      ncpDays: employee.ncpDays,
+      serviceDaysInMonth: employee.paidDays,
+      epfExemptMember: false,
+      epsMember: epsContributionPaise > 0n || epsWagesPaise > 0n,
+      edliExemptMember: false,
+    });
+  }
 
-    return [
-      employee.uan ?? '',
-      employee.fullName,
-      rupees(grossPaise),
-      rupees(epfWagesPaise),
-      rupees(epsWagesPaise),
-      rupees(edliWagesPaise),
-      rupees(epfContributionPaise),
-      rupees(epsPaise),
-      rupees(epfEpsDiffPaise),
-      String(employee.ncpDays),
-      rupees(refundPaise),
-    ].join(ECR_DELIMITER);
+  if (issues.length > 0) {
+    throw new StatutoryExportValidationError('ECR_VALIDATION_FAILED', 'ECR failed pre-export validation — file not generated', issues.slice(0, 200), [], { totalIssueCount: issues.length });
+  }
+
+  const first = members[0];
+  const edliCeilingRupee = first?.pf ? paiseToRupees(first.pf.ceilingPaise) : 25_000n;
+  const built = buildAndValidateEcr(ecrInputs, {
+    wageMonthIso: run.period.periodStart,
+    edliCeilingRupee,
+    includeVpfInEeField: true,
+    establishmentPensionExempt: false,
+    edliEstablishmentExempt: false,
+    epfEstablishmentExempt: false,
+    epfAdminRatePpm: 5_000n,
   });
 
-  // No header row and no total row: the portal reads every line as a member.
-  return textFile(`ecr_${periodLabel(run)}.txt`, lines);
+  const allIssues = [...issues, ...built.issues.map(sanitizeIssue)];
+  if (allIssues.length > 0 || built.content === '') {
+    const merged = allIssues.length > 0 ? allIssues : [{ employeeCode: '', code: 'ECR_VALIDATION_FAILED', message: 'ECR validator produced no content' }];
+    throw new StatutoryExportValidationError('ECR_VALIDATION_FAILED', 'ECR failed cross-field validation — file not generated', merged.slice(0, 200), built.warnings.map(sanitizeIssue));
+  }
+
+  return {
+    filename: 'ecr_' + periodLabel(run) + '.txt',
+    contentType: 'text/plain; charset=utf-8',
+    content: built.content,
+  };
+}
+
+function validateEsiMembers(members: readonly EsiMember[], employeeCodesByIp: Map<string, string>): void {
+  const issues: Array<{ employeeCode: string; code: string; message: string }> = [];
+  const seen = new Set<string>();
+  for (const m of members) {
+    const empCode = employeeCodesByIp.get(m.ipNumber) ?? '';
+    if (!m.ipNumber || !/^\d{10,20}$/.test(m.ipNumber)) {
+      issues.push({ employeeCode: empCode, code: 'ESI_IP_INVALID_OR_MISSING', message: 'ESI member has missing or non-numeric ESIC IP number — statutory file not generated' });
+    }
+    if (seen.has(m.ipNumber) && m.ipNumber !== '') {
+      issues.push({ employeeCode: empCode, code: 'ESI_DUPLICATE_IP', message: 'Duplicate ESIC IP number in ESI export' });
+    }
+    seen.add(m.ipNumber);
+    if (m.employeeContribution < 0 || m.employerContribution < 0) {
+      issues.push({ employeeCode: empCode, code: 'ESI_NEGATIVE_CONTRIBUTION', message: 'Net ESI contribution after arrears adjustments is negative — reconcile before filing' });
+    }
+    if (/[\r\n]/.test(m.ipName)) {
+      issues.push({ employeeCode: empCode, code: 'ESI_FORBIDDEN_CHARACTER', message: 'Employee name contains newline in ESI CSV' });
+    }
+  }
+  if (issues.length > 0) {
+    throw new StatutoryExportValidationError('ESI_VALIDATION_FAILED', 'ESI export failed validation — file not generated', issues.slice(0, 200));
+  }
 }
 
 // ───────────────────────────── ESIC ─────────────────────────────
@@ -204,6 +318,7 @@ export function esiMembers(run: ExportRun): { members: EsiMember[]; totals: EsiM
  */
 export function buildEsiExport(run: ExportRun): ExportFile {
   const { members, totals } = esiMembers(run);
+  validateEsiMembers(members, new Map(sorted(run.employees).map((e) => [e.esicIpNumber ?? '', e.employeeCode])));
   const lines = members.map((member) =>
     csvRow([
       member.ipNumber,
@@ -237,6 +352,7 @@ export function buildEsiExport(run: ExportRun): ExportFile {
  */
 export async function buildEsiSpreadsheet(run: ExportRun): Promise<ExportWorkbook> {
   const { members, totals } = esiMembers(run);
+  validateEsiMembers(members, new Map(sorted(run.employees).map((e) => [e.esicIpNumber ?? '', e.employeeCode])));
   const rows: Array<Array<string | number>> = [
     [
       'IP Number',
@@ -354,12 +470,13 @@ function ddmmyyyy(date: string): string {
  * 2026). The rule and its sources live in tds-form.ts, which is the only
  * place that knows it.
  *
- * This is NOT a signed quarterly return: no TAN, no challan, no verification,
- * and - from TY 2026-27 - no FVU. The statutory Form 138 is a FIXED-WIDTH
- * ASCII file with Annexure I (Q1-Q3) and Annexure I + Annexure II (Q4),
- * validated by FVU into a .fvu file; we do not produce that file and no FVU
- * has ever been run against ours. The header says so in the file itself, and
- * the file is named '-feed' so that nobody can mistake it for a return.
+ * This is NOT a signed quarterly return: no TAN, no challan, no verification.
+ * The statutory Form 138 (FY 2026-27 onwards; Form 24Q for FY 2025-26) is a
+ * fixed-width return prepared through the Income Tax Department utilities —
+ * RPU 1.2 + FVU 1.2 (.fvu) or TRACES online for Form 138, RPU 6.0 + FVU 9.5
+ * for Form 24Q. We do not produce that fixed-width file, and no FVU has ever
+ * been run against this feed (F-44). The header says so in the file itself,
+ * and the file is named '-feed' so that nobody can mistake it for a return.
  *
  * The feed carries the conventions of the target format (amounts with 2
  * decimals, dates as ddmmyyyy) because it loses nothing by doing so: the

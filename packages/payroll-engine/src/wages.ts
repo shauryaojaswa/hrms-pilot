@@ -49,10 +49,18 @@ export interface WageComputation {
   /**
    * Wages for the equal-pay and payment-of-wages limbs (second proviso to
    * s.2(y)): conveyance, HRA, award/settlement and overtime ARE included.
+   * Computed by moving those items out of the exclusion pool into core and
+   * re-applying the 50% proviso on the remaining pool — never by adding them
+   * a second time to `statutoryWagesPaise` (F-40).
    */
   paymentWagesPaise: Paise;
-  /** Basic + DA + retaining — used for HRA salary and gratuity tax exemption. */
+  /** Basic + DA + retaining — the statutory "basic wages" view. */
   basicDaPaise: Paise;
+  /**
+   * Basic + DA only (retaining allowance excluded) — the salary base for the
+   * HRA exemption (Rule 279) and the employer-NPS percentage cap (s.124).
+   */
+  hraSalaryPaise: Paise;
   trace: TraceNode;
 }
 
@@ -74,13 +82,16 @@ export function computeStatutoryWages(
   let denominatorOnly = ZERO;
   let outside = ZERO;
   let basicDa = ZERO;
-  let secondProvisoItems = ZERO;
+  let hraSalary = ZERO;
+  let secondProvisoExcluded = ZERO;
+  let secondProvisoOther = ZERO;
   const unknownCharacters: string[] = [];
   const SECOND_PROVISO: WageCharacter[] = ['CONVEYANCE', 'HRA', 'AWARD_SETTLEMENT', 'OVERTIME'];
 
   for (const item of items) {
     if (!(item.character in payload.classes)) unknownCharacters.push(item.character);
-    switch (classOfCharacter(pack, item.character)) {
+    const cls = classOfCharacter(pack, item.character);
+    switch (cls) {
       case 'CORE':
         core = (core + item.amountPaise) as Paise;
         break;
@@ -95,8 +106,16 @@ export function computeStatutoryWages(
         break;
     }
     if (basicDaCharacters.has(item.character)) basicDa = (basicDa + item.amountPaise) as Paise;
+    if (basicDaCharacters.has(item.character) && item.character !== 'RETAINING_ALLOWANCE') {
+      hraSalary = (hraSalary + item.amountPaise) as Paise;
+    }
     if (SECOND_PROVISO.includes(item.character)) {
-      secondProvisoItems = (secondProvisoItems + item.amountPaise) as Paise;
+      if (cls === 'EXCLUDED') {
+        secondProvisoExcluded = (secondProvisoExcluded + item.amountPaise) as Paise;
+      } else if (cls !== 'CORE') {
+        // Already in core when class CORE; otherwise move it into payment core.
+        secondProvisoOther = (secondProvisoOther + item.amountPaise) as Paise;
+      }
     }
   }
 
@@ -108,6 +127,18 @@ export function computeStatutoryWages(
     payload.addBackEnabled && excluded > limit ? ((excluded - limit) as Paise) : ZERO;
   const statutoryWages = (core + addBack) as Paise;
 
+  // Second proviso to s.2(y): clauses (d),(f),(g),(h) (conveyance, HRA,
+  // award/settlement, overtime) are included in "payment wages". Move them
+  // out of the exclusion pool into core, then re-apply the 50% proviso on
+  // the remaining pool against the unchanged denominator. Adding them on top
+  // of statutoryWages double-counted every rupee that already entered through
+  // the add-back (F-40).
+  const excludedPrime = (excluded - secondProvisoExcluded) as Paise;
+  const corePrime = (core + secondProvisoExcluded + secondProvisoOther) as Paise;
+  const addBackPrime =
+    payload.addBackEnabled && excludedPrime > limit ? ((excludedPrime - limit) as Paise) : ZERO;
+  const paymentWages = (corePrime + addBackPrime) as Paise;
+
   return {
     corePaise: core,
     excludedPoolPaise: excluded,
@@ -117,12 +148,14 @@ export function computeStatutoryWages(
     limitPaise: limit,
     addBackPaise: addBack,
     statutoryWagesPaise: statutoryWages,
-    paymentWagesPaise: (statutoryWages + secondProvisoItems) as Paise,
+    paymentWagesPaise: paymentWages,
     basicDaPaise: basicDa,
+    hraSalaryPaise: hraSalary,
     trace: {
       rule: 'WAGES.s2y',
       rulePack: { code: pack.code, version: pack.version },
-      formula: 'wages = core + max(0, excludedPool − ratio × denominator)',
+      formula:
+        'wages = core + max(0, excludedPool − ratio × denominator); payment = core + secondProviso + max(0, (excludedPool − secondProviso) − ratio × denominator)',
       inputs: {
         corePaise: core.toString(),
         excludedPoolPaise: excluded.toString(),
@@ -132,6 +165,9 @@ export function computeStatutoryWages(
         limitPaise: limit.toString(),
         addBackPaise: addBack.toString(),
         statutoryWagesPaise: statutoryWages.toString(),
+        paymentWagesPaise: paymentWages.toString(),
+        secondProvisoExcludedPaise: secondProvisoExcluded.toString(),
+        hraSalaryPaise: hraSalary.toString(),
       },
       notes: [
         ...(!payload.addBackEnabled

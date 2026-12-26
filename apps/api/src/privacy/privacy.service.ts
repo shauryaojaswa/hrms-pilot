@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { isUuid } from '../common/validation.js';
 import { DatabaseService } from '../db/database.service.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
+import { writeAuditLog } from '../audit/audit-log.js';
 
 const PURPOSES = ['payroll processing', 'attendance processing', 'biometric data'];
 
@@ -210,10 +211,13 @@ export class PrivacyService {
   }
 
   private async audit(client: pg.PoolClient, context: TenantContext, action: string, entityId: string, after: Record<string, unknown>): Promise<void> {
-    await client.query(
-      `INSERT INTO audit_log (tenant_id, actor_id, action, entity, entity_id, after)
-       VALUES ($1, $2, $3, 'privacy', $4, $5::jsonb)`,
-      [context.tenantId, context.userId, action, entityId, JSON.stringify(after)],
-    );
+    await writeAuditLog(client, {
+      tenantId: context.tenantId,
+      actorId: context.userId,
+      action,
+      entity: 'privacy',
+      entityId,
+      after,
+    });
   }
 }

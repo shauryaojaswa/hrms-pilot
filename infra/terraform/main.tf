@@ -40,7 +40,16 @@ locals {
   # With a certificate the API lives on api.<domain>; without one (the
   # CloudFront test host) the API and the web share the one hostname, and the
   # ALB splits them by path instead of by host.
-  api_public_base_url   = var.api_public_base_url != "" ? var.api_public_base_url : (var.use_cloudfront ? "https://${var.domain_name}" : "${local.https_enabled ? "https" : "http"}://api.${var.domain_name}")
+  api_public_base_url = var.api_public_base_url != "" ? var.api_public_base_url : (var.use_cloudfront ? "https://${var.domain_name}" : "${local.https_enabled ? "https" : "http"}://api.${var.domain_name}")
+  # §12 F-24 cookie-domain guard: mirrors apps/api/src/config.ts sameHost().
+  # When API_PUBLIC_URL and WEB_APP_URL share one host (canonical single-origin
+  # behind ALB path routing, as the hrlance.in cutover sets), the session cookie
+  # MUST be host-only (COOKIE_DOMAIN=""); only sibling hosts use a parent domain.
+  web_app_url           = "${local.public_scheme}://${var.domain_name}"
+  api_host_for_cookie   = split("/", trimprefix(trimprefix(local.api_public_base_url, "https://"), "http://"))[0]
+  web_host_for_cookie   = split("/", trimprefix(trimprefix(local.web_app_url, "https://"), "http://"))[0]
+  same_host_api         = local.api_host_for_cookie == local.web_host_for_cookie
+  session_cookie_domain = (var.use_cloudfront || local.same_host_api) ? "" : ".${var.domain_name}"
   cognito_domain_prefix = var.cognito_domain_prefix != "" ? var.cognito_domain_prefix : "hrms-${var.environment}-${data.aws_caller_identity.current.account_id}"
 
   # PgBouncer is registered in Cloud Map, so the app never needs a task IP.

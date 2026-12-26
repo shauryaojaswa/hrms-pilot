@@ -138,7 +138,8 @@ try {
   // below. The identity tables (app_sessions, oauth_auth_requests) are NOT tenant
   // tables: they are listed and checked separately. Update this constant in the
   // same PR as any new table.
-  check(structure.rows.length === 81, `found ${structure.rows.length} tenant-scoped tables (expected 81)`);
+  // 81 (base) + 4 (0093/0094 ledgers) + 2 (0102: employee_perquisite_inputs, ecr_filing_records) = 87.
+  check(structure.rows.length === 87, `found ${structure.rows.length} tenant-scoped tables (expected 87 after 0093/0094 + 0102 tables)`);
   for (const row of structure.rows) {
     const ok = row.rls_enabled && row.rls_forced && Number(row.policies) > 0;
     check(ok, `${row.table_name}: RLS enabled=${row.rls_enabled} forced=${row.rls_forced} policies=${row.policies}`);

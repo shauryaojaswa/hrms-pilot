@@ -221,7 +221,9 @@ describe('money mutation-kill boundaries', () => {
   it('exports the configured Decimal constructor and paise constants', () => {
     expect(PAISE_PER_RUPEE).toBe(100n);
     expect(PAISE_PER_TEN_RUPEES).toBe(1000n);
-    expect(Decimal).toBe(DecimalDefault);
+    // F-25: package-private Decimal.clone, not the mutable global constructor.
+    expect(Decimal).not.toBe(DecimalDefault);
+    expect(new Decimal('1') instanceof DecimalDefault).toBe(true);
     expect(Decimal.precision).toBe(50);
     expect(Decimal.rounding).toBe(DecimalDefault.ROUND_HALF_UP);
   });
