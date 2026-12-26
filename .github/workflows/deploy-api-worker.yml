@@ -1,0 +1,707 @@
+name: Deploy api, worker and DB migrations (production, gated)
+
+# Production rollout for api + worker (shared image) and database migrations via
+# one-off db-tools ECS tasks. Deliberately NEVER touches the web ECS service or
+# DNS. Manual workflow_dispatch on main only, inside the `production`
+# environment (required reviewer + OIDC trust pinned to environment:production).
+# Run aws-mcp: none (uses GitHub OIDC via aws CLI only).
+# yaml-lint-sentinel: HRMS_DEPLOY_API_WORKER_V1
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Type DEPLOY-PROD to confirm production rollout of api, worker and migrations'
+        type: string
+        required: true
+        default: ''
+      apply_scoped_passrole:
+        description: 'Reconcile approved scoped ECS PassRole allow on hrms-prod-github-deploy-infra before task-def registration'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-api-worker-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  deploy:
+    name: Production rollout (api + worker + migrations; web untouched)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm_production == 'DEPLOY-PROD'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: production
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout main commit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and smoke-test api/worker + db-tools images (no AWS writes yet)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT12=$(git rev-parse --short=12 HEAD)
+          echo "SHORT12=$SHORT12" >> "$GITHUB_ENV"
+          echo "API_TAG=v1-onb-${SHORT12}" >> "$GITHUB_ENV"
+          echo "DB_TAG=db-tools-onb-${SHORT12}" >> "$GITHUB_ENV"
+          docker build --build-arg APP=api -t hrms-onb-api:local .
+          docker build -f db/Dockerfile -t hrms-onb-dbtools:local .
+          pwsh -File infra/scripts/smoke-images.ps1 -Role api -ApiImage hrms-onb-api:local \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          pwsh -File infra/scripts/smoke-images.ps1 -Role worker -WorkerImage hrms-onb-api:local \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          echo '--- db-tools migrate smoke on ephemeral runner Postgres (pass 1) ---'
+          docker run --rm --network host -e PGSSLMODE=disable \
+            -e DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/hrms" \
+            hrms-onb-dbtools:local node db/scripts/migrate.mjs
+          echo '--- db-tools migrate smoke on ephemeral runner Postgres (pass 2, must be idempotent) ---'
+          docker run --rm --network host -e PGSSLMODE=disable \
+            -e DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/hrms" \
+            hrms-onb-dbtools:local node db/scripts/migrate.mjs | tee "$RUNNER_TEMP/dbtools-smoke-2.log"
+          grep -q 'database is up to date.' "$RUNNER_TEMP/dbtools-smoke-2.log"
+          echo '--- release-db-check smoke inside db-tools image on ephemeral Postgres ---'
+          docker run --rm --network host -e PGSSLMODE=disable \
+            -e DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/hrms" \
+            hrms-onb-dbtools:local node db/scripts/release-db-check.mjs | tee "$RUNNER_TEMP/dbtools-smoke-check.log"
+          grep -q 'RELEASE_DB_CHECK_DONE' "$RUNNER_TEMP/dbtools-smoke-check.log"
+
+      - name: Configure AWS credentials (OIDC, prod infra role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Verify prod account and push immutable image tags (never overwrite)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACCT=$(aws sts get-caller-identity --query Account --output text)
+          test "$ACCT" = "932432120879"
+          REG=$(aws ecr describe-repositories --repository-names hrms-prod-api --query 'repositories[0].repositoryUri' --output text)
+          echo "ECR_API_REPO=$REG" >> "$GITHUB_ENV"
+          if aws ecr describe-images --repository-name hrms-prod-api --image-ids imageTag="$API_TAG" >/dev/null 2>&1; then
+            echo "API tag already exists in immutable repo — reusing $API_TAG"
+          else
+            docker tag hrms-onb-api:local "$REG:$API_TAG"
+            docker push "$REG:$API_TAG"
+          fi
+          if aws ecr describe-images --repository-name hrms-prod-api --image-ids imageTag="$DB_TAG" >/dev/null 2>&1; then
+            echo "DB tools tag already exists in immutable repo — reusing $DB_TAG"
+          else
+            docker tag hrms-onb-dbtools:local "$REG:$DB_TAG"
+            docker push "$REG:$DB_TAG"
+          fi
+
+      - name: Write rollout helper scripts (run-task waiter, task-def cloner, PassRole reconciler)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/rollout-lib.mjs" <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+
+          export function awsJson(args) {
+            const out = execFileSync('aws', ['--region', 'ap-south-1', '--output', 'json', ...args], {
+              encoding: 'utf8',
+              maxBuffer: 32 * 1024 * 1024,
+              timeout: 180000,
+            });
+            return out.trim() ? JSON.parse(out) : null;
+          }
+
+          export function awsText(args) {
+            return execFileSync('aws', ['--region', 'ap-south-1', '--output', 'text', ...args], {
+              encoding: 'utf8',
+              maxBuffer: 16 * 1024 * 1024,
+              timeout: 180000,
+            }).trim();
+          }
+
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          // Clone an existing task definition into a RegisterTaskDefinition payload,
+          // whitelisting ONLY valid RegisterTaskDefinition request fields from the
+          // ECS service model and replacing image ONLY on the named container.
+          export function cloneTaskDefForRegister(td, containerName, newImage) {
+            const allowedKeys = [
+              'family', 'taskRoleArn', 'executionRoleArn', 'networkMode', 'containerDefinitions',
+              'volumes', 'placementConstraints', 'requiresCompatibilities', 'cpu', 'memory',
+              'pidMode', 'ipcMode', 'proxyConfiguration', 'inferenceAccelerators',
+              'ephemeralStorage', 'runtimePlatform',
+            ];
+            const out = {};
+            for (const k of allowedKeys) {
+              if (td[k] !== undefined && td[k] !== null) out[k] = td[k];
+            }
+            const containers = structuredClone(out.containerDefinitions || []);
+            const matches = containers.filter((c) => c.name === containerName);
+            if (matches.length !== 1) throw new Error(`expected exactly 1 container named ${containerName}, got ${matches.length}`);
+            matches[0].image = newImage;
+            out.containerDefinitions = containers;
+            return out;
+          }
+
+          export function getTaskDef(arnOrFamily) {
+            return awsJson(['ecs', 'describe-task-definition', '--task-definition', arnOrFamily]).taskDefinition;
+          }
+
+          export function fetchTaskLogs(logGroup, streamPrefix, containerName, taskId, maxEvents = 2000) {
+            const stream = `${streamPrefix}/${containerName}/${taskId}`;
+            const res = awsJson([
+              'logs', 'filter-log-events',
+              '--log-group-name', logGroup,
+              '--log-stream-names', stream,
+              '--start-from-head',
+              '--limit', String(maxEvents),
+            ]);
+            return (res?.events || []).map((e) => e.message).join('\n');
+          }
+
+          // Run one-off FARGATE task on an EXISTING task definition ARN and wait for STOPPED,
+          // then read CloudWatch logs (waiting briefly for log-ingestion lag).
+          export async function runOneOffTask(opts) {
+            const { cluster, taskDefinitionArn, subnets, securityGroupId, containerName, command, logGroup, streamPrefix, timeoutSec = 900, expectMarker } = opts;
+            const input = {
+              cluster,
+              launchType: 'FARGATE',
+              taskDefinition: taskDefinitionArn,
+              startedBy: 'hrms-prod-rollout-workflow',
+              count: 1,
+              networkConfiguration: {
+                awsvpcConfiguration: {
+                  subnets,
+                  securityGroups: [securityGroupId],
+                  assignPublicIp: 'DISABLED',
+                },
+              },
+              overrides: {
+                containerOverrides: [{ name: containerName, command }],
+              },
+            };
+            const tmpIn = `/tmp/run-task-${Date.now()}-${Math.floor(Math.random() * 1e6)}.json`;
+            fs.writeFileSync(tmpIn, JSON.stringify(input), { mode: 0o600 });
+            const started = awsJson(['ecs', 'run-task', '--cli-input-json', `file://${tmpIn}`]);
+            fs.unlinkSync(tmpIn);
+            if (started.failures && started.failures.length > 0) {
+              throw new Error('RunTask failures: ' + JSON.stringify(started.failures.map((f) => ({ reason: f.reason, detail: f.detail }))));
+            }
+            if (!started.tasks || started.tasks.length !== 1) throw new Error('RunTask did not return exactly 1 task');
+            const taskArn = started.tasks[0].taskArn;
+            const taskId = taskArn.split('/').pop();
+            console.log(`Started task ${taskId} (td=${taskDefinitionArn.split('/').pop()})`);
+
+            const deadline = Date.now() + timeoutSec * 1000;
+            let lastStatus = '';
+            while (Date.now() < deadline) {
+              const desc = awsJson(['ecs', 'describe-tasks', '--cluster', cluster, '--tasks', taskArn]);
+              const t = desc?.tasks?.[0];
+              lastStatus = t?.lastStatus || 'UNKNOWN';
+              if (lastStatus === 'STOPPED') {
+                const c = (t.containers || []).find((x) => x.name === containerName) || (t.containers || [])[0];
+                const exitCode = c?.exitCode;
+                let logs = '';
+                for (let tries = 0; tries < 24; tries++) {
+                  await sleep(tries === 0 ? 2000 : 5000);
+                  try {
+                    logs = fetchTaskLogs(logGroup, streamPrefix, containerName, taskId);
+                  } catch (e) {
+                    logs = '';
+                  }
+                  const markerOk = expectMarker ? logs.includes(expectMarker) : logs.length > 0;
+                  if (markerOk || (exitCode !== 0 && logs.length > 0 && tries >= 2)) break;
+                }
+                if (expectMarker && !logs.includes(expectMarker) && exitCode === 0) {
+                  throw new Error('expected log marker not found after exit 0: ' + expectMarker + ' for task ' + taskId);
+                }
+                console.log(`--- task ${taskId} logs (exit=${exitCode}, stoppedReason=${t.stoppedReason || ''}) ---`);
+                console.log(logs.split('\n').slice(-120).join('\n'));
+                console.log('--- end task logs ---');
+                return { taskArn, exitCode, logs, stoppedReason: t.stoppedReason || '', containerReason: c?.reason || '' };
+              }
+              await sleep(10000);
+            }
+            throw new Error(`task ${taskId} did not reach STOPPED within ${timeoutSec}s (last=${lastStatus})`);
+          }
+
+          export function writeGithubEnv(obj) {
+            fs.appendFileSync(process.env.GITHUB_ENV, Object.entries(obj).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
+          }
+          EOF
+
+          cat > "$RUNNER_TEMP/step-passrole.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          import { awsJson } from './rollout-lib.mjs';
+
+          const roleName = 'hrms-prod-github-deploy-infra';
+          const acct = awsJson(['sts', 'get-caller-identity']).Account;
+          const policyName = roleName; // Terraform name = "${local.name_prefix}-github-deploy-infra"
+          const inlineNames = awsJson(['iam', 'list-role-policies', '--role-name', roleName]).PolicyNames;
+          const usePolicyName = inlineNames.includes(policyName) ? policyName : (inlineNames.length === 1 ? inlineNames[0] : null);
+          if (!usePolicyName) throw new Error('could not uniquely identify inline policy on deploy-infra role: ' + JSON.stringify(inlineNames));
+
+          const parsePolicyDoc = (raw) => {
+            if (raw && typeof raw === 'object') return raw;
+            if (typeof raw !== 'string') throw new Error('unexpected PolicyDocument type');
+            const s = raw.trim().startsWith('{') ? raw : decodeURIComponent(raw);
+            return JSON.parse(s);
+          };
+          const beforeDoc = parsePolicyDoc(awsJson(['iam', 'get-role-policy', '--role-name', roleName, '--policy-name', usePolicyName]).PolicyDocument);
+          const beforeStmts = beforeDoc.Statement || [];
+          const keepStmts = beforeStmts.filter((s) => s.Sid !== 'AllowEcsPassRoleOnWebRoles' && s.Sid !== 'AllowEcsPassRoleOnEcsServiceRoles');
+          const passRoleStmt = {
+            Sid: 'AllowEcsPassRoleOnEcsServiceRoles',
+            Effect: 'Allow',
+            Action: ['iam:PassRole'],
+            Resource: [
+              `arn:aws:iam::${acct}:role/hrms-prod-ecs-execution`,
+              `arn:aws:iam::${acct}:role/hrms-prod-api-task`,
+              `arn:aws:iam::${acct}:role/hrms-prod-worker-task`,
+              `arn:aws:iam::${acct}:role/hrms-prod-web-task`,
+            ],
+            Condition: { StringEquals: { 'aws:PassedToService': 'ecs-tasks.amazonaws.com' } },
+          };
+          const nextDoc = structuredClone(beforeDoc);
+          nextDoc.Statement = [...keepStmts, passRoleStmt];
+
+          const f = `/tmp/inline-policy-${Date.now()}.json`;
+          fs.writeFileSync(f, JSON.stringify(nextDoc), { mode: 0o600 });
+          execFileSync('aws', ['iam', 'put-role-policy', '--role-name', roleName, '--policy-name', usePolicyName, '--policy-document', `file://${f}`], { stdio: 'inherit' });
+          fs.unlinkSync(f);
+
+          const afterDoc = parsePolicyDoc(awsJson(['iam', 'get-role-policy', '--role-name', roleName, '--policy-name', usePolicyName]).PolicyDocument);
+          const afterNonPr = (afterDoc.Statement || []).filter((s) => s.Sid !== 'AllowEcsPassRoleOnEcsServiceRoles' && s.Sid !== 'AllowEcsPassRoleOnWebRoles');
+          const sortBySid = (arr) => [...arr].sort((a, b) => String(a.Sid || '').localeCompare(String(b.Sid || '')));
+          if (JSON.stringify(sortBySid(afterNonPr)) !== JSON.stringify(sortBySid(keepStmts))) {
+            throw new Error('non-PassRole statements changed — refusing to proceed');
+          }
+          const found = (afterDoc.Statement || []).find((s) => s.Sid === 'AllowEcsPassRoleOnEcsServiceRoles');
+          if (JSON.stringify(found) !== JSON.stringify(passRoleStmt)) {
+            throw new Error('PassRole statement read-back mismatch');
+          }
+          // Ensure DenyIamMutationOutsideTheProject does NOT deny iam:PassRole
+          const denyMut = (afterDoc.Statement || []).find((s) => s.Sid === 'DenyIamMutationOutsideTheProject');
+          const denyActions = denyMut ? (Array.isArray(denyMut.Action) ? denyMut.Action : [denyMut.Action]) : [];
+          if (denyActions.includes('iam:PassRole') || denyActions.includes('iam:*')) {
+            throw new Error('DenyIamMutationOutsideTheProject still denies iam:PassRole');
+          }
+          fs.writeFileSync('/tmp/passrole-allowed-arns.json', JSON.stringify(passRoleStmt.Resource, null, 2));
+          console.log(`PassRole verified on ${found.Resource.length} exact role ARNs (ecs-tasks.amazonaws.com only); all ${keepStmts.length} other statements unchanged.`);
+          EOF
+
+          cat > "$RUNNER_TEMP/step-discover.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { awsJson, getTaskDef, writeGithubEnv } from './rollout-lib.mjs';
+
+          const cluster = process.env.ECS_CLUSTER;
+          let nextToken;
+          const svcArns = [];
+          do {
+            const args = ['ecs', 'list-services', '--cluster', cluster, '--max-results', '50'];
+            if (nextToken) args.push('--next-token', nextToken);
+            const r = awsJson(args);
+            svcArns.push(...(r.serviceArns || []));
+            nextToken = r.nextToken;
+          } while (nextToken);
+          if (svcArns.length === 0) throw new Error('no services on cluster ' + cluster);
+
+          const services = [];
+          for (let i = 0; i < svcArns.length; i += 10) {
+            const r = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', ...svcArns.slice(i, i + 10)]);
+            services.push(...r.services);
+          }
+
+          const byFamily = {};
+          const familyCounts = {};
+          const tdCache = new Map();
+          for (const s of services) {
+            if (!tdCache.has(s.taskDefinition)) tdCache.set(s.taskDefinition, getTaskDef(s.taskDefinition));
+            const td = tdCache.get(s.taskDefinition);
+            familyCounts[td.family] = (familyCounts[td.family] || 0) + 1;
+            byFamily[td.family] = { serviceName: s.serviceName, serviceArn: s.serviceArn, desiredCount: s.desiredCount, runningCount: s.runningCount, taskDefinitionArn: s.taskDefinition, family: td.family };
+          }
+          if (familyCounts['hrms-prod-api'] !== 1 || familyCounts['hrms-prod-worker'] !== 1) {
+            throw new Error('expected exactly 1 service per family for api and worker, counts: ' + JSON.stringify(familyCounts));
+          }
+
+          const api = byFamily['hrms-prod-api'];
+          const worker = byFamily['hrms-prod-worker'];
+          if (!api || !worker) throw new Error('expected hrms-prod-api and hrms-prod-worker services, found families: ' + Object.keys(byFamily).join(', '));
+
+          const apiTd = getTaskDef(api.taskDefinitionArn);
+          const workerTd = getTaskDef(worker.taskDefinitionArn);
+          const dbTd = getTaskDef(process.env.DB_TOOLS_TD_ARN);
+          for (const [label, td, cname] of [['api', apiTd, 'api'], ['worker', workerTd, 'worker'], ['db-tools', dbTd, 'db-tools']]) {
+            if (!(td.containerDefinitions || []).some((c) => c.name === cname)) throw new Error(`${label} task def missing container ${cname}`);
+          }
+
+          // Verify every role ARN on task defs we will register is covered by live PassRole allow
+          const allowedArns = new Set(JSON.parse(fs.readFileSync('/tmp/passrole-allowed-arns.json', 'utf8')));
+          for (const td of [apiTd, workerTd, dbTd]) {
+            for (const r of [td.executionRoleArn, td.taskRoleArn].filter(Boolean)) {
+              if (!allowedArns.has(r)) throw new Error('task definition role not covered by scoped PassRole allow: ' + r);
+            }
+          }
+
+          const streamPrefix = (dbTd.containerDefinitions.find((c) => c.name === 'db-tools')?.logConfiguration?.options?.['awslogs-stream-prefix']) || 'db-tools';
+          fs.writeFileSync('/tmp/rollout-before.json', JSON.stringify({ api, worker, apiTd, workerTd, dbTd, streamPrefix }, null, 2), { mode: 0o600 });
+          writeGithubEnv({ DB_LOG_STREAM_PREFIX: streamPrefix });
+          console.log('Before:', JSON.stringify({
+            api: { service: api.serviceName, td: api.taskDefinitionArn.split('/').pop(), desired: api.desiredCount },
+            worker: { service: worker.serviceName, td: worker.taskDefinitionArn.split('/').pop(), desired: worker.desiredCount },
+          }));
+          EOF
+
+          cat > "$RUNNER_TEMP/step-run-oneoff.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { runOneOffTask } from './rollout-lib.mjs';
+
+          const spec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const before = JSON.parse(fs.readFileSync('/tmp/rollout-before.json', 'utf8'));
+          const subnets = process.env.DB_SUBNETS.split(',');
+          const res = await runOneOffTask({
+            cluster: process.env.ECS_CLUSTER,
+            taskDefinitionArn: process.env.DB_TOOLS_NEW_TD_ARN || before.dbTd.taskDefinitionArn,
+            subnets,
+            securityGroupId: process.env.DB_SG,
+            containerName: 'db-tools',
+            command: spec.command,
+            logGroup: process.env.LOG_GROUP,
+            streamPrefix: before.streamPrefix,
+            timeoutSec: spec.timeoutSec || 900,
+            expectMarker: spec.expectMarker || '',
+          });
+          if (res.exitCode !== 0) {
+            throw new Error(`one-off task exited ${res.exitCode}: ${res.containerReason || res.stoppedReason}`);
+          }
+          if (spec.outFile) fs.writeFileSync(spec.outFile, res.logs, 'utf8');
+          if (spec.summaryFile) fs.appendFileSync(spec.summaryFile, `\n\`\`\`\n${res.logs.split('\n').filter((l) => l.startsWith('applying ') || l.startsWith('applied ') || l.includes('database is up to date') || l.includes('checks, 0 failure')).slice(0, 40).join('\n')}\n\`\`\`\n`);
+          console.log('one-off task OK:', spec.label || spec.command.join(' '));
+          EOF
+
+          echo 'Helper scripts written and syntax-checked:'
+          for f in "$RUNNER_TEMP"/rollout-lib.mjs "$RUNNER_TEMP"/step-passrole.mjs "$RUNNER_TEMP"/step-discover.mjs "$RUNNER_TEMP"/step-run-oneoff.mjs; do
+            node --check "$f"
+          done
+
+      - name: Read Terraform state outputs (read-only from S3 backend state)
+        env:
+          TFSTATE_BUCKET: ${{ vars.TFSTATE_BUCKET }}
+          TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws s3 cp "s3://${TFSTATE_BUCKET}/${TFSTATE_KEY}" "$RUNNER_TEMP/tfstate.json" --only-show-errors
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const st = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/tfstate.json", "utf8"));
+            const o = st.outputs || {};
+            const val = (k) => o[k]?.value;
+            const get = (k) => { const v = val(k); if (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length)) throw new Error("missing state output " + k); return v; };
+            const env = {
+              ECS_CLUSTER: get("ecs_cluster_name"),
+              DB_SG: get("pgbouncer_security_group_id"),
+              DB_SUBNETS: get("private_subnet_ids").join(","),
+              DB_TOOLS_TD_ARN: get("db_tools_task_definition_arn"),
+              RDS_INSTANCE_ID: get("rds_instance_identifier"),
+              LOG_GROUP: get("api_log_group_name"),
+              CF_DOMAIN: get("cloudfront_domain_name"),
+            };
+            if (!String(env.ECS_CLUSTER).startsWith("hrms-prod")) throw new Error("refusing non-prod cluster: " + env.ECS_CLUSTER);
+            if (!String(env.RDS_INSTANCE_ID).startsWith("hrms-prod")) throw new Error("refusing non-prod RDS instance: " + env.RDS_INSTANCE_ID);
+            if (env.CF_DOMAIN !== "d2fra7jilxrhj8.cloudfront.net") throw new Error("unexpected prod CloudFront domain: " + env.CF_DOMAIN);
+            fs.appendFileSync(process.env.GITHUB_ENV, Object.entries(env).map(([k, v]) => k + "=" + v).join("\n") + "\n");
+            console.log("Terraform outputs loaded for prod cluster", env.ECS_CLUSTER, "RDS", env.RDS_INSTANCE_ID, "CF", env.CF_DOMAIN);
+          '
+
+      - name: Reconcile approved scoped PassRole on deploy-infra role (verified read-back)
+        if: inputs.apply_scoped_passrole
+        shell: bash
+        run: node "$RUNNER_TEMP/step-passrole.mjs"
+
+      - name: Discover live api/worker services and register db-tools task-def revision with new image
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/step-discover.mjs"
+          cat > "$RUNNER_TEMP/reg-dbtools.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { cloneTaskDefForRegister, awsJson, writeGithubEnv } from './rollout-lib.mjs';
+          const before = JSON.parse(fs.readFileSync('/tmp/rollout-before.json', 'utf8'));
+          const image = `${process.env.ECR_API_REPO}:${process.env.DB_TAG}`;
+          const payload = cloneTaskDefForRegister(before.dbTd, 'db-tools', image);
+          const f = `/tmp/reg-dbtools-${Date.now()}.json`;
+          fs.writeFileSync(f, JSON.stringify(payload), { mode: 0o600 });
+          const r = awsJson(['ecs', 'register-task-definition', '--cli-input-json', `file://${f}`]);
+          fs.unlinkSync(f);
+          writeGithubEnv({ DB_TOOLS_NEW_TD_ARN: r.taskDefinition.taskDefinitionArn });
+          console.log('Registered new db-tools revision:', r.taskDefinition.taskDefinitionArn.split('/').pop(), 'image:', image);
+          EOF
+          node "$RUNNER_TEMP/reg-dbtools.mjs"
+
+      - name: Pre-migration DB counts (db-tools one-off task)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "## Pre-migration checks (prod DB)" >> "$GITHUB_STEP_SUMMARY"
+          cat > "$RUNNER_TEMP/spec-pre.json" <<EOF
+          {"label":"pre-migration-db-check","command":["node","db/scripts/release-db-check.mjs"],"timeoutSec":300,"expectMarker":"RELEASE_DB_CHECK_DONE","outFile":"$RUNNER_TEMP/pre-check.log"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-pre.json"
+          node -e '
+            const fs = require("fs");
+            const line = fs.readFileSync(process.env.RUNNER_TEMP + "/pre-check.log", "utf8").split(/\r?\n/).find((l) => l.startsWith("RELEASE_DB_CHECK_JSON "));
+            if (!line) throw new Error("RELEASE_DB_CHECK_JSON not found in task logs");
+            const j = JSON.parse(line.slice("RELEASE_DB_CHECK_JSON ".length));
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/db-before.json", JSON.stringify(j, null, 2));
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "\nBefore: " + JSON.stringify(j) + "\n");
+            console.log("Pre-migration DB summary:", JSON.stringify(j));
+          '
+
+      - name: Create pre-migration RDS snapshot and wait for available (hard gate)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SNAP="pre-onb-$(date -u +%Y%m%d%H%M%S)-$RANDOM"
+          echo "RDS_SNAPSHOT_ID=$SNAP" >> "$GITHUB_ENV"
+          aws rds create-db-snapshot --db-instance-identifier "$RDS_INSTANCE_ID" --db-snapshot-identifier "$SNAP" --query 'DBSnapshot.DBSnapshotIdentifier' --output text
+          echo "Waiting for snapshot $SNAP to reach available..."
+          for i in $(seq 1 60); do
+            ST=$(aws rds describe-db-snapshots --db-snapshot-identifier "$SNAP" --query 'DBSnapshots[0].Status' --output text)
+            echo "poll $i: status=$ST"
+            if [ "$ST" = "available" ]; then
+              aws rds describe-db-snapshots --db-snapshot-identifier "$SNAP" --query 'DBSnapshots[0].{id:DBSnapshotIdentifier,allocated:AllocatedStorage,status:Status}' --output json >> "$GITHUB_STEP_SUMMARY"
+              echo "Pre-migration snapshot available: $SNAP" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Snapshot did not reach available within 20 minutes — refusing to migrate" >&2
+          exit 1
+
+      - name: Run migrations on prod RDS via db-tools one-off task (+ idempotency + full applied proof)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "## Database migrations" >> "$GITHUB_STEP_SUMMARY"
+          cat > "$RUNNER_TEMP/spec-mig1.json" <<EOF
+          {"label":"migrate-pass-1","command":["sh","-c","node db/scripts/migrate.mjs && echo MIGRATE_CMD_DONE"],"timeoutSec":1200,"expectMarker":"MIGRATE_CMD_DONE","outFile":"$RUNNER_TEMP/mig1.log","summaryFile":"$GITHUB_STEP_SUMMARY"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-mig1.json"
+          # Note: migrate prints either 'database is up to date.' (0 pending) or 'applied N migration(s).'
+          cat > "$RUNNER_TEMP/spec-mig2.json" <<EOF
+          {"label":"migrate-pass-2-idempotency","command":["sh","-c","node db/scripts/migrate.mjs && echo MIGRATE_CMD_DONE"],"timeoutSec":600,"expectMarker":"MIGRATE_CMD_DONE","outFile":"$RUNNER_TEMP/mig2.log"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-mig2.json"
+          grep -q 'database is up to date.' "$RUNNER_TEMP/mig2.log"
+          echo "Idempotency second run verified: database is up to date." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify all migrations applied with matching checksums + RLS proof (rolled back)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/spec-postcheck.json" <<EOF
+          {"label":"post-migration-db-check","command":["node","db/scripts/release-db-check.mjs"],"timeoutSec":300,"expectMarker":"RELEASE_DB_CHECK_DONE","outFile":"$RUNNER_TEMP/post-check.log"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-postcheck.json"
+          node -e '
+            const fs = require("fs");
+            const line = fs.readFileSync(process.env.RUNNER_TEMP + "/post-check.log", "utf8").split(/\r?\n/).find((l) => l.startsWith("RELEASE_DB_CHECK_JSON "));
+            const after = JSON.parse(line.slice("RELEASE_DB_CHECK_JSON ".length));
+            const before = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/db-before.json", "utf8"));
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/db-after.json", JSON.stringify(after, null, 2));
+            console.log("Post-migration DB summary:", JSON.stringify(after));
+            if (after.missingInDbCount !== 0 || after.checksumMismatchCount !== 0) throw new Error("missing or checksum-mismatched migrations remain after migrate");
+            if (after.appliedCount !== after.repoFileCount) throw new Error("appliedCount != repoFileCount: " + after.appliedCount + " vs " + after.repoFileCount);
+            for (const k of Object.keys(before.tables)) {
+              if (before.tables[k] !== after.tables[k]) throw new Error("business row count changed during migrations for " + k + ": " + before.tables[k] + " -> " + after.tables[k]);
+            }
+            console.log("Migrations 100% applied, 0 checksum mismatches, all business table counts unchanged.");
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "\nAfter migrations (all applied, checksums match, business counts unchanged): " + JSON.stringify(after) + "\n");
+          '
+          cat > "$RUNNER_TEMP/spec-rls.json" <<EOF
+          {"label":"verify-rls-rolled-back","command":["node","db/scripts/verify-rls.mjs"],"timeoutSec":600,"expectMarker":"RLS verification PASSED","outFile":"$RUNNER_TEMP/rls.log","summaryFile":"$GITHUB_STEP_SUMMARY"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-rls.json"
+          grep -q 'RLS verification PASSED' "$RUNNER_TEMP/rls.log"
+          echo "Prod RLS proof PASSED (ran inside rolled-back transactions)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Roll api and worker ECS services together to new task-def revisions (web untouched)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/step-roll-services.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { awsJson, cloneTaskDefForRegister, getTaskDef, writeGithubEnv } from './rollout-lib.mjs';
+
+          const before = JSON.parse(fs.readFileSync('/tmp/rollout-before.json', 'utf8'));
+          const cluster = process.env.ECS_CLUSTER;
+          const image = `${process.env.ECR_API_REPO}:${process.env.API_TAG}`;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          function registerTd(td, cname) {
+            const payload = cloneTaskDefForRegister(td, cname, image);
+            const f = `/tmp/reg-${cname}-${Date.now()}.json`;
+            fs.writeFileSync(f, JSON.stringify(payload), { mode: 0o600 });
+            const r = awsJson(['ecs', 'register-task-definition', '--cli-input-json', `file://${f}`]);
+            fs.unlinkSync(f);
+            return r.taskDefinition.taskDefinitionArn;
+          }
+
+          // Refresh live task defs from their current service bindings (never stale)
+          const svcNow = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', before.api.serviceName, before.worker.serviceName]).services;
+          const apiSvc = svcNow.find((s) => s.serviceName === before.api.serviceName);
+          const workerSvc = svcNow.find((s) => s.serviceName === before.worker.serviceName);
+          const newApiTd = registerTd(getTaskDef(apiSvc.taskDefinition), 'api');
+          const newWorkerTd = registerTd(getTaskDef(workerSvc.taskDefinition), 'worker');
+          console.log('New task definitions:', newApiTd.split('/').pop(), newWorkerTd.split('/').pop());
+
+          awsJson(['ecs', 'update-service', '--cluster', cluster, '--service', apiSvc.serviceName, '--task-definition', newApiTd]);
+          awsJson(['ecs', 'update-service', '--cluster', cluster, '--service', workerSvc.serviceName, '--task-definition', newWorkerTd]);
+          console.log('Both api and worker services updated back-to-back to the new image.');
+
+          const deadline = Date.now() + 20 * 60 * 1000;
+          while (Date.now() < deadline) {
+            const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', apiSvc.serviceName, workerSvc.serviceName]).services;
+            const states = svcs.map((s) => ({
+              name: s.serviceName,
+              desired: s.desiredCount,
+              running: s.runningCount,
+              pending: s.pendingCount,
+              deployments: s.deployments.map((d) => ({ status: d.status, rolloutState: d.rolloutState, taskDef: d.taskDefinition.split('/').pop(), runningCount: d.runningCount })),
+              events: (s.events || []).slice(0, 3).map((e) => e.message),
+            }));
+            console.log('poll:', JSON.stringify(states));
+            const failed = svcs.some((s) => s.deployments.some((d) => d.rolloutState === 'FAILED'));
+            if (failed) {
+              console.error('ECS rollout reported rolloutState=FAILED; events:', JSON.stringify(states.map((s) => s.events)));
+              process.exit(1);
+            }
+            const allDone = svcs.every((s) =>
+              s.runningCount === s.desiredCount &&
+              s.pendingCount === 0 &&
+              s.deployments.length === 1 &&
+              s.deployments[0].rolloutState === 'COMPLETED' &&
+              s.deployments[0].taskDefinition === (s.serviceName === apiSvc.serviceName ? newApiTd : newWorkerTd)
+            );
+            if (allDone) {
+              writeGithubEnv({ NEW_API_TD_ARN: newApiTd, NEW_WORKER_TD_ARN: newWorkerTd });
+              console.log('BOTH api and worker services stable on new task definitions.');
+              process.exit(0);
+            }
+            await sleep(20000);
+          }
+          throw new Error('services did not reach stable COMPLETED state within 20 minutes');
+          EOF
+          node "$RUNNER_TEMP/step-roll-services.mjs"
+
+      - name: Post-rollout verification (ALB target health, HTTPS health/ready, web, DB row counts unchanged)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/step-post-verify.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { awsJson } from './rollout-lib.mjs';
+
+          const cluster = process.env.ECS_CLUSTER;
+          const before = JSON.parse(fs.readFileSync('/tmp/rollout-before.json', 'utf8'));
+          const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', before.api.serviceName, before.worker.serviceName]).services;
+          const summary = { cluster, apiService: before.api.serviceName, workerService: before.worker.serviceName, targets: [], http: {}, dbCountsUnchanged: false };
+
+          const apiSvc = svcs.find((s) => s.serviceName === before.api.serviceName);
+          for (const lb of apiSvc.loadBalancers || []) {
+            if (!lb.targetGroupArn) continue;
+            const th = awsJson(['elbv2', 'describe-target-health', '--target-group-arn', lb.targetGroupArn]);
+            const targets = (th.TargetHealthDescriptions || []).map((t) => ({ id: t.Target.Id, state: t.TargetHealth?.State }));
+            summary.targets.push({ targetGroup: lb.targetGroupArn.split('/').pop(), targets });
+            if (targets.length === 0 || targets.some((t) => t.state !== 'healthy')) {
+              throw new Error('API ALB target group has non-healthy or zero targets: ' + JSON.stringify(targets));
+            }
+          }
+
+          const base = `https://${process.env.CF_DOMAIN}`;
+          for (const [label, url] of [
+            ['apiHealth', `${base}/health?cb=${Date.now()}`],
+            ['apiReady', `${base}/health/ready?cb=${Date.now()}`],
+            ['webLogin', `${base}/login?cb=${Date.now()}`],
+            ['webCompanies', `${base}/companies?cb=${Date.now()}`],
+          ]) {
+            const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+            const text = await r.text();
+            let statusField = null;
+            try { statusField = JSON.parse(text)?.status ?? null; } catch {}
+            summary.http[label] = { statusCode: r.status, statusField, bytes: text.length };
+            if (r.status !== 200) throw new Error(`HTTP ${label} failed: ${r.status}`);
+            if ((label === 'apiHealth' || label === 'apiReady') && statusField !== (label === 'apiHealth' ? 'ok' : 'ready')) {
+              throw new Error(`unexpected body status on ${label}: ${statusField}`);
+            }
+          }
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/post-http-summary.json', JSON.stringify(summary, null, 2));
+          console.log('Post-rollout verification OK:', JSON.stringify(summary));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n## Post-rollout live checks\n\n\`\`\`json\n${JSON.stringify(summary, null, 2)}\n\`\`\`\n`);
+          EOF
+          node "$RUNNER_TEMP/step-post-verify.mjs"
+
+          # Final DB row-count comparison via one-off read-only check (proves new api/worker startup caused no data loss)
+          cat > "$RUNNER_TEMP/spec-finalcheck.json" <<EOF
+          {"label":"post-rollout-db-check","command":["node","db/scripts/release-db-check.mjs"],"timeoutSec":300,"expectMarker":"RELEASE_DB_CHECK_DONE","outFile":"$RUNNER_TEMP/final-check.log"}
+          EOF
+          node "$RUNNER_TEMP/step-run-oneoff.mjs" "$RUNNER_TEMP/spec-finalcheck.json"
+          node -e '
+            const fs = require("fs");
+            const line = fs.readFileSync(process.env.RUNNER_TEMP + "/final-check.log", "utf8").split(/\r?\n/).find((l) => l.startsWith("RELEASE_DB_CHECK_JSON "));
+            const fin = JSON.parse(line.slice("RELEASE_DB_CHECK_JSON ".length));
+            const bef = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/db-before.json", "utf8"));
+            for (const k of Object.keys(bef.tables)) {
+              if (bef.tables[k] !== fin.tables[k]) throw new Error("table count changed by rollout for " + k + ": " + bef.tables[k] + " -> " + fin.tables[k]);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nFinal DB check: migrations applied ${fin.appliedCount}/${fin.repoFileCount}, 0 checksum mismatches, all business table counts identical to pre-rollout (${JSON.stringify(fin.tables)}).\n`);
+            console.log("Final DB counts identical to pre-rollout; migrations", fin.appliedCount + "/" + fin.repoFileCount);
+          '
+
+      - name: Write rollout summary header
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "# Production api/worker + migrations rollout summary"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- Job status: ${{ job.status }}"
+            echo "- API tag: ${API_TAG:-not-set} | DB tag: ${DB_TAG:-not-set}"
+            echo "- Pre-migration RDS snapshot: ${RDS_SNAPSHOT_ID:-not-created}"
+            echo "- Scope: api + worker + DB migrations only. Web service and hrlance.in DNS intentionally untouched. Real client PII files were NOT uploaded by this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"

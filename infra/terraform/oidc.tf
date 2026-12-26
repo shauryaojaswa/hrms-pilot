@@ -248,16 +248,19 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
         }
       },
       {
-        # Cross-service PassRole from ecs:RegisterTaskDefinition does not carry
-        # aws:ResourceTag in policy context, so StringNotLike above always matched
-        # PassRole and blocked every task definition registration. Explicit tight
-        # grant instead: ONLY this environment's ECS execution and web task roles,
-        # and ONLY when the service principal is ecs-tasks.amazonaws.com.
-        Sid    = "AllowEcsPassRoleOnWebRoles"
+        # Cross-service PassRole from ecs:RegisterTaskDefinition / ecs:RunTask /
+        # ecs:UpdateService does not carry aws:ResourceTag in policy context, so
+        # StringNotLike above always matched PassRole and blocked task definition
+        # registration. Explicit tight grant instead: ONLY this environment's ECS
+        # execution, api-task, worker-task and web-task roles, and ONLY when the
+        # service principal is ecs-tasks.amazonaws.com.
+        Sid    = "AllowEcsPassRoleOnEcsServiceRoles"
         Effect = "Allow"
         Action = ["iam:PassRole"]
         Resource = [
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.name_prefix}-ecs-execution",
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.name_prefix}-api-task",
+          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.name_prefix}-worker-task",
           "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${local.name_prefix}-web-task"
         ]
         Condition = {
