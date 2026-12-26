@@ -478,7 +478,7 @@ export default function CompaniesPage() {
                         const isCurrent = company.tenantId === page.current;
                         const label = company.tenantName || 'Unnamed company';
                         return (
-                          <TR key={company.tenantId} className={isCurrent ? 'bg-[var(--info-bg)]/40' : undefined}>
+                          <TR key={company.tenantId}>
                             <TD className="max-w-[280px]">
                               <div className="flex items-start gap-3">
                                 <span
