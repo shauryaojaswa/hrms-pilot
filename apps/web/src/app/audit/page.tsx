@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { Button } from '@/components/ui/Button';
@@ -128,21 +128,34 @@ export default function AuditPage() {
     return `/v1/audit?${params.toString()}`;
   };
 
-  const load = async (reset = true, cursor?: string | null) => {
+  // Out-of-order guard: an older slow /v1/audit response must NEVER overwrite
+  // the result of a newer filter, clear, or page request. Every list fetch
+  // increments the sequence; only the latest sequence may write state.
+  const loadSeqRef = useRef(0);
+
+  const fetchList = async (query: string, reset: boolean, cursor?: string | null) => {
+    const seq = ++loadSeqRef.current;
     if (reset) { setLoading(true); setError(null); setItems([]); setNextCursor(null); }
     else setLoadingMore(true);
     try {
-      const res: any = await api.get(buildQuery(cursor));
+      const res: any = await api.get(query);
+      if (seq !== loadSeqRef.current) return;
       const newItems = (res?.items ?? []) as Entry[];
       if (reset) setItems(newItems); else setItems((prev) => [...prev, ...newItems]);
       setNextCursor(res?.nextCursor ?? null);
     } catch (e: any) {
+      if (seq !== loadSeqRef.current) return;
       setError(e?.message ?? 'Failed to load audit entries');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
+
+  const load = async (reset = true, cursor?: string | null) =>
+    fetchList(buildQuery(cursor), reset, cursor);
 
   useEffect(() => {
     void load(true);
@@ -159,16 +172,10 @@ export default function AuditPage() {
 
   const clearFilters = () => {
     setEntity(''); setEntityId(''); setActor(''); setAction(''); setFrom(''); setTo('');
-    setLoading(true); setError(null); setItems([]); setNextCursor(null);
     // The state is still the old filters in this closure, so ask for the
-    // unfiltered list directly instead of reading them back.
-    api.get<any>('/v1/audit?limit=50')
-      .then((res) => {
-        setItems((res?.items ?? []) as Entry[]);
-        setNextCursor(res?.nextCursor ?? null);
-      })
-      .catch((e: any) => setError(e?.message ?? 'Failed to load audit entries'))
-      .finally(() => setLoading(false));
+    // unfiltered list directly instead of reading them back (through the same
+    // sequence guard so an in-flight filtered request cannot overwrite it).
+    void fetchList('/v1/audit?limit=50', true);
   };
 
   const runVerify = async () => {
