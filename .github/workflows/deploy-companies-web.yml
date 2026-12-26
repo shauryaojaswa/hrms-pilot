@@ -184,12 +184,21 @@ jobs:
           echo "current web task definition: $CUR_TD"
           aws ecs describe-task-definition --region ap-south-1 --task-definition "$CUR_TD" --query 'taskDefinition' --output json > current-web-td.json
 
+          # Carry current task definition tags into RegisterTaskDefinition so the infra
+          # role's PassRole guard (aws:ResourceTag/Project == "hrms") evaluates to hrms.
+          aws ecs list-tags-for-resource --region ap-south-1 --resource-arn "$CUR_TD" --query 'tags' --output json > current-web-tags.json
+
           jq --arg img "$IMAGE_URI" '
             .containerDefinitions = [ .containerDefinitions[] | if .name == "web" then .image = $img else . end ]
             | {family, taskRoleArn, executionRoleArn, networkMode, containerDefinitions, volumes,
                requiresCompatibilities, cpu, memory, runtimePlatform}
             | with_entries(select(.value != null))
           ' current-web-td.json > new-web-td.json
+
+          jq --slurpfile tags current-web-tags.json '. + {tags: $tags[0]}' new-web-td.json > new-web-td-tagged.json
+          mv new-web-td-tagged.json new-web-td.json
+          PROJ_TAG=$(jq -r '[.tags[]? | select(.key=="Project") | .value][0] // ""' new-web-td.json)
+          test "$PROJ_TAG" = "hrms" || { echo "task definition missing Project=hrms tag for PassRole guard (got: $PROJ_TAG)" >&2; exit 1; }
 
           # Guard: only web image differs between current and new container definitions
           A=$(jq -cS '.containerDefinitions | map(if .name == "web" then .image = "PINNED" else . end)' current-web-td.json)
