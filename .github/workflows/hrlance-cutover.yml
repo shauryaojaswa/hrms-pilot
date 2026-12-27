@@ -401,11 +401,11 @@ jobs:
             }
             const apexTxts = (raw.TXT || []).map((t) => t.Strings).filter(Boolean);
             if (apexTxts.length) {
-              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: apexTxts.map((s) => txtChunksToR53(s)) } });
+              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: apexTxts.map((s) => ({ Value: txtChunksToR53(s) })) } });
             }
             const dkimTxts = (raw.DKIM || []).map((t) => t.Strings).filter(Boolean);
             if (dkimTxts.length) {
-              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: 'google._domainkey.' + DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: dkimTxts.map((s) => txtChunksToR53(s)) } });
+              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: 'google._domainkey.' + DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: dkimTxts.map((s) => ({ Value: txtChunksToR53(s) })) } });
             }
             if (!changes.length) throw new Error('no email records to preserve — refusing empty preserve');
             const batch = { Changes: changes };
