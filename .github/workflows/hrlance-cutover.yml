@@ -543,9 +543,10 @@ jobs:
               return { priority: Number(m[1]), host: m[2] };
             });
             const apexTxtRr = allRr.find((s) => s.Name === DOMAIN + '.' && s.Type === 'TXT');
-            const apexTxtValues = (apexTxtRr?.ResourceRecords || []).map((r) => r.Value);
+            const quoteTxt = (raw) => { const s = String(raw).trim(); return s.startsWith('"') ? s : '"' + s + '"'; };
+            const apexTxtValues = (apexTxtRr?.ResourceRecords || []).map((r) => quoteTxt(r.Value));
             const dkimRr = allRr.find((s) => s.Name === 'google._domainkey.' + DOMAIN + '.' && s.Type === 'TXT');
-            const dkimValues = (dkimRr?.ResourceRecords || []).map((r) => r.Value);
+            const dkimValues = (dkimRr?.ResourceRecords || []).map((r) => quoteTxt(r.Value));
             if (mxList.length !== 5 || apexTxtValues.length < 1 || dkimValues.length < 1) {
               throw new Error('refusing to write email preservation tfvars with missing live records (mx=' + mxList.length + ', txt=' + apexTxtValues.length + ', dkim=' + dkimValues.length + ')');
             }

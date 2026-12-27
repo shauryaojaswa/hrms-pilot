@@ -80,7 +80,7 @@ resource "aws_route53_record" "acm_validation" {
   zone_id = aws_route53_zone.app[0].zone_id
   name    = tolist(aws_acm_certificate.app[0].domain_validation_options)[count.index].resource_record_name
   type    = tolist(aws_acm_certificate.app[0].domain_validation_options)[count.index].resource_record_type
-  ttl     = 60
+  ttl     = 300
   records = [tolist(aws_acm_certificate.app[0].domain_validation_options)[count.index].resource_record_value]
 }
 
@@ -145,7 +145,7 @@ resource "aws_route53_record" "apex_aaaa" {
 }
 
 resource "aws_route53_record" "api_a" {
-  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
+  count   = var.route53_manage_zone ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "api.${var.domain_name}"
   type    = "A"
@@ -158,7 +158,7 @@ resource "aws_route53_record" "api_a" {
 }
 
 resource "aws_route53_record" "api_aaaa" {
-  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
+  count   = var.route53_manage_zone ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "api.${var.domain_name}"
   type    = "AAAA"
@@ -171,7 +171,7 @@ resource "aws_route53_record" "api_aaaa" {
 }
 
 resource "aws_route53_record" "www_a" {
-  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
+  count   = var.route53_manage_zone ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "www.${var.domain_name}"
   type    = "A"
@@ -184,7 +184,7 @@ resource "aws_route53_record" "www_a" {
 }
 
 resource "aws_route53_record" "www_aaaa" {
-  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
+  count   = var.route53_manage_zone ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "www.${var.domain_name}"
   type    = "AAAA"
