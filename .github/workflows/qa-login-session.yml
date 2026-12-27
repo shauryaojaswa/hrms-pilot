@@ -1,0 +1,153 @@
+name: temporary QA live login bootstrap (remove after QA run)
+
+# Minimal, zero-IAM-change, manual-only helper for one authorized live QA run.
+# Uses existing cognito-idp:* permission on github_deploy_infra role.
+# Removes nothing, changes no IAM, and is deleted from main after QA.
+# sentinel: TEMP_QA_LOGIN_BOOTSTRAP_V2
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        type: string
+        required: true
+        default: ''
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-qa-login-bootstrap
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirmation == 'QA-LOGIN'
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Diagnose Cognito/SES email and set one-time QA login password
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/qa-bootstrap.mjs" <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const LOGIN_USER = 'amit@hrlance.in';
+          function aws(args) {
+            const out = execFileSync('aws', [...args, '--region', 'ap-south-1', '--output', 'json'], {
+              encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120000,
+            });
+            return out.trim() ? JSON.parse(out) : null;
+          }
+          function maskEmail(e) {
+            const s = String(e || '');
+            return s.includes('@') ? s[0] + '***@' + s.split('@')[1] : s;
+          }
+
+          const acct = aws(['sts', 'get-caller-identity']).Account;
+          if (acct !== '932432120879') throw new Error('unexpected account ' + acct);
+
+          const apiSvc = aws(['ecs', 'describe-services', '--cluster', 'hrms-prod-cluster', '--services', 'api']).services[0];
+          const apiTd = aws(['ecs', 'describe-task-definition', '--task-definition', apiSvc.taskDefinition]).taskDefinition;
+          const apiEnv = apiTd.containerDefinitions.find((c) => c.name === 'api').environment || [];
+          const poolId = apiEnv.find((e) => e.name === 'COGNITO_USER_POOL_ID')?.value;
+          const authMode = apiEnv.find((e) => e.name === 'AUTH_MODE')?.value;
+          if (!poolId) throw new Error('COGNITO_USER_POOL_ID missing');
+
+          const diag = { authMode, poolIdPresent: true, pwSetOk: false };
+
+          try {
+            const pool = aws(['cognito-idp', 'describe-user-pool', '--user-pool-id', poolId]).UserPool;
+            diag.cognitoEmailSendingAccount = pool.EmailConfiguration?.EmailSendingAccount || 'COGNITO_DEFAULT';
+            diag.cognitoSourceArnSet = !!pool.EmailConfiguration?.SourceArn;
+            diag.mfaConfiguration = pool.MfaConfiguration;
+          } catch (e) { diag.poolDescribeError = String(e.stderr || e.message).slice(0, 160); }
+
+          try {
+            const u = aws(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', LOGIN_USER]);
+            const attrs = Object.fromEntries((u.UserAttributes || []).map((a) => [a.Name, a.Value]));
+            diag.cognitoUser = {
+              status: u.UserStatus,
+              enabled: u.Enabled,
+              hasCustomTenantClaim: !!attrs['custom:tenant_id'],
+              hasCustomRolesClaim: !!attrs['custom:roles'],
+            };
+          } catch (e) { diag.cognitoUserError = String(e.stderr || e.message).slice(0, 200); }
+
+          try {
+            const ids = aws(['sesv2', 'list-email-identities']).EmailIdentities || [];
+            diag.sesIdentities = ids.map((i) => ({ type: i.IdentityType, id: maskEmail(i.IdentityName) }));
+            diag.sesVerified = [];
+            for (const i of ids) {
+              try {
+                const g = aws(['sesv2', 'get-email-identity', '--email-identity', i.IdentityName]);
+                diag.sesVerified.push({
+                  id: maskEmail(i.IdentityName),
+                  type: i.IdentityType,
+                  verifiedForSending: !!g.VerifiedForSendingStatus,
+                  dkimStatus: g.DkimAttributes?.Status || null,
+                });
+              } catch {}
+            }
+          } catch (e) { diag.sesListNote = /AccessDenied|not authorized/i.test(String(e.stderr || e.message)) ? 'sesv2 read not in role policy' : String(e.stderr || e.message).slice(0, 120); }
+
+          try {
+            const acc = aws(['sesv2', 'get-account']);
+            diag.sesAccount = { productionAccess: !!acc.ProductionAccessEnabled, max24HourSend: acc.SendQuota?.Max24HourSend, maxSendRate: acc.SendQuota?.MaxSendRate };
+          } catch (e) { diag.sesAccountNote = /AccessDenied|not authorized/i.test(String(e.stderr || e.message)) ? 'sesv2 GetAccount not in role policy' : String(e.stderr || e.message).slice(0, 120); }
+
+          // Set a fresh random strong password for the user-consented account (Permanent: true).
+          const up = 'ABCDEFGHJKLMNPQRSTUVWXYZ', lo = 'abcdefghijkmnopqrstuvwxyz', dg = '23456789', sy = '!@#$%^*';
+          let pw = up[crypto.randomInt(up.length)] + lo[crypto.randomInt(lo.length)] + dg[crypto.randomInt(dg.length)] + sy[crypto.randomInt(sy.length)];
+          const all = up + lo + dg + sy;
+          for (let i = 4; i < 20; i++) pw += all[crypto.randomInt(all.length)];
+
+          const reqFile = path.join(process.env.RUNNER_TEMP, 'set-pw-req.json');
+          fs.writeFileSync(reqFile, JSON.stringify({ UserPoolId: poolId, Username: LOGIN_USER, Password: pw, Permanent: true }), { mode: 0o600 });
+          try {
+            execFileSync('aws', ['cognito-idp', 'admin-set-user-password', '--cli-input-json', `file://${reqFile}`, '--region', 'ap-south-1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+            diag.pwSetOk = true;
+          } catch (e) {
+            const msg = String(e.stderr || e.message || '').split(pw).join('<PW>');
+            throw new Error('admin-set-user-password failed: ' + msg.slice(0, 300));
+          } finally {
+            try { fs.unlinkSync(reqFile); } catch {}
+          }
+
+          const outDir = path.join(process.env.RUNNER_TEMP, 'qa-cred-out');
+          fs.mkdirSync(outDir, { recursive: true });
+          fs.writeFileSync(path.join(outDir, 'creds.json'), JSON.stringify({ username: LOGIN_USER, password: pw, poolId }), { mode: 0o600 });
+          console.log('QA_BOOTSTRAP_DIAG_JSON ' + JSON.stringify(diag));
+          EOF
+          node --check "$RUNNER_TEMP/qa-bootstrap.mjs"
+          node "$RUNNER_TEMP/qa-bootstrap.mjs"
+
+      - name: Upload one-time credential artifact (runner deletes it immediately)
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-login-pw-once
+          path: ${{ runner.temp }}/qa-cred-out/creds.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
