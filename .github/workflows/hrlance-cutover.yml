@@ -160,14 +160,14 @@ jobs:
               {
                 Sid: 'AllowTerraformPlanRefreshReadsRegional',
                 Effect: 'Allow',
-                Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'application-autoscaling:DescribeScalableTargets', 'application-autoscaling:DescribeScalingPolicies', 'ses:GetConfigurationSet', 'ses:ListTagsForResource', 'sqs:GetQueueAttributes', 'sqs:ListQueueTags'],
+                Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'application-autoscaling:DescribeScalableTargets', 'application-autoscaling:DescribeScalingPolicies', 'application-autoscaling:ListTagsForResource', 'cloudwatch:ListTagsForResource', 'ec2:DescribeTags', 'ecr:ListTagsForResource', 'ecs:ListTagsForResource', 'elasticloadbalancing:DescribeTags', 'kms:DescribeKey', 'kms:ListResourceTags', 'logs:ListTagsForResource', 'logs:ListTagsLogGroup', 'rds:ListTagsForResource', 's3:GetBucketTagging', 'secretsmanager:DescribeSecret', 'secretsmanager:ListTagsForResource', 'servicediscovery:ListTagsForResource', 'ses:GetConfigurationSet', 'ses:GetConfigurationSetEventDestinations', 'ses:ListTagsForResource', 'sns:ListTagsForResource', 'sqs:GetQueueAttributes', 'sqs:ListQueueTags', 'wafv2:ListTagsForResource'],
                 Resource: '*',
                 Condition: { StringEquals: { 'aws:RequestedRegion': 'ap-south-1' } },
               },
               {
                 Sid: 'AllowTerraformPlanRefreshReadsGlobal',
                 Effect: 'Allow',
-                Action: ['cloudfront:DescribeFunction', 'cloudfront:GetFunction', 'cloudfront:ListTagsForResource', 'route53:GetChange', 'route53:GetHostedZone', 'route53:ListResourceRecordSets'],
+                Action: ['cloudfront:DescribeFunction', 'cloudfront:GetFunction', 'cloudfront:ListTagsForResource', 'route53:GetChange', 'route53:GetHostedZone', 'route53:ListResourceRecordSets', 'route53:ListTagsForResource'],
                 Resource: '*',
               },
             ];

@@ -330,10 +330,28 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
           "acm:ListTagsForCertificate",
           "application-autoscaling:DescribeScalableTargets",
           "application-autoscaling:DescribeScalingPolicies",
+          "application-autoscaling:ListTagsForResource",
+          "cloudwatch:ListTagsForResource",
+          "ec2:DescribeTags",
+          "ecr:ListTagsForResource",
+          "ecs:ListTagsForResource",
+          "elasticloadbalancing:DescribeTags",
+          "kms:DescribeKey",
+          "kms:ListResourceTags",
+          "logs:ListTagsForResource",
+          "logs:ListTagsLogGroup",
+          "rds:ListTagsForResource",
+          "s3:GetBucketTagging",
+          "secretsmanager:DescribeSecret",
+          "secretsmanager:ListTagsForResource",
+          "servicediscovery:ListTagsForResource",
           "ses:GetConfigurationSet",
+          "ses:GetConfigurationSetEventDestinations",
           "ses:ListTagsForResource",
+          "sns:ListTagsForResource",
           "sqs:GetQueueAttributes",
-          "sqs:ListQueueTags"
+          "sqs:ListQueueTags",
+          "wafv2:ListTagsForResource"
         ]
         Resource = "*"
         Condition = {
@@ -351,7 +369,8 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
           "cloudfront:ListTagsForResource",
           "route53:GetChange",
           "route53:GetHostedZone",
-          "route53:ListResourceRecordSets"
+          "route53:ListResourceRecordSets",
+          "route53:ListTagsForResource"
         ]
         Resource = "*"
       },
