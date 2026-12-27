@@ -50,16 +50,16 @@ export function UserMenu() {
   };
 
   return (
-    <div className="relative">
+    <div className="relative min-w-0 shrink">
       <button
         type="button"
         aria-expanded={open}
         aria-label={`Your account: ${name}`}
         onClick={() => setOpen((value) => !value)}
-        className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+        className="flex max-w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
       >
-        <UserIcon aria-hidden className="h-4 w-4 text-[var(--muted)]" strokeWidth={1.75} />
-        <span className="max-w-[10rem] truncate">{name}</span>
+        <UserIcon aria-hidden className="h-4 w-4 shrink-0 text-[var(--muted)]" strokeWidth={1.75} />
+        <span className="max-w-[5.5rem] min-w-0 truncate sm:max-w-[10rem]">{name}</span>
       </button>
       {open ? (
         <div className="absolute right-0 z-40 mt-1 w-64 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg">

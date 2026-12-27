@@ -253,6 +253,20 @@ resource "aws_wafv2_web_acl" "app" {
       managed_rule_group_statement {
         name        = "AWSManagedRulesCommonRuleSet"
         vendor_name = "AWS"
+
+        # The API intentionally accepts 2 MB JSON and 20 MB Excel/CSV uploads
+        # (apps/api/src/main.ts body-parser limits). The CommonRuleSet default
+        # SizeRestrictions_BODY cap is 8 KiB, which silently 403s real employee
+        # and salary workbooks at the ALB before they reach the API. Lift ONLY
+        # body size here; app-level body limits still apply, and all other
+        # CommonRuleSet protections (SQLi, XSS, RFI, header/URI/query size, etc.)
+        # plus the per-IP rate-limit rule below stay in force.
+        rule_action_overrides {
+          name = "SizeRestrictions_BODY"
+          action_to_use {
+            allow {}
+          }
+        }
       }
     }
 
