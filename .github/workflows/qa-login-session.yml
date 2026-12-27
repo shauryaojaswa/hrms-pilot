@@ -315,6 +315,15 @@ jobs:
                 deleted.push(u.Username);
               }
               console.log('QA_ORPHAN_USERS_CLEANED ' + JSON.stringify({ totalCognitoUsersListed: totalListed, found: orphans.length, deletedCount: deleted.length }));
+              // Primary-store check on specific known leftover username from run 5 (avoids ListUsers index lag)
+              const knownLeftover = 'qa-operator-40b8eb9ef3a4@hrlance.in';
+              let knownStatus = 'already_absent';
+              try {
+                awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', knownLeftover]);
+                awsJson(['cognito-idp', 'admin-delete-user'], { UserPoolId: poolId, Username: knownLeftover });
+                knownStatus = 'deleted_now';
+              } catch (e) { if (!/UserNotFoundException/.test(String(e.message))) throw e; }
+              console.log('QA_KNOWN_LEFTOVER_CHECK ' + knownStatus);
               console.log('QA_DIAG_DONE_OK');
             }
 
