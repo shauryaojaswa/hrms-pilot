@@ -14,6 +14,7 @@ on:
         options:
           - provision
           - cleanup
+          - diagnose
       confirmation:
         type: string
         required: true
@@ -223,6 +224,70 @@ jobs:
           }
 
           async function main() {
+            if (ACTION === 'diagnose') {
+              // 1. Recent one-off tasks started by our QA workflow
+              const lt = awsJson(['ecs', 'list-tasks', '--cluster', 'hrms-prod-cluster', '--started-by', 'qa-operator-temp-workflow']);
+              const arns = lt.taskArns || [];
+              if (arns.length) {
+                const dt = awsJson(['ecs', 'describe-tasks', '--cluster', 'hrms-prod-cluster', '--tasks', ...arns.slice(0, 5)]);
+                for (const t of (dt.tasks || [])) {
+                  console.log('QA_DIAG_TASK ' + JSON.stringify({
+                    taskId: t.taskArn.split('/').pop(),
+                    lastStatus: t.lastStatus,
+                    stopCode: t.stopCode,
+                    stoppedReason: t.stoppedReason,
+                    containers: (t.containers || []).map((c) => ({ name: c.name, exitCode: c.exitCode ?? null, reason: c.reason || null })),
+                    attachments: (t.attachments || []).map((a) => ({ type: a.type, status: a.status })),
+                  }));
+                }
+                if ((dt.failures || []).length) console.log('QA_DIAG_TASK_FAILURES ' + JSON.stringify(dt.failures));
+              } else {
+                console.log('QA_DIAG_NO_TASKS_FOUND');
+              }
+
+              // 2. db-tools task definition image & whether ECR has that tag
+              const infra = loadDbInfra();
+              const dbTd = awsJson(['ecs', 'describe-task-definition', '--task-definition', infra.dbTdArn]).taskDefinition;
+              const dbCont = dbTd.containerDefinitions.find((c) => c.name === 'db-tools');
+              const img = dbCont?.image || '';
+              const tag = img.includes(':') ? img.split(':').pop() : 'latest';
+              let imageExists = null;
+              try { awsJson(['ecr', 'describe-images', '--repository-name', 'hrms-prod-api', '--image-ids', `imageTag=${tag}`]); imageExists = true; }
+              catch (e) { imageExists = /ImageNotFoundException/.test(String(e.message)) ? false : String(e.message).slice(0, 100); }
+              console.log('QA_DIAG_IMAGE ' + JSON.stringify({ image: img, ecrTagExists: imageExists, logConfig: dbCont?.logConfiguration?.options }));
+
+              // 3. Any recent db-tools log streams
+              try {
+                const ls = awsJson(['logs', 'describe-log-streams', '--log-group-name', dbCont.logConfiguration.options['awslogs-group'], '--log-stream-name-prefix', 'db-tools/db-tools/', '--order-by', 'LastEventTime', '--descending', '--limit', '3']);
+                for (const s of (ls.logStreams || [])) {
+                  const ev = awsJson(['logs', 'get-log-events', '--log-group-name', dbCont.logConfiguration.options['awslogs-group'], '--log-stream-name', s.logStreamName, '--limit', '20', '--start-from-head']);
+                  const msgs = (ev.events || []).map((e) => e.message.replace(/postgres(ql)?:\/\/\S+/g, '<PG_URL>').slice(0, 300));
+                  console.log('QA_DIAG_LOGSTREAM ' + JSON.stringify({ stream: s.logStreamName, count: msgs.length, msgs }));
+                }
+                if (!(ls.logStreams || []).length) console.log('QA_DIAG_NO_LOG_STREAMS');
+              } catch (e) { console.log('QA_DIAG_LOGSTREAM_ERR ' + String(e.message).slice(0, 150)); }
+
+              // 4. Clean up orphan qa-operator-* Cognito users created by failed provision attempts (paginate all)
+              const orphans = [];
+              let pToken = undefined;
+              let totalListed = 0;
+              do {
+                const args = ['cognito-idp', 'list-users', '--user-pool-id', poolId, '--limit', '60'];
+                if (pToken) args.push('--pagination-token', pToken);
+                const r = awsJson(args);
+                totalListed += (r.Users || []).length;
+                for (const u of (r.Users || [])) if (String(u.Username || '').startsWith('qa-operator-')) orphans.push(u);
+                pToken = r.PaginationToken;
+              } while (pToken);
+              const deleted = [];
+              for (const u of orphans) {
+                awsJson(['cognito-idp', 'admin-delete-user'], { UserPoolId: poolId, Username: u.Username });
+                deleted.push(u.Username);
+              }
+              console.log('QA_ORPHAN_USERS_CLEANED ' + JSON.stringify({ totalCognitoUsersListed: totalListed, found: orphans.length, deletedCount: deleted.length }));
+              console.log('QA_DIAG_DONE_OK');
+            }
+
             if (ACTION === 'provision') {
               // Read-only snapshot of existing Cognito users (counts + domains only, never full emails)
               let cognitoUsersSummary = [];
