@@ -18,6 +18,7 @@ on:
           - cloudfront-attach
           - switch-app-origins
           - sync-domain-state
+          - ensure-plan-iam
           - go-live
           - status
       confirmation:
@@ -128,7 +129,7 @@ jobs:
             if (!polName) throw new Error('could not identify deploy-infra inline policy: ' + JSON.stringify(policyNames));
             const parseDoc = (raw) => (raw && typeof raw === 'object' ? raw : JSON.parse(raw.trim().startsWith('{') ? raw : decodeURIComponent(raw)));
             const beforeDoc = parseDoc(awsJson(['iam', 'get-role-policy', '--role-name', ROLE_NAME, '--policy-name', polName], { region: 'ap-south-1' }).PolicyDocument);
-            const cutSids = new Set(['AllowHrlanceCutoverAcmUsEast1', 'AllowHrlanceCutoverCloudFront', 'AllowHrlanceCutoverRoute53', 'AllowHrlanceCutoverS3Cors']);
+            const cutSids = new Set(['AllowHrlanceCutoverAcmUsEast1', 'AllowHrlanceCutoverCloudFront', 'AllowHrlanceCutoverRoute53', 'AllowHrlanceCutoverS3Cors', 'AllowTerraformPlanRefreshReadsRegional', 'AllowTerraformPlanRefreshReadsGlobal']);
             const keep = (beforeDoc.Statement || []).filter((s) => !cutSids.has(s.Sid));
             const newStmts = [
               {
@@ -155,6 +156,19 @@ jobs:
                 Effect: 'Allow',
                 Action: ['s3:GetBucketCORS', 's3:PutBucketCORS'],
                 Resource: `arn:aws:s3:::hrms-prod-documents-${acct}`,
+              },
+              {
+                Sid: 'AllowTerraformPlanRefreshReadsRegional',
+                Effect: 'Allow',
+                Action: ['acm:DescribeCertificate', 'acm:ListTagsForCertificate', 'application-autoscaling:DescribeScalableTargets', 'application-autoscaling:DescribeScalingPolicies', 'ses:GetConfigurationSet', 'ses:ListTagsForResource', 'sqs:GetQueueAttributes', 'sqs:ListQueueTags'],
+                Resource: '*',
+                Condition: { StringEquals: { 'aws:RequestedRegion': 'ap-south-1' } },
+              },
+              {
+                Sid: 'AllowTerraformPlanRefreshReadsGlobal',
+                Effect: 'Allow',
+                Action: ['cloudfront:DescribeFunction', 'cloudfront:GetFunction', 'cloudfront:ListTagsForResource', 'route53:GetChange', 'route53:GetHostedZone', 'route53:ListResourceRecordSets'],
+                Resource: '*',
               },
             ];
             const nextDoc = structuredClone(beforeDoc);
@@ -571,6 +585,8 @@ jobs:
             } else if (ACTION === 'sync-domain-state') {
               await ensureIamPermissions();
               await syncDomainState();
+            } else if (ACTION === 'ensure-plan-iam') {
+              await ensureIamPermissions();
             } else if (ACTION === 'go-live') {
               await goLive();
             } else if (ACTION === 'status') {

@@ -323,6 +323,39 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
         Resource = "arn:aws:s3:::${local.name_prefix}-documents-${data.aws_caller_identity.current.account_id}"
       },
       {
+        Sid    = "AllowTerraformPlanRefreshReadsRegional"
+        Effect = "Allow"
+        Action = [
+          "acm:DescribeCertificate",
+          "acm:ListTagsForCertificate",
+          "application-autoscaling:DescribeScalableTargets",
+          "application-autoscaling:DescribeScalingPolicies",
+          "ses:GetConfigurationSet",
+          "ses:ListTagsForResource",
+          "sqs:GetQueueAttributes",
+          "sqs:ListQueueTags"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "ap-south-1"
+          }
+        }
+      },
+      {
+        Sid    = "AllowTerraformPlanRefreshReadsGlobal"
+        Effect = "Allow"
+        Action = [
+          "cloudfront:DescribeFunction",
+          "cloudfront:GetFunction",
+          "cloudfront:ListTagsForResource",
+          "route53:GetChange",
+          "route53:GetHostedZone",
+          "route53:ListResourceRecordSets"
+        ]
+        Resource = "*"
+      },
+      {
         # A role or policy created by this stack must carry the project's tags,
         # or it is not part of this stack and this role may not create it.
         # `aws:RequestTag` is the tag being sent with the request.
