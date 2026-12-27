@@ -270,6 +270,50 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
         }
       },
       {
+        # Scoped permissions for hrlance.in domain hosting cutover: ACM certificates
+        # only in us-east-1 (CloudFront requirement), Get/Update only on this stack's
+        # CloudFront distribution, and Route53 DNS management for delegation/aliases.
+        Sid    = "AllowHrlanceCutoverAcmUsEast1"
+        Effect = "Allow"
+        Action = [
+          "acm:RequestCertificate",
+          "acm:DescribeCertificate",
+          "acm:GetCertificate",
+          "acm:ListCertificates",
+          "acm:ListTagsForCertificate"
+        ]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "aws:RequestedRegion" = "us-east-1"
+          }
+        }
+      },
+      {
+        Sid    = "AllowHrlanceCutoverCloudFront"
+        Effect = "Allow"
+        Action = [
+          "cloudfront:GetDistribution",
+          "cloudfront:GetDistributionConfig",
+          "cloudfront:UpdateDistribution"
+        ]
+        Resource = "arn:aws:cloudfront::${data.aws_caller_identity.current.account_id}:distribution/E257KF1C23Z21P"
+      },
+      {
+        Sid    = "AllowHrlanceCutoverRoute53"
+        Effect = "Allow"
+        Action = [
+          "route53:ListHostedZones",
+          "route53:ListHostedZonesByName",
+          "route53:CreateHostedZone",
+          "route53:GetHostedZone",
+          "route53:ChangeResourceRecordSets",
+          "route53:ListResourceRecordSets",
+          "route53:GetChange"
+        ]
+        Resource = "*"
+      },
+      {
         # A role or policy created by this stack must carry the project's tags,
         # or it is not part of this stack and this role may not create it.
         # `aws:RequestTag` is the tag being sent with the request.

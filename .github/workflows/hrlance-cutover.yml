@@ -1,0 +1,429 @@
+name: hrlance.in cutover (Route53 + ACM us-east-1 + CloudFront)
+
+# Gated, idempotent cutover steps for hosting hrlance.in on the live stack.
+# Manual workflow_dispatch on main inside the production environment only.
+# sentinel: HRLANCE_CUTOVER_WORKFLOW_V2
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Cutover step to run (idempotent)'
+        type: choice
+        required: true
+        options:
+          - ensure-zone-and-cert
+          - route53-alias
+          - cloudfront-attach
+          - switch-app-origins
+          - go-live
+          - status
+      confirmation:
+        description: 'Type HRLANCE to confirm'
+        type: string
+        required: true
+        default: ''
+      web_image_tag:
+        description: 'Immutable tag in hrms-prod-web for switch-app-origins / go-live'
+        type: string
+        required: false
+        default: 'bce195db4306c797b34df90097d88600833d931a'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: hrlance-cutover
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  cutover:
+    name: Cutover step (${{ inputs.action }})
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirmation == 'HRLANCE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: production
+    steps:
+      - name: Configure AWS credentials (OIDC, prod infra role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run cutover action
+        shell: bash
+        env:
+          CUTOVER_ACTION: ${{ inputs.action }}
+          WEB_IMAGE_TAG: ${{ inputs.web_image_tag }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/cutover.mjs" <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+
+          const REGION = 'us-east-1';
+          const DOMAIN = 'hrlance.in';
+          const CF_DIST_ID = 'E257KF1C23Z21P';
+          const ROLE_NAME = 'hrms-prod-github-deploy-infra';
+          const ACTION = process.env.CUTOVER_ACTION;
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          function awsJson(args, opts = {}) {
+            const full = ['--region', opts.region || REGION, '--output', 'json', ...args];
+            const out = execFileSync('aws', full, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 180000 });
+            return out.trim() ? JSON.parse(out) : null;
+          }
+          function awsText(args, opts = {}) {
+            const full = ['--region', opts.region || REGION, '--output', 'text', ...args];
+            return execFileSync('aws', full, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 180000 }).trim();
+          }
+          async function withRetry(label, fn, tries = 8) {
+            let last;
+            for (let i = 0; i < tries; i++) {
+              try { return fn(); } catch (e) {
+                last = e;
+                const msg = String(e.message || '') + String(e.stderr || '');
+                if (!/AccessDenied|AccessDeniedException|not authorized|An error occurred/i.test(msg) || i === tries - 1) throw e;
+                if (!/AccessDenied|not authorized/i.test(msg)) throw e;
+                console.log(`${label}: IAM propagation wait, retry ${i + 1}/${tries} in 10s`);
+                await sleep(10000);
+              }
+            }
+            throw last;
+          }
+          function writeJsonTmp(obj) {
+            const p = `/tmp/cutover-${Date.now()}-${Math.floor(Math.random() * 1e5)}.json`;
+            fs.writeFileSync(p, JSON.stringify(obj), { mode: 0o600 });
+            return p;
+          }
+          function summary(text) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + '\n');
+          }
+
+          const acct = awsJson(['sts', 'get-caller-identity'], { region: 'ap-south-1' }).Account;
+          if (acct !== '932432120879') throw new Error('wrong AWS account: ' + acct);
+
+          async function ensureIamPermissions() {
+            const policyNames = awsJson(['iam', 'list-role-policies', '--role-name', ROLE_NAME], { region: 'ap-south-1' }).PolicyNames || [];
+            const polName = policyNames.includes(ROLE_NAME) ? ROLE_NAME : (policyNames.length === 1 ? policyNames[0] : null);
+            if (!polName) throw new Error('could not identify deploy-infra inline policy: ' + JSON.stringify(policyNames));
+            const parseDoc = (raw) => (raw && typeof raw === 'object' ? raw : JSON.parse(raw.trim().startsWith('{') ? raw : decodeURIComponent(raw)));
+            const beforeDoc = parseDoc(awsJson(['iam', 'get-role-policy', '--role-name', ROLE_NAME, '--policy-name', polName], { region: 'ap-south-1' }).PolicyDocument);
+            const cutSids = new Set(['AllowHrlanceCutoverAcmUsEast1', 'AllowHrlanceCutoverCloudFront', 'AllowHrlanceCutoverRoute53']);
+            const keep = (beforeDoc.Statement || []).filter((s) => !cutSids.has(s.Sid));
+            const newStmts = [
+              {
+                Sid: 'AllowHrlanceCutoverAcmUsEast1',
+                Effect: 'Allow',
+                Action: ['acm:RequestCertificate', 'acm:DescribeCertificate', 'acm:GetCertificate', 'acm:ListCertificates', 'acm:ListTagsForCertificate'],
+                Resource: '*',
+                Condition: { StringEquals: { 'aws:RequestedRegion': 'us-east-1' } },
+              },
+              {
+                Sid: 'AllowHrlanceCutoverCloudFront',
+                Effect: 'Allow',
+                Action: ['cloudfront:GetDistribution', 'cloudfront:GetDistributionConfig', 'cloudfront:UpdateDistribution'],
+                Resource: `arn:aws:cloudfront::${acct}:distribution/${CF_DIST_ID}`,
+              },
+              {
+                Sid: 'AllowHrlanceCutoverRoute53',
+                Effect: 'Allow',
+                Action: ['route53:ListHostedZones', 'route53:ListHostedZonesByName', 'route53:CreateHostedZone', 'route53:GetHostedZone', 'route53:ChangeResourceRecordSets', 'route53:ListResourceRecordSets', 'route53:GetChange'],
+                Resource: '*',
+              },
+            ];
+            const nextDoc = structuredClone(beforeDoc);
+            nextDoc.Statement = [...keep, ...newStmts];
+            const f = writeJsonTmp(nextDoc);
+            execFileSync('aws', ['iam', 'put-role-policy', '--role-name', ROLE_NAME, '--policy-name', polName, '--policy-document', `file://${f}`, '--region', 'ap-south-1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+            fs.unlinkSync(f);
+            const afterDoc = parseDoc(awsJson(['iam', 'get-role-policy', '--role-name', ROLE_NAME, '--policy-name', polName], { region: 'ap-south-1' }).PolicyDocument);
+            const sortBySid = (arr) => [...arr].sort((a, b) => String(a.Sid || '').localeCompare(String(b.Sid || '')));
+            const afterNonCut = (afterDoc.Statement || []).filter((s) => !cutSids.has(s.Sid));
+            if (JSON.stringify(sortBySid(afterNonCut)) !== JSON.stringify(sortBySid(keep))) throw new Error('non-cutover IAM statements changed');
+            console.log('IAM cutover permissions verified live (ACM us-east-1 only, exact CloudFront distribution, Route53 DNS).');
+            await sleep(10000);
+          }
+
+          async function findHostedZone() {
+            const r = await withRetry('list zones', () => awsJson(['route53', 'list-hosted-zones-by-name', '--dns-name', DOMAIN + '.', '--max-items', '10']));
+            const zs = (r.HostedZones || []).filter((z) => z.Name === DOMAIN + '.' && !(z.Config && z.Config.PrivateZone));
+            return zs.length ? zs[0] : null;
+          }
+
+          async function ensureHostedZone() {
+            let z = await findHostedZone();
+            if (!z) {
+              console.log('No public Route53 hosted zone for hrlance.in — creating one...');
+              const r = await withRetry('create zone', () => awsJson(['route53', 'create-hosted-zone', '--name', DOMAIN + '.', '--caller-reference', `hrlance-cutover-${Date.now()}`]));
+              z = r.HostedZone;
+            }
+            const desc = await withRetry('get zone', () => awsJson(['route53', 'get-hosted-zone', '--id', z.Id]));
+            const zoneId = String(z.Id).split('/').pop();
+            const nameServers = desc.DelegationSet?.NameServers || z.DelegationSet?.NameServers || [];
+            return { zoneId, nameServers: [...nameServers].sort() };
+          }
+
+          function upsertRecord(zoneId, rrSet) {
+            const batch = { Changes: [{ Action: 'UPSERT', ResourceRecordSet: rrSet }] };
+            const f = writeJsonTmp(batch);
+            const r = awsJson(['route53', 'change-resource-record-sets', '--hosted-zone-id', zoneId, '--change-batch', `file://${f}`]);
+            fs.unlinkSync(f);
+            return r.ChangeInfo?.Id || '';
+          }
+
+          async function ensureCertAndValidation(zoneId) {
+            const list = await withRetry('list certs', () => awsJson(['acm', 'list-certificates', '--certificate-statuses', 'PENDING_VALIDATION', 'ISSUED', '--max-items', '100']));
+            const candidates = (list.CertificateSummaryList || []).filter((c) => c.DomainName === DOMAIN);
+            let certArn = null;
+            let best = null;
+            for (const c of candidates) {
+              const d = awsJson(['acm', 'describe-certificate', '--certificate-arn', c.CertificateArn]).Certificate;
+              if (d.Status === 'ISSUED') { best = d; break; }
+              if (d.Status === 'PENDING_VALIDATION' && !best) best = d;
+            }
+            if (best) {
+              certArn = best.CertificateArn;
+              console.log('Reusing existing ACM certificate in us-east-1 with status', best.Status);
+            } else {
+              const r = await withRetry('request cert', () => awsJson(['acm', 'request-certificate', '--domain-name', DOMAIN, '--validation-method', 'DNS']));
+              certArn = r.CertificateArn;
+              console.log('Requested new ACM certificate in us-east-1');
+            }
+            let d = null;
+            for (let i = 0; i < 25; i++) {
+              d = awsJson(['acm', 'describe-certificate', '--certificate-arn', certArn]).Certificate;
+              if (d.Status === 'ISSUED' || (Array.isArray(d.DomainValidationOptions) && d.DomainValidationOptions.some((v) => v.ResourceRecord))) break;
+              await sleep(3000);
+            }
+            let vr = null;
+            if (d.Status !== 'ISSUED') {
+              const dvo = (d.DomainValidationOptions || []).find((v) => v.DomainName === DOMAIN) || d.DomainValidationOptions?.[0];
+              vr = dvo?.ResourceRecord || null;
+              if (!vr) throw new Error('ACM cert has no DNS validation record yet: status=' + d.Status);
+              upsertRecord(zoneId, { Name: vr.Name, Type: 'CNAME', TTL: 300, ResourceRecords: [{ Value: vr.Value }] });
+              console.log('Upserted ACM validation CNAME in Route53 at zone', zoneId);
+            }
+            return { certArn, certStatus: d.Status, validationRecordName: vr ? vr.Name : null, validationRecordValue: vr ? vr.Value : null };
+          }
+
+          async function ensureZoneAndCert() {
+            const zone = await ensureHostedZone();
+            const cert = await ensureCertAndValidation(zone.zoneId);
+            const out = { zoneId: zone.zoneId, nameServers: zone.nameServers, ...cert, validationInRoute53: cert.certStatus === 'ISSUED' || !!cert.validationRecordName };
+            console.log('CUTOVER_JSON ' + JSON.stringify(out));
+            summary('### Route53 zone & ACM certificate ready\n\n```json\n' + JSON.stringify(out, null, 2) + '\n```\n');
+          }
+
+          function route53Alias() {
+            const listR = awsJson(['route53', 'list-hosted-zones-by-name', '--dns-name', DOMAIN + '.', '--max-items', '10']);
+            const z = (listR.HostedZones || []).find((x) => x.Name === DOMAIN + '.' && !(x.Config && x.Config.PrivateZone));
+            if (!z) throw new Error('hosted zone missing for ' + DOMAIN);
+            const zoneId = String(z.Id).split('/').pop();
+            const dist = awsJson(['cloudfront', 'get-distribution', '--id', CF_DIST_ID]).Distribution;
+            const domain = dist.DomainName;
+            if (!domain || !domain.endsWith('.cloudfront.net')) throw new Error('unexpected cloudfront domain: ' + domain);
+            const cfDomain = domain + '.';
+            upsertRecord(zoneId, { Name: DOMAIN + '.', Type: 'A', AliasTarget: { HostedZoneId: 'Z2FDTNDATAQYW2', DNSName: cfDomain, EvaluateTargetHealth: false } });
+            const cfg = awsJson(['cloudfront', 'get-distribution-config', '--id', CF_DIST_ID]).DistributionConfig;
+            if (cfg.IsIPV6Enabled !== false) {
+              upsertRecord(zoneId, { Name: DOMAIN + '.', Type: 'AAAA', AliasTarget: { HostedZoneId: 'Z2FDTNDATAQYW2', DNSName: cfDomain, EvaluateTargetHealth: false } });
+            }
+            console.log('ROUTE53_ALIAS_JSON ' + JSON.stringify({ zoneId, cloudfrontDomain: domain, aliasUpserted: true }));
+          }
+
+          function findIssuedCertArn() {
+            const list = awsJson(['acm', 'list-certificates', '--certificate-statuses', 'ISSUED', '--max-items', '100']);
+            const cands = (list.CertificateSummaryList || []).filter((c) => c.DomainName === DOMAIN);
+            for (const c of cands) {
+              const d = awsJson(['acm', 'describe-certificate', '--certificate-arn', c.CertificateArn]).Certificate;
+              if (d.Status === 'ISSUED') return d.CertificateArn;
+            }
+            return null;
+          }
+
+          async function waitCertIssued(maxMin) {
+            const deadline = Date.now() + maxMin * 60 * 1000;
+            while (Date.now() < deadline) {
+              const arn = findIssuedCertArn();
+              if (arn) return arn;
+              console.log('ACM cert for hrlance.in not ISSUED yet — polling in 30s...');
+              await sleep(30000);
+            }
+            throw new Error('ACM cert did not reach ISSUED within ' + maxMin + ' minutes');
+          }
+
+          function cloudfrontAttach(certArn) {
+            const got = awsJson(['cloudfront', 'get-distribution-config', '--id', CF_DIST_ID]);
+            const dc = got.DistributionConfig;
+            const eTag = got.ETag;
+            const existingAliases = (dc.Aliases?.Items || []).filter(Boolean);
+            const aliases = [...new Set([...existingAliases, DOMAIN])];
+            dc.Aliases = { Quantity: aliases.length, Items: aliases };
+            dc.ViewerCertificate = {
+              CloudFrontDefaultCertificate: false,
+              ACMCertificateArn: certArn,
+              SSLSupportMethod: 'sni-only',
+              MinimumProtocolVersion: 'TLSv1.2_2021',
+              CertificateSource: 'acm',
+            };
+            const f = writeJsonTmp(dc);
+            const out = execFileSync('aws', ['cloudfront', 'update-distribution', '--id', CF_DIST_ID, '--if-match', eTag, '--distribution-config', `file://${f}`, '--region', 'us-east-1', '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 180000 });
+            fs.unlinkSync(f);
+            const parsed = JSON.parse(out);
+            console.log('CLOUDFRONT_UPDATE_JSON ' + JSON.stringify({ status: parsed.Distribution?.Status, id: parsed.Distribution?.Id, aliases: parsed.Distribution?.DistributionConfig?.Aliases }));
+          }
+
+          async function waitCloudFrontDeployed(maxMin) {
+            const deadline = Date.now() + maxMin * 60 * 1000;
+            while (Date.now() < deadline) {
+              const dist = awsJson(['cloudfront', 'get-distribution', '--id', CF_DIST_ID]).Distribution;
+              console.log('CloudFront status:', dist.Status);
+              if (dist.Status === 'Deployed') return;
+              await sleep(20000);
+            }
+            throw new Error('CloudFront did not reach Deployed in time');
+          }
+
+          async function switchAppOrigins() {
+            const NEW_ORIGIN = 'https://' + DOMAIN;
+            const apiSvc = awsJson(['ecs', 'describe-services', '--cluster', 'hrms-prod-cluster', '--services', 'api'], { region: 'ap-south-1' }).services[0];
+            const apiTd0 = awsJson(['ecs', 'describe-task-definition', '--task-definition', apiSvc.taskDefinition], { region: 'ap-south-1' }).taskDefinition;
+            const envArr = apiTd0.containerDefinitions.find((c) => c.name === 'api').environment || [];
+            const upId = envArr.find((e) => e.name === 'COGNITO_USER_POOL_ID')?.value;
+            const clientId = envArr.find((e) => e.name === 'COGNITO_CLIENT_ID')?.value;
+
+            if (upId && clientId) {
+              const allowed = new Set(['ClientName','RefreshTokenValidity','AccessTokenValidity','IdTokenValidity','TokenValidityUnits','ReadAttributes','WriteAttributes','ExplicitAuthFlows','SupportedIdentityProviders','CallbackURLs','LogoutURLs','DefaultRedirectURI','AllowedOAuthFlows','AllowedOAuthScopes','AllowedOAuthFlowsUserPoolClient','AnalyticsConfiguration','PreventUserExistenceErrors','EnableTokenRevocation','EnablePropagateAdditionalUserContextData','AuthSessionValidity','RefreshTokenRotation','PublishSecretsInAWSSecretsManager']);
+              const cur = awsJson(['cognito-idp', 'describe-user-pool-client', '--user-pool-id', upId, '--client-id', clientId], { region: 'ap-south-1' }).UserPoolClient;
+              const callbacks = [...new Set([...(cur.CallbackURLs || []), NEW_ORIGIN + '/v1/auth/callback'])];
+              const payload = { UserPoolId: upId, ClientId: clientId, CallbackURLs: callbacks };
+              for (const [k, v] of Object.entries(cur)) if (allowed.has(k) && k !== 'CallbackURLs' && v !== undefined) payload[k] = v;
+              const pf = writeJsonTmp(payload);
+              execFileSync('aws', ['cognito-idp', 'update-user-pool-client', '--cli-input-json', `file://${pf}`, '--region', 'ap-south-1'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+              fs.unlinkSync(pf);
+              console.log('Cognito callback URLs updated (count=' + callbacks.length + ')');
+            }
+
+            const cluster = 'hrms-prod-cluster';
+            const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'web'], { region: 'ap-south-1' }).services;
+            const webRepoUri = awsText(['ecr', 'describe-repositories', '--repository-names', 'hrms-prod-web', '--query', 'repositories[0].repositoryUri', '--output', 'text'], { region: 'ap-south-1' });
+            const webImage = webRepoUri + ':' + process.env.WEB_IMAGE_TAG;
+            const validKeys = ['family','taskRoleArn','executionRoleArn','networkMode','containerDefinitions','volumes','placementConstraints','requiresCompatibilities','cpu','memory','pidMode','ipcMode','proxyConfiguration','inferenceAccelerators','ephemeralStorage','runtimePlatform'];
+            const updated = {};
+            for (const s of svcs) {
+              const td = awsJson(['ecs', 'describe-task-definition', '--task-definition', s.taskDefinition], { region: 'ap-south-1' }).taskDefinition;
+              const payload = {};
+              for (const k of validKeys) if (td[k] !== undefined && td[k] !== null) payload[k] = td[k];
+              if (s.serviceName === 'web') {
+                payload.containerDefinitions = payload.containerDefinitions.map((c) => c.name === 'web' ? { ...c, image: webImage } : c);
+              } else if (s.serviceName === 'api') {
+                payload.containerDefinitions = payload.containerDefinitions.map((c) => {
+                  if (c.name !== 'api') return c;
+                  const e = (c.environment || []).filter((x) => !['API_PUBLIC_URL', 'WEB_APP_URL', 'COGNITO_REDIRECT_URI', 'CORS_ORIGINS'].includes(x.name));
+                  e.push({ name: 'API_PUBLIC_URL', value: NEW_ORIGIN }, { name: 'WEB_APP_URL', value: NEW_ORIGIN }, { name: 'COGNITO_REDIRECT_URI', value: NEW_ORIGIN + '/v1/auth/callback' }, { name: 'CORS_ORIGINS', value: NEW_ORIGIN });
+                  return { ...c, environment: e };
+                });
+              }
+              const f = writeJsonTmp(payload);
+              const reg = awsJson(['ecs', 'register-task-definition', '--cli-input-json', `file://${f}`], { region: 'ap-south-1' });
+              fs.unlinkSync(f);
+              updated[s.serviceName] = reg.taskDefinition.taskDefinitionArn;
+              awsJson(['ecs', 'update-service', '--cluster', cluster, '--service', s.serviceName, '--task-definition', reg.taskDefinition.taskDefinitionArn], { region: 'ap-south-1' });
+              console.log(`Updated ${s.serviceName} service -> ${reg.taskDefinition.taskDefinitionArn.split('/').pop()}`);
+            }
+
+            const deadline = Date.now() + 15 * 60 * 1000;
+            let stable = false;
+            while (Date.now() < deadline) {
+              const cur = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'web'], { region: 'ap-south-1' }).services;
+              if (cur.some((s) => s.deployments.some((d) => d.rolloutState === 'FAILED'))) throw new Error('ECS rollout FAILED');
+              stable = cur.every((s) => s.runningCount === s.desiredCount && s.pendingCount === 0 && s.deployments.length === 1 && s.deployments[0].taskDefinition === updated[s.serviceName] && s.deployments[0].rolloutState === 'COMPLETED');
+              if (stable) break;
+              await sleep(15000);
+            }
+            if (!stable) throw new Error('api/web services did not stabilize after origin switch');
+
+            for (let attempt = 0; attempt < 15; attempt++) {
+              try {
+                const r1 = await fetch(NEW_ORIGIN + '/health', { signal: AbortSignal.timeout(20000) });
+                const r2 = await fetch(NEW_ORIGIN + '/health/ready', { signal: AbortSignal.timeout(20000) });
+                const r3 = await fetch(NEW_ORIGIN + '/login', { signal: AbortSignal.timeout(20000) });
+                if (r1.status === 200 && r2.status === 200 && r3.status === 200) {
+                  summary('### hrlance.in LIVE\n- https://hrlance.in/health 200, /health/ready 200, /login 200\n- web image: ' + webImage + '\n');
+                  console.log('HRLANCE_LIVE_VERIFIED_OK');
+                  return;
+                }
+                console.log(`hrlance.in checks ${r1.status}/${r2.status}/${r3.status} — retry ${attempt + 1}`);
+              } catch (e) {
+                console.log('hrlance.in fetch retry:', String(e.message).slice(0, 120));
+              }
+              await sleep(15000);
+            }
+            throw new Error('hrlance.in did not return 200 on /health, /health/ready, /login after switch');
+          }
+
+          async function status() {
+            const out = {};
+            try {
+              const z = await findHostedZone();
+              if (z) {
+                const desc = awsJson(['route53', 'get-hosted-zone', '--id', z.Id]);
+                out.zone = { zoneId: String(z.Id).split('/').pop(), nameServers: (desc.DelegationSet?.NameServers || []).sort() };
+              } else out.zone = null;
+            } catch (e) { out.zoneError = String(e.message).slice(0, 200); }
+            try {
+              const list = awsJson(['acm', 'list-certificates', '--max-items', '100']);
+              const cands = (list.CertificateSummaryList || []).filter((c) => c.DomainName === DOMAIN);
+              out.certs = cands.map((c) => awsJson(['acm', 'describe-certificate', '--certificate-arn', c.CertificateArn]).Certificate).map((d) => ({ arn: d.CertificateArn, status: d.Status, validation: (d.DomainValidationOptions || []).map((v) => ({ status: v.ValidationStatus, record: v.ResourceRecord || null })) }));
+            } catch (e) { out.certError = String(e.message).slice(0, 200); }
+            try {
+              const dist = awsJson(['cloudfront', 'get-distribution', '--id', CF_DIST_ID]).Distribution;
+              out.cloudfront = { status: dist.Status, domainName: dist.DomainName, aliases: dist.Aliases, viewerCert: dist.ViewerCertificate?.ACMCertificateArn || 'default' };
+            } catch (e) { out.cfError = String(e.message).slice(0, 200); }
+            console.log('STATUS_JSON ' + JSON.stringify(out));
+          }
+
+          async function goLive() {
+            const certArn = await waitCertIssued(30);
+            route53Alias();
+            cloudfrontAttach(certArn);
+            await waitCloudFrontDeployed(30);
+            await switchAppOrigins();
+          }
+
+          async function main() {
+            if (ACTION === 'ensure-zone-and-cert') {
+              await ensureIamPermissions();
+              await ensureZoneAndCert();
+            } else if (ACTION === 'route53-alias') {
+              route53Alias();
+            } else if (ACTION === 'cloudfront-attach') {
+              const arn = findIssuedCertArn();
+              if (!arn) throw new Error('ACM cert for hrlance.in is not ISSUED yet');
+              cloudfrontAttach(arn);
+            } else if (ACTION === 'switch-app-origins') {
+              await switchAppOrigins();
+            } else if (ACTION === 'go-live') {
+              await goLive();
+            } else if (ACTION === 'status') {
+              await status();
+            } else {
+              throw new Error('unknown action ' + ACTION);
+            }
+          }
+
+          main().catch((e) => { console.error('CUTOVER FAILED:', e.stack || e); process.exit(1); });
+          EOF
+          node --check "$RUNNER_TEMP/cutover.mjs"
+          node "$RUNNER_TEMP/cutover.mjs"
