@@ -261,11 +261,12 @@ resource "aws_wafv2_web_acl" "app" {
         # body size here; app-level body limits still apply, and all other
         # CommonRuleSet protections (SQLi, XSS, RFI, header/URI/query size, etc.)
         # plus the per-IP rate-limit rule below stay in force.
-        rule_action_overrides {
-          name = "SizeRestrictions_BODY"
+        rule_action_override {
           action_to_use {
             allow {}
           }
+
+          name = "SizeRestrictions_BODY"
         }
       }
     }
