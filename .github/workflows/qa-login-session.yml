@@ -92,7 +92,7 @@ jobs:
             if (obj !== undefined) {
               const f = path.join(process.env.RUNNER_TEMP, `aws-in-${Date.now()}-${Math.floor(Math.random() * 1e6)}.json`);
               fs.writeFileSync(f, JSON.stringify(obj), { mode: 0o600 });
-              try { return awsJsonRaw(['--cli-input-json', `file://${f}`, ...args]); }
+              try { return awsJsonRaw([...args, '--cli-input-json', `file://${f}`]); }
               finally { try { fs.unlinkSync(f); } catch {} }
             }
             return awsJsonRaw(args);
