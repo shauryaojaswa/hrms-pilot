@@ -170,16 +170,20 @@ jobs:
                   try { pg = require('pg'); } catch {}
                 }
                 if (!pg) throw new Error('pg module not found in db-tools image');
-                const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+                const PgMod = pg.Client ? pg : (pg.default || pg);
+                const client = new PgMod.Client({ connectionString: process.env.DATABASE_URL });
                 await client.connect();
                 try {
                   ${scriptBody}
                 } finally { await client.end(); }
               })().catch((e) => { console.error('DB_SCRIPT_ERR ' + String(e && e.message || e).slice(0, 300)); process.exit(1); });
             `;
+            const liveApiImage = apiTd.containerDefinitions.find((c) => c.name === 'api').image;
+            if (!liveApiImage) throw new Error('live api image URI missing');
             const overrides = {
               containerOverrides: [{
                 name: 'db-tools',
+                image: liveApiImage,
                 command: ['node', '-e', wrapped],
                 environment: Object.entries(envPairs || {}).map(([name, value]) => ({ name, value: String(value) })),
               }],
@@ -216,7 +220,8 @@ jobs:
                 // Never echo connection strings if present
                 const safeLogs = logs.replace(/postgres(ql)?:\/\/\S+/g, '<PG_URL>');
                 console.log(safeLogs.slice(-3000));
-                if (c.exitCode !== 0) throw new Error(`${label} db script exited ${c.exitCode}`);
+                console.log(label + ' task meta: exitCode=' + c.exitCode + ' stoppedReason=' + String(t.stoppedReason || '').slice(0, 200) + ' containerReason=' + String(c.reason || '').slice(0, 200));
+                if (c.exitCode !== 0) throw new Error(`${label} db script exited ${c.exitCode} (${String(t.stoppedReason || '').slice(0, 160)})`);
                 return safeLogs;
               }
             }
