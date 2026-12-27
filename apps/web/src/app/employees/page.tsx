@@ -330,7 +330,7 @@ export default function EmployeesPage() {
         title="Employees"
         subtitle={data ? `${data.total} employee${data.total === 1 ? '' : 's'}` : 'Employee master'}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               onClick={() => void activateAllDrafts()}
