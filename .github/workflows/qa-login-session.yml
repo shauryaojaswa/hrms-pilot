@@ -83,6 +83,10 @@ jobs:
           import path from 'node:path';
 
           const ACTION = process.env.OPS_ACTION;
+          const QA_SUB = process.env.QA_SUB || '';
+          const QA_OPERATOR_ID = process.env.QA_OPERATOR_ID || '';
+          const QA_TENANT_ID = process.env.QA_TENANT_ID || '';
+          const QA_USERNAME = process.env.QA_USERNAME || '';
           const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
 
@@ -99,8 +103,13 @@ jobs:
             return awsJsonRaw(args);
           }
           function awsJsonRaw(args) {
-            const out = execFileSync('aws', [...args, '--region', 'ap-south-1', '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
-            return out.trim() ? JSON.parse(out) : null;
+            try {
+              const out = execFileSync('aws', [...args, '--region', 'ap-south-1', '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120000 });
+              return out.trim() ? JSON.parse(out) : null;
+            } catch (e) {
+              const err = new Error(String(e.message || '').split('\n')[0].slice(0, 120) + ' | stderr: ' + String(e.stderr || '').slice(0, 300));
+              throw err;
+            }
           }
           function genPw(len = 20) {
             const up = 'ABCDEFGHJKLMNPQRSTUVWXYZ', lo = 'abcdefghijkmnopqrstuvwxyz', dg = '23456789', sy = '!@#$%^*';
@@ -439,6 +448,40 @@ jobs:
               catch (e) { cognitoGone = /UserNotFoundException/.test(String(e.message)); }
               console.log('QA_COGNITO_USER_DELETED ' + cognitoGone);
               if (!cognitoGone) throw new Error('Cognito QA user still present after delete');
+
+              // Final sweep: remove any leftovers from earlier failed attempts, verify ZERO QA traces remain
+              const sweepLogs = await runDbScript('sweep-any-qa-operators', `
+                const s = await client.query("SELECT count(*)::int AS c FROM platform_operators WHERE display_name = 'QA Autonomous Operator (Temporary)'");
+                await client.query("DELETE FROM operator_tenant_access WHERE operator_id IN (SELECT id FROM platform_operators WHERE display_name = 'QA Autonomous Operator (Temporary)')");
+                await client.query("DELETE FROM platform_operators WHERE display_name = 'QA Autonomous Operator (Temporary)'");
+                const after = await client.query("SELECT count(*)::int AS c FROM platform_operators WHERE display_name = 'QA Autonomous Operator (Temporary)'");
+                console.log('QA_OPERATOR_SWEEP_JSON ' + JSON.stringify({ foundBeforeSweep: s.rows[0].c, remainingAfterSweep: after.rows[0].c }));
+                console.log('__QA_DB_DONE__');
+              `, {});
+              const sm = sweepLogs.match(/QA_OPERATOR_SWEEP_JSON (\{.*\})/);
+              console.log('SWEEP_RESULT_PARSED ' + (sm ? sm[1] : 'missing'));
+              if (!sm || JSON.parse(sm[1]).remainingAfterSweep !== 0) throw new Error('QA operator rows remain after sweep');
+
+              // Sweep any qa-operator-* Cognito users (from all pages) and verify 0 remain
+              async function findQaCognitoUsers() {
+                const list = [];
+                let pToken;
+                do {
+                  const args = ['cognito-idp', 'list-users', '--user-pool-id', poolId, '--limit', '60'];
+                  if (pToken) args.push('--pagination-token', pToken);
+                  const r = awsJson(args);
+                  for (const u of (r.Users || [])) if (String(u.Username || '').startsWith('qa-operator-')) list.push(u.Username);
+                  pToken = r.PaginationToken;
+                } while (pToken);
+                return list;
+              }
+              const leftover = await findQaCognitoUsers();
+              for (const uname of leftover) {
+                awsJson(['cognito-idp', 'admin-delete-user'], { UserPoolId: poolId, Username: uname });
+              }
+              const stillThere = await findQaCognitoUsers();
+              console.log('QA_FINAL_SWEEP_COGNITO_JSON ' + JSON.stringify({ sweptExtra: leftover.length, remainingQaCognitoUsers: stillThere.length }));
+              if (stillThere.length !== 0) throw new Error('QA Cognito users remain after sweep');
               console.log('QA_CLEANUP_VERIFIED_OK');
             }
           }
