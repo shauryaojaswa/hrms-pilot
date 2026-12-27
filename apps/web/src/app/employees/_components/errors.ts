@@ -6,6 +6,10 @@ import { ApiError } from '@/lib/api';
  */
 export function errorMessage(error: unknown, fallback = 'Something went wrong.'): string {
   if (error instanceof ApiError) {
+    if (error.status === 403) {
+      const detail = error.message && !/^request failed/.test(error.message) ? ` (${error.message})` : '';
+      return `You do not have permission to perform this action${detail}. Nothing was changed.`;
+    }
     if (error.status >= 500) {
       const generic = !error.message || error.message === `request failed (${error.status})`;
       return generic

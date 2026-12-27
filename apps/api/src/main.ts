@@ -26,11 +26,16 @@ async function bootstrap(): Promise<void> {
   // sign-in paths, which have no verified identity to key on; every other
   // route is limited in the tenant guard, after the identity is verified.
   app.use(rateLimitMiddleware(app.get(RateLimitService)));
+  // Never advertise the framework on API responses (web disables poweredByHeader too).
+  (app.getHttpAdapter().getInstance() as { disable: (key: string) => void }).disable('x-powered-by');
   // A payroll response must never be cached by the browser: a cached answer
   // (a "304 Not Modified" with no body) leaves the page empty, and the
-  // journeys - and the people - see nothing.
+  // journeys - and the people - see nothing. HSTS and nosniff mirror the web
+  // app's baseline headers on API responses too.
   app.use((_req: unknown, res: { setHeader: (k: string, v: string) => void }, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     next();
   });
   app.use(express.json({ limit: '2mb' }));

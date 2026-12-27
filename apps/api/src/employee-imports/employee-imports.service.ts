@@ -319,6 +319,7 @@ export class EmployeeImportsService {
         }
       }
       const seen = new Set<string>();
+      const issueKeys = new Set(issues.map((i) => `${i.code}|${i.sheet}|${i.row}|${i.column}`));
       const firstCreateByUan = new Set<string>();
       const firstCreateByPan = new Set<string>();
 
@@ -370,6 +371,12 @@ export class EmployeeImportsService {
             } else if (row.pan && outRow.outcome === 'CREATE') {
               firstCreateByPan.add(row.pan);
             }
+          }
+          // Surface parser row issues (DATE_AMBIGUOUS, EMAIL_INVALID, etc.)
+          // to the operator - labels and descriptions only, no cell values.
+          for (const ri of row.issues) {
+            const k = `${ri.code}|${ri.sheet}|${ri.row}|${ri.column}`;
+            if (!issueKeys.has(k)) { issueKeys.add(k); issues.push(ri); }
           }
           staged.push(outRow);
           if (result.aadhaarIssue) issues.push(result.aadhaarIssue);
@@ -891,6 +898,46 @@ export class EmployeeImportsService {
         [context.tenantId, importId],
       );
 
+      // Write-time batch guard (O(N) once per commit, under the same per-tenant
+      // advisory lock used by EmployeesService.create/patch): even if another
+      // employee was created after preview/resolve, commit must never create
+      // two employees sharing a UAN or PAN.
+      {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`uan-pan:${context.tenantId}`]);
+        const createOnly = rows.rows.filter((r) => r.outcome === 'CREATE');
+        if (createOnly.some((r) => r.data?.uan || r.data?.pan)) {
+          const uanSeen = new Set<string>();
+          const panSeen = new Set<string>();
+          for (const r of createOnly) {
+            const uan = r.data?.uan ? decryptIdentifierSafe(r.data.uan) : null;
+            const pan = r.data?.pan ? decryptIdentifierSafe(r.data.pan) : null;
+            if (uan) {
+              if (uanSeen.has(uan)) {
+                throw new BadRequestException({ statusCode: 400, code: 'DUPLICATE_UAN_CANNOT_CREATE_TWO_MEMBERS', message: 'Two CREATE rows in this batch share the same UAN.' });
+              }
+              uanSeen.add(uan);
+            }
+            if (pan) {
+              if (panSeen.has(pan)) {
+                throw new BadRequestException({ statusCode: 400, code: 'DUPLICATE_PAN_CANNOT_CREATE_TWO_MEMBERS', message: 'Two CREATE rows in this batch share the same PAN.' });
+              }
+              panSeen.add(pan);
+            }
+          }
+          const directory = await this.existingDirectory(client, context.tenantId);
+          for (const itemUan of uanSeen) {
+            if (directory.byUan.has(itemUan)) {
+              throw new BadRequestException({ statusCode: 400, code: 'DUPLICATE_UAN_CANNOT_CREATE_TWO_MEMBERS', message: 'UAN in this batch is already used by an employee of this tenant.' });
+            }
+          }
+          for (const itemPan of panSeen) {
+            if (directory.byPan.has(itemPan)) {
+              throw new BadRequestException({ statusCode: 400, code: 'DUPLICATE_PAN_CANNOT_CREATE_TWO_MEMBERS', message: 'PAN in this batch is already used by an employee of this tenant.' });
+            }
+          }
+        }
+      }
+
       const summary = { create: 0, created: 0, update: 0, updated: 0, unchanged: 0, needsDecision: 0, rejected: 0, failed: 0 };
       const failures: Array<{ sheet: string; row: number; reason: string }> = [];
 
@@ -1164,6 +1211,53 @@ export class EmployeeImportsService {
         }
       }
 
+      // Post-resolution validation across ALL final CREATE rows of this batch:
+      // 1) no two final CREATE rows share a UAN or PAN;
+      // 2) no final CREATE row carries a UAN or PAN that already belongs to an
+      //    existing employee of this tenant.
+      // Any throw rolls back the row updates above inside this transaction.
+      {
+        const createRows = await client.query<{ data: any }>(
+          `SELECT data FROM employee_import_rows
+            WHERE tenant_id = $1 AND batch_id = $2 AND outcome = 'CREATE'`,
+          [context.tenantId, importId],
+        );
+        const panUse = new Map<string, number>();
+        const items: Array<{ uan: string | null; pan: string | null }> = [];
+        for (const cr of createRows.rows) {
+          const uan = cr.data?.uan ? decryptIdentifierSafe(cr.data.uan) : null;
+          const pan = cr.data?.pan ? decryptIdentifierSafe(cr.data.pan) : null;
+          items.push({ uan, pan });
+          if (pan) panUse.set(pan, (panUse.get(pan) ?? 0) + 1);
+        }
+        if ([...panUse.values()].some((n) => n > 1)) {
+          throw new BadRequestException({
+            statusCode: 400,
+            code: 'DUPLICATE_PAN_CANNOT_CREATE_TWO_MEMBERS',
+            message: 'Two rows resolved to create would share the same PAN — link or skip one of them instead.',
+          });
+        }
+        if (items.some((x) => x.uan || x.pan)) {
+          const directory = await this.existingDirectory(client, context.tenantId);
+          for (const item of items) {
+            if (item.uan && directory.byUan.has(item.uan)) {
+              throw new BadRequestException({
+                statusCode: 400,
+                code: 'DUPLICATE_UAN_CANNOT_CREATE_TWO_MEMBERS',
+                message: 'UAN is already used by an employee of this tenant — link to that employee or skip this row instead of creating two members with one UAN.',
+              });
+            }
+            if (item.pan && directory.byPan.has(item.pan)) {
+              throw new BadRequestException({
+                statusCode: 400,
+                code: 'DUPLICATE_PAN_CANNOT_CREATE_TWO_MEMBERS',
+                message: 'PAN is already used by an employee of this tenant — link to that employee or skip this row instead of creating two employees with one PAN.',
+              });
+            }
+          }
+        }
+      }
+
       const allRows = await client.query<{ outcome: string }>(
         `SELECT outcome FROM employee_import_rows WHERE tenant_id = $1 AND batch_id = $2`,
         [context.tenantId, importId],
@@ -1339,7 +1433,7 @@ export class EmployeeImportsService {
   ): Promise<{ filename: string; content: Buffer }> {
     requireUuid(importId, 'import id');
     return this.db.withTenant(context.tenantId, async (client) => {
-      const batch = await client.query(`SELECT id FROM employee_import_batches WHERE tenant_id = $1 AND id = $2`, [
+      const batch = await client.query(`SELECT id, issues FROM employee_import_batches WHERE tenant_id = $1 AND id = $2`, [
         context.tenantId,
         importId,
       ]);
@@ -1361,7 +1455,17 @@ export class EmployeeImportsService {
         [context.tenantId, importId],
       );
 
-      const header = ['Sheet', 'Row', 'Employee code', 'Name', 'Outcome', 'Reason', 'Employee id'];
+      const codesByRow = new Map<string, string[]>();
+      const batchIssues = Array.isArray((batch.rows[0] as any).issues) ? (batch.rows[0] as any).issues : [];
+      for (const iss of batchIssues) {
+        if (iss && typeof iss.code === 'string' && typeof iss.sheet === 'string' && typeof iss.row === 'number') {
+          const k = `${iss.sheet}\u0000${iss.row}`;
+          const arr = codesByRow.get(k) ?? [];
+          if (!arr.includes(iss.code)) arr.push(iss.code);
+          codesByRow.set(k, arr);
+        }
+      }
+      const header = ['Sheet', 'Row', 'Employee code', 'Name', 'Outcome', 'Reason', 'Employee id', 'Issues'];
       const body = rows.rows.map((row) => [
         safeCell(row.sheet_name),
         row.sheet_row,
@@ -1370,6 +1474,7 @@ export class EmployeeImportsService {
         row.outcome,
         safeCell(row.reason),
         row.employee_id ?? '',
+        safeCell((codesByRow.get(`${row.sheet_name}\u0000${row.sheet_row}`) ?? []).join(', ')),
       ]);
       const content = await writeXlsxFile([header, ...body], {
         sheet: kind === 'rows' ? 'Rows' : 'Rejected',

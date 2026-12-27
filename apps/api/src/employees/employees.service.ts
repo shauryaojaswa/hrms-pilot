@@ -49,6 +49,14 @@ export class EmployeesService {
     const status = q?.status;
     const locationId = q?.locationId;
     const pan = (q?.pan ?? '').toString().trim();
+    const panMissingRaw = q?.panMissing;
+    let panMissing: string | null = null;
+    if (panMissingRaw !== undefined && panMissingRaw !== null && panMissingRaw !== '') {
+      if (panMissingRaw !== 'true' && panMissingRaw !== 'false') {
+        throw new ValidationError('panMissing filter must be true or false');
+      }
+      panMissing = panMissingRaw;
+    }
     const page = Math.max(1, Number(q?.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(q?.pageSize) || 50));
     const offset = (page - 1) * pageSize;
@@ -86,6 +94,10 @@ export class EmployeesService {
       if (locationId) {
         params.push(locationId);
         where += ` AND e.location_id=$${params.length}`;
+      }
+      if (panMissing !== null) {
+        params.push(panMissing);
+        where += ` AND coalesce(e.statutory_flags->>'panMissing', 'false') = $${params.length}`;
       }
       if (customFilter) {
         const keyIndex = params.length + 1;
@@ -186,6 +198,45 @@ export class EmployeesService {
   }
 
   /**
+   * Write-time uniqueness for non-null UAN and PAN within one tenant.
+   * Identifier columns store randomized ciphertext, so equality is verified
+   * after decryption inside the caller's transaction. A transaction-scoped
+   * advisory lock (re-entrant within the same session) serializes concurrent
+   * UAN/PAN writes for this tenant so two parallel requests cannot both pass.
+   */
+  private async assertIdentifiersUniqueOnWrite(
+    c: pg.PoolClient,
+    tenantId: string,
+    uanPlain: string | null,
+    panPlain: string | null,
+    excludeEmployeeId?: string | null,
+  ): Promise<void> {
+    if (!uanPlain && !panPlain) return;
+    await c.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`uan-pan:${tenantId}`]);
+    const uan = uanPlain ? String(uanPlain).trim() : null;
+    const pan = panPlain ? normalizePan(String(panPlain)) : null;
+    const rows = await c.query<{ id: string; uan: string | null; pan: string | null }>(
+      `SELECT id, uan, pan FROM employees WHERE tenant_id = $1 AND (uan IS NOT NULL OR pan IS NOT NULL)`,
+      [tenantId],
+    );
+    for (const r of rows.rows) {
+      if (excludeEmployeeId && r.id === excludeEmployeeId) continue;
+      if (uan && r.uan) {
+        const existingUan = decryptIdentifierSafe(r.uan);
+        if (existingUan && existingUan === uan) {
+          throw new ValidationError('DUPLICATE_UAN: UAN is already used by another employee of this tenant');
+        }
+      }
+      if (pan && r.pan) {
+        const existingPan = decryptIdentifierSafe(r.pan);
+        if (existingPan && normalizePan(existingPan) === pan) {
+          throw new ValidationError('DUPLICATE_PAN: PAN is already used by another employee of this tenant');
+        }
+      }
+    }
+  }
+
+  /**
    * Create one employee.
    *
    * `existing` lets a caller that already holds a tenant transaction (the
@@ -219,6 +270,17 @@ export class EmployeesService {
         }
       }
       this.validateEmployee(body, true);
+      // Write-time UAN/PAN uniqueness for manual creates. Import commit enforces
+      // the identical rule once per batch under the same advisory lock so a
+      // multi-hundred-row import stays O(N), never O(N²) decrypts.
+      if ((opts?.source ?? 'MANUAL') !== 'IMPORT') {
+        await this.assertIdentifiersUniqueOnWrite(
+          c,
+          tenantId,
+          body.uan ? String(body.uan).trim() : null,
+          body.pan ? String(body.pan) : null,
+        );
+      }
       // The company's own fields: what they are called and which of them this
       // tenant may still see. One query, and the values are checked against
       // it before anything is written.
@@ -305,6 +367,13 @@ export class EmployeesService {
       const existing = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       if (existing.rows.length === 0) throw new NotFoundException('employee not found');
       const old = existing.rows[0];
+      await this.assertIdentifiersUniqueOnWrite(
+        c,
+        tenantId,
+        body.uan !== undefined && body.uan !== null && String(body.uan).trim() !== '' ? String(body.uan).trim() : null,
+        body.pan !== undefined && body.pan !== null && String(body.pan).trim() !== '' ? String(body.pan) : null,
+        id,
+      );
       const definitions = await loadFieldDefinitions(c, tenantId);
       // dateOfJoining change after salary versions exist
       if (body.dateOfJoining !== undefined && body.dateOfJoining !== old.date_of_joining) {
@@ -887,6 +956,7 @@ export class EmployeesService {
     const number = String(body?.accountNumber ?? '').replace(/\s/g, '');
     const ifsc = String(body?.ifsc ?? '').trim().toUpperCase();
     if (holder.length === 0) throw new BadRequestException('accountHolder is required');
+    assertSpreadsheetSafeText(holder, 'accountHolder');
     if (!/^\d{6,25}$/.test(number)) throw new BadRequestException('accountNumber must be 6-25 digits');
     // The shape comes first, then the directory: a code that looks right but
     // names no branch would be rejected by the bank AFTER the payroll is
@@ -1062,10 +1132,10 @@ export class EmployeesService {
   }
 
   async listReimbursements(tenantId: string, employeeId: string) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new (require('@nestjs/common').BadRequestException)('id must be a uuid');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(tenantId, async (c) => {
       const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
-      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
       const r = await c.query(
         'SELECT id, purpose, amount_paisa, incurred_on, proof_ref, status, created_at FROM employee_reimbursements WHERE tenant_id=$1 AND employee_id=$2 ORDER BY incurred_on DESC',
         [tenantId, employeeId],
@@ -1083,14 +1153,14 @@ export class EmployeesService {
   }
 
   async createReimbursement(tenantId: string, employeeId: string, body: any, userId: string) {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new (require('@nestjs/common').BadRequestException)('id must be a uuid');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new BadRequestException('id must be a uuid');
     const purpose = String(body?.purpose ?? '').trim();
-    if (purpose.length === 0) throw new (require('@nestjs/common').BadRequestException)('purpose is required');
-    if (!/^-?\d+$/.test(String(body?.amountPaise ?? ''))) throw new (require('@nestjs/common').BadRequestException)('amountPaise must be integer paise string');
-    if (typeof body?.incurredOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.incurredOn)) throw new (require('@nestjs/common').BadRequestException)('incurredOn must be YYYY-MM-DD');
+    if (purpose.length === 0) throw new BadRequestException('purpose is required');
+    if (!/^-?\d+$/.test(String(body?.amountPaise ?? ''))) throw new BadRequestException('amountPaise must be integer paise string');
+    if (typeof body?.incurredOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.incurredOn)) throw new BadRequestException('incurredOn must be YYYY-MM-DD');
     return this.db.withTenant(tenantId, async (c) => {
       const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
-      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
       const r = await c.query(
         `INSERT INTO employee_reimbursements (tenant_id, employee_id, purpose, amount_paisa, incurred_on, proof_ref, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, purpose, amount_paisa, incurred_on, proof_ref, status, created_at`,
@@ -1134,13 +1204,14 @@ export class EmployeesService {
   }
 
   async createFbp(tenantId: string, employeeId: string, body: any, userId: string) {
-    if (!/^-?\d+$/.test(String(body?.dailyPaise ?? ''))) throw new (require('@nestjs/common').BadRequestException)('dailyPaise must be integer paise string');
-    if (typeof body?.effectiveFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)) throw new (require('@nestjs/common').BadRequestException)('effectiveFrom must be YYYY-MM-DD');
+    if (!/^-?\d+$/.test(String(body?.dailyPaise ?? ''))) throw new BadRequestException('dailyPaise must be integer paise string');
+    if (typeof body?.effectiveFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.effectiveFrom)) throw new BadRequestException('effectiveFrom must be YYYY-MM-DD');
     const effectiveTo = body?.effectiveTo == null ? null : String(body.effectiveTo);
-    if (effectiveTo !== null && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)) throw new (require('@nestjs/common').BadRequestException)('effectiveTo must be YYYY-MM-DD');
+    if (effectiveTo !== null && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)) throw new BadRequestException('effectiveTo must be YYYY-MM-DD');
+    if (effectiveTo !== null && effectiveTo < body.effectiveFrom) throw new BadRequestException('effectiveTo must be on or after effectiveFrom');
     return this.db.withTenant(tenantId, async (c) => {
       const emp = await c.query('SELECT id FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, employeeId]);
-      if (emp.rows.length === 0) throw new (require('@nestjs/common').NotFoundException)('employee not found');
+      if (emp.rows.length === 0) throw new NotFoundException('employee not found');
       const r = await c.query(
         `INSERT INTO employee_fbp (tenant_id, employee_id, daily_paisa, effective_from, effective_to, created_by)
          VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, daily_paisa, effective_from, effective_to, created_at`,
@@ -1175,13 +1246,16 @@ export class EmployeesService {
       );
       if (row.rows.length === 0) throw new NotFoundException('bank account not found');
       const account = row.rows[0];
+      if (account.status !== 'PENDING_APPROVAL') {
+        throw new BadRequestException(`bank account is not awaiting approval (current status: ${String(account.status)})`);
+      }
       if (account.created_by === userId) {
         throw new BadRequestException('Maker-checker: the approver must be a different user from the creator.');
       }
       const updated = await c.query(
         `UPDATE employee_bank_accounts
             SET status='ACTIVE', approved_by=$3, valid_from=current_date
-          WHERE tenant_id=$1 AND id=$2
+          WHERE tenant_id=$1 AND id=$2 AND status='PENDING_APPROVAL'
           RETURNING id, account_holder, account_number, ifsc, bank_name, is_primary, status, valid_from`,
         // The employee id was passed as $3 but never referenced in the
         // statement: Postgres cannot type an unused parameter, so every
@@ -1189,6 +1263,11 @@ export class EmployeesService {
         // activated - the employee could never be paid.
         [tenantId, accountId, userId],
       );
+      if (updated.rows.length === 0) {
+        // Concurrent approval won the race after our SELECT: fail inside this
+        // transaction so no duplicate approval audit row is written.
+        throw new BadRequestException('bank account is no longer awaiting approval');
+      }
       await writeAuditLog(c, {
         tenantId,
         actorId: userId,

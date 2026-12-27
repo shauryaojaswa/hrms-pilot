@@ -99,6 +99,7 @@ export class AdminService {
       // the first line of that defence, so the answer is a clear refusal
       // rather than a database error.
       await this.assertEmployeeOfTenant(client, context.tenantId, employeeId);
+      await this.assertEntityOfTenant(client, context.tenantId, entityId);
       // before snapshot
       const before = await client.query(`SELECT u.id, u.email, u.full_name, u.status, m.roles, m.employee_id, m.entity_id FROM users u LEFT JOIN memberships m ON m.tenant_id=u.tenant_id AND m.user_id=u.id WHERE u.tenant_id=$1 AND u.id=$2`, [context.tenantId, userId]);
       await client.query(
@@ -150,6 +151,7 @@ export class AdminService {
 
       // The binding must name an employee of THIS tenant - see bindUser.
       await this.assertEmployeeOfTenant(client, context.tenantId, newEmployeeId);
+      await this.assertEntityOfTenant(client, context.tenantId, newEntityId);
 
       await client.query(`UPDATE users SET status=$3, updated_at=now() WHERE tenant_id=$1 AND id=$2`, [context.tenantId, userId, newStatus]);
       await client.query(
@@ -251,6 +253,24 @@ export class AdminService {
     );
     if (rows.length === 0) {
       throw new BadRequestException('employeeId is not an employee of this tenant');
+    }
+  }
+
+  private async assertEntityOfTenant(
+    client: pg.PoolClient,
+    tenantId: string,
+    entityId: string | null,
+  ): Promise<void> {
+    if (!entityId) return;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)) {
+      throw new BadRequestException('entityId must be a uuid');
+    }
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT id FROM legal_entities WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, entityId],
+    );
+    if (rows.length === 0) {
+      throw new BadRequestException('entityId is not a legal entity of this tenant');
     }
   }
 

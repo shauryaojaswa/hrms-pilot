@@ -396,7 +396,7 @@ describe('the onboarding workbook import', () => {
     expect(rows.contentType).toContain('spreadsheetml');
     const sheets = await readWorkbook(rows.buffer);
     const cells = sheets[0]!.rows.map((r) => r.map((cell) => cell.text));
-    expect(cells[0]).toEqual(['Sheet', 'Row', 'Employee code', 'Name', 'Outcome', 'Reason', 'Employee id']);
+    expect(cells[0]).toEqual(['Sheet', 'Row', 'Employee code', 'Name', 'Outcome', 'Reason', 'Employee id', 'Issues']);
     // The refused formula name is written as TEXT, never as a formula.
     const formulaRow = cells.find((r) => r[4] === 'REJECT' && r[3]?.includes('HYPERLINK'));
     expect(formulaRow, JSON.stringify(cells)).toBeTruthy();

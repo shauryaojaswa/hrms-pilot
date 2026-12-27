@@ -36,6 +36,11 @@ on:
         type: string
         required: false
         default: 'bce195db4306c797b34df90097d88600833d931a'
+      api_image_tag:
+        description: 'Optional immutable tag in hrms-prod-api to roll api container image during switch-app-origins (empty keeps current image)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   id-token: write
@@ -75,6 +80,7 @@ jobs:
           WEB_IMAGE_TAG: ${{ inputs.web_image_tag }}
           EMAIL_DNS_B64: ${{ inputs.email_dns_b64 }}
           TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+          API_IMAGE_TAG: ${{ inputs.api_image_tag }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/cutover.mjs" <<'EOF'
@@ -348,6 +354,10 @@ jobs:
             const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'web'], { region: 'ap-south-1' }).services;
             const webRepoUri = awsText(['ecr', 'describe-repositories', '--repository-names', 'hrms-prod-web', '--query', 'repositories[0].repositoryUri', '--output', 'text'], { region: 'ap-south-1' });
             const webImage = webRepoUri + ':' + process.env.WEB_IMAGE_TAG;
+            const apiImageTag = (process.env.API_IMAGE_TAG || '').trim();
+            const apiImage = apiImageTag
+              ? awsText(['ecr', 'describe-repositories', '--repository-names', 'hrms-prod-api', '--query', 'repositories[0].repositoryUri', '--output', 'text'], { region: 'ap-south-1' }) + ':' + apiImageTag
+              : '';
             const validKeys = ['family','taskRoleArn','executionRoleArn','networkMode','containerDefinitions','volumes','placementConstraints','requiresCompatibilities','cpu','memory','pidMode','ipcMode','proxyConfiguration','inferenceAccelerators','ephemeralStorage','runtimePlatform'];
             const updated = {};
             for (const s of svcs) {
@@ -361,7 +371,7 @@ jobs:
                   if (c.name !== 'api') return c;
                   const e = (c.environment || []).filter((x) => !['API_PUBLIC_URL', 'WEB_APP_URL', 'COGNITO_REDIRECT_URI', 'CORS_ORIGINS'].includes(x.name));
                   e.push({ name: 'API_PUBLIC_URL', value: NEW_ORIGIN }, { name: 'WEB_APP_URL', value: NEW_ORIGIN }, { name: 'COGNITO_REDIRECT_URI', value: NEW_ORIGIN + '/v1/auth/callback' }, { name: 'CORS_ORIGINS', value: NEW_ORIGIN });
-                  return { ...c, environment: e };
+                  return { ...c, ...(apiImage ? { image: apiImage } : {}), environment: e };
                 });
               }
               const f = writeJsonTmp(payload);

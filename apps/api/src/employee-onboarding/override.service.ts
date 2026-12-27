@@ -675,7 +675,11 @@ export class OnboardingOverrideService {
 
   /** The period this override is scoped to, when it names one. */
   private periodId(value: unknown): string | null {
-    return typeof value === 'string' && value.length > 0 ? value : null;
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+      throw new BadRequestException('periodId must be a uuid');
+    }
+    return value;
   }
 
   /** When the override runs out, when it says so. */

@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   computeMonthlyStatutoryDueDates,
   computeQuarterlyTdsDueDatesForFinancialYear,
@@ -282,6 +282,17 @@ export class ComplianceService {
   }
 
   async recordFiling(context: TenantContext, itemId: string, body: any): Promise<unknown> {
+    const amtRaw = body?.amountFiledPaise;
+    if (typeof amtRaw !== 'string' || !/^\d+$/.test(amtRaw)) {
+      throw new BadRequestException('amountFiledPaise must be a non-negative integer paise string');
+    }
+    const fd = body?.filingDate;
+    const fdOk =
+      typeof fd === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(fd) &&
+      !Number.isNaN(new Date(`${fd}T00:00:00Z`).getTime()) &&
+      new Date(`${fd}T00:00:00Z`).toISOString().slice(0, 10) === fd;
+    if (!fdOk) throw new BadRequestException('filingDate must be a valid YYYY-MM-DD date');
     return this.db.withTenant(context.tenantId, async (client) => {
       const item = await client.query<ItemRow>(
         `SELECT id, amount_paisa::text AS amount_paisa FROM compliance_calendar_items WHERE tenant_id = $1 AND id = $2`,

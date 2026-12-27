@@ -194,6 +194,17 @@ export class AttendanceService {
     return this.db.withTenant(context.tenantId, async (client) => {
       let written = 0;
       for (const d of days) {
+        // A locked day may not be modified by manual upsert either - refuse
+        // cleanly with a 400 before the row write (the DB lock trigger stays
+        // in force as the last line of defence). Import checks the same rule.
+        const lockRow = await client.query<{ locked_at: unknown }>(
+          `SELECT locked_at FROM attendance_days
+            WHERE tenant_id = $1 AND employee_id = $2 AND day_date = $3`,
+          [context.tenantId, d.employeeId, d.date],
+        );
+        if (lockRow.rows[0]?.locked_at) {
+          throw new BadRequestException(`the day ${d.date} is locked - a locked day may only be unlocked, so it was not modified`);
+        }
         await client.query(
           `INSERT INTO attendance_days
              (tenant_id, employee_id, day_date, status, first_in_at, last_out_at, worked_minutes, ot_minutes, computed_version, computed_at)

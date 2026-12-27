@@ -82,6 +82,7 @@ export default function EmployeesPage() {
   const [draftCount, setDraftCount] = useState<number | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkNote, setBulkNote] = useState<string | null>(null);
+  const [bulkFailed, setBulkFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -313,11 +314,13 @@ export default function EmployeesPage() {
     if (typeof window !== 'undefined' && !window.confirm(`Activate ${draftCount} DRAFT employees that have a joining date and work location? Rows missing either will stay DRAFT.`)) return;
     setBulkBusy(true);
     setBulkNote(null);
+    setBulkFailed(false);
     try {
       const res = await api.post<{ activated: number; skippedCount: number }>('/v1/employees/bulk-status', { allDraft: true });
       setBulkNote(`Activated ${res.activated} employee(s). ${res.skippedCount} stayed DRAFT (missing joining date or work location).`);
       setReloadTick((t) => t + 1);
     } catch (err) {
+      setBulkFailed(true);
       setBulkNote(errorMessage(err, 'Could not activate DRAFT employees.'));
     } finally {
       setBulkBusy(false);
@@ -354,7 +357,11 @@ export default function EmployeesPage() {
           </div>
         }
       />
-      {bulkNote ? <p className="text-sm text-[var(--muted)]">{bulkNote}</p> : null}
+      {bulkNote ? (
+        <p role={bulkFailed ? 'alert' : 'status'} className={bulkFailed ? 'text-sm font-medium text-red-600' : 'text-sm text-[var(--muted)]'}>
+          {bulkNote}
+        </p>
+      ) : null}
 
       <Card>
         <FilterBar

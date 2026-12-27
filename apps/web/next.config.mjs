@@ -1,6 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   // The container image runs the standalone server: a self-contained Next.js
   // build with its own minimal node_modules, instead of the whole workspace
   // and the build toolchain.
