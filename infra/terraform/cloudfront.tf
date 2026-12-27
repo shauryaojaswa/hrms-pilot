@@ -91,8 +91,13 @@ resource "aws_cloudfront_distribution" "app" {
     }
   }
 
+  aliases = var.cloudfront_aliases
+
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = var.cloudfront_certificate_arn == ""
+    acm_certificate_arn            = var.cloudfront_certificate_arn != "" ? var.cloudfront_certificate_arn : null
+    ssl_support_method             = var.cloudfront_certificate_arn != "" ? "sni-only" : null
+    minimum_protocol_version       = var.cloudfront_certificate_arn != "" ? "TLSv1.2_2021" : null
   }
 
   tags = {

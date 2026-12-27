@@ -316,6 +316,28 @@ variable "use_cloudfront" {
   default     = false
 }
 
+variable "cloudfront_aliases" {
+  description = "Optional custom domain aliases (CNAMEs) attached to the CloudFront distribution, e.g. [\"hrlance.in\"]. Empty keeps the default CloudFront-only hostname."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for d in var.cloudfront_aliases : can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$", d))])
+    error_message = "cloudfront_aliases entries must be bare DNS names (no scheme, no wildcard required here)."
+  }
+}
+
+variable "cloudfront_certificate_arn" {
+  description = "Optional ACM certificate ARN for CloudFront viewer TLS (must be in us-east-1). Empty uses the default *.cloudfront.net certificate."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.cloudfront_certificate_arn == "" || can(regex("^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[A-Za-z0-9-]+$", var.cloudfront_certificate_arn))
+    error_message = "cloudfront_certificate_arn must be empty or an ACM certificate ARN in us-east-1."
+  }
+}
+
 variable "alarm_email" {
   description = "Email subscribed to the CloudWatch alarm SNS topic. Empty disables the subscription (alarms still fire into the topic)."
   type        = string

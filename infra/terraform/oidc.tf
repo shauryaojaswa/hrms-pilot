@@ -314,6 +314,15 @@ resource "aws_iam_role_policy" "github_deploy_infra" {
         Resource = "*"
       },
       {
+        Sid    = "AllowHrlanceCutoverS3Cors"
+        Effect = "Allow"
+        Action = [
+          "s3:GetBucketCORS",
+          "s3:PutBucketCORS"
+        ]
+        Resource = "arn:aws:s3:::${local.name_prefix}-documents-${data.aws_caller_identity.current.account_id}"
+      },
+      {
         # A role or policy created by this stack must carry the project's tags,
         # or it is not part of this stack and this role may not create it.
         # `aws:RequestTag` is the tag being sent with the request.

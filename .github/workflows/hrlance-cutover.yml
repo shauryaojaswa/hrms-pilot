@@ -17,6 +17,7 @@ on:
           - route53-alias
           - cloudfront-attach
           - switch-app-origins
+          - sync-domain-state
           - go-live
           - status
       confirmation:
@@ -72,6 +73,7 @@ jobs:
           CUTOVER_ACTION: ${{ inputs.action }}
           WEB_IMAGE_TAG: ${{ inputs.web_image_tag }}
           EMAIL_DNS_B64: ${{ inputs.email_dns_b64 }}
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/cutover.mjs" <<'EOF'
@@ -126,7 +128,7 @@ jobs:
             if (!polName) throw new Error('could not identify deploy-infra inline policy: ' + JSON.stringify(policyNames));
             const parseDoc = (raw) => (raw && typeof raw === 'object' ? raw : JSON.parse(raw.trim().startsWith('{') ? raw : decodeURIComponent(raw)));
             const beforeDoc = parseDoc(awsJson(['iam', 'get-role-policy', '--role-name', ROLE_NAME, '--policy-name', polName], { region: 'ap-south-1' }).PolicyDocument);
-            const cutSids = new Set(['AllowHrlanceCutoverAcmUsEast1', 'AllowHrlanceCutoverCloudFront', 'AllowHrlanceCutoverRoute53']);
+            const cutSids = new Set(['AllowHrlanceCutoverAcmUsEast1', 'AllowHrlanceCutoverCloudFront', 'AllowHrlanceCutoverRoute53', 'AllowHrlanceCutoverS3Cors']);
             const keep = (beforeDoc.Statement || []).filter((s) => !cutSids.has(s.Sid));
             const newStmts = [
               {
@@ -147,6 +149,12 @@ jobs:
                 Effect: 'Allow',
                 Action: ['route53:ListHostedZones', 'route53:ListHostedZonesByName', 'route53:CreateHostedZone', 'route53:GetHostedZone', 'route53:ChangeResourceRecordSets', 'route53:ListResourceRecordSets', 'route53:GetChange'],
                 Resource: '*',
+              },
+              {
+                Sid: 'AllowHrlanceCutoverS3Cors',
+                Effect: 'Allow',
+                Action: ['s3:GetBucketCORS', 's3:PutBucketCORS'],
+                Resource: `arn:aws:s3:::hrms-prod-documents-${acct}`,
               },
             ];
             const nextDoc = structuredClone(beforeDoc);
@@ -446,6 +454,106 @@ jobs:
             await switchAppOrigins();
           }
 
+          async function syncDomainState() {
+            const ORIGIN = 'https://' + DOMAIN;
+            const apSouth = { region: 'ap-south-1' };
+
+            const zList = awsJson(['route53', 'list-hosted-zones-by-name', '--dns-name', DOMAIN + '.', '--max-items', '10']).HostedZones || [];
+            const zObj = zList.find((x) => x.Name === DOMAIN + '.' && !(x.Config && x.Config.PrivateZone));
+            if (!zObj) throw new Error('route53 zone missing');
+            const zoneId = String(zObj.Id).split('/').pop();
+            upsertRecord(zoneId, {
+              Name: '2voqet5hjzko.' + DOMAIN + '.',
+              Type: 'CNAME',
+              TTL: 14400,
+              ResourceRecords: [{ Value: 'gv-uiehyyexsia5ap.dv.googlehosted.com' }],
+            });
+            console.log('VERIFY_CNAME_JSON ' + JSON.stringify({ name: '2voqet5hjzko.' + DOMAIN, upserted: true }));
+
+            const bucket = 'hrms-prod-documents-' + acct;
+            const cors = awsJson(['s3api', 'get-bucket-cors', '--bucket', bucket], apSouth);
+            const rules = (cors?.CORSRules || []).map((r) => ({
+              ...r,
+              AllowedOrigins: [...new Set([...(r.AllowedOrigins || []), ORIGIN])],
+            }));
+            if (!rules.length) throw new Error('documents bucket has no CORSRules - refusing to overwrite blind');
+            const cf = writeJsonTmp({ CORSRules: rules });
+            execFileSync('aws', ['s3api', 'put-bucket-cors', '--bucket', bucket, '--cors-configuration', `file://${cf}`, '--region', 'ap-south-1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+            fs.unlinkSync(cf);
+            const corsAfter = awsJson(['s3api', 'get-bucket-cors', '--bucket', bucket], apSouth);
+            const okS3 = (corsAfter?.CORSRules || []).length > 0 && (corsAfter.CORSRules || []).every((r) => (r.AllowedOrigins || []).includes(ORIGIN));
+            if (!okS3) throw new Error('S3 CORS read-back did not include ' + ORIGIN);
+            console.log('S3_CORS_JSON ' + JSON.stringify({ bucket, firstRuleOrigins: corsAfter.CORSRules[0].AllowedOrigins, allRulesIncludeOrigin: okS3 }));
+
+            const apiSvc = awsJson(['ecs', 'describe-services', '--cluster', 'hrms-prod-cluster', '--services', 'api'], apSouth).services[0];
+            const apiTd = awsJson(['ecs', 'describe-task-definition', '--task-definition', apiSvc.taskDefinition], apSouth).taskDefinition;
+            const apiContainer = apiTd.containerDefinitions.find((c) => c.name === 'api');
+            const envArr = apiContainer.environment || [];
+            const upId = envArr.find((e) => e.name === 'COGNITO_USER_POOL_ID')?.value;
+            const clientId = envArr.find((e) => e.name === 'COGNITO_CLIENT_ID')?.value;
+            const apiImage = apiContainer.image || '';
+            const liveApiTag = apiImage.includes(':') ? apiImage.slice(apiImage.lastIndexOf(':') + 1) : '';
+            if (!upId || !clientId) throw new Error('Cognito env missing on api task definition');
+            const allowed = new Set(['ClientName','RefreshTokenValidity','AccessTokenValidity','IdTokenValidity','TokenValidityUnits','ReadAttributes','WriteAttributes','ExplicitAuthFlows','SupportedIdentityProviders','CallbackURLs','LogoutURLs','DefaultRedirectURI','AllowedOAuthFlows','AllowedOAuthScopes','AllowedOAuthFlowsUserPoolClient','AnalyticsConfiguration','PreventUserExistenceErrors','EnableTokenRevocation','EnablePropagateAdditionalUserContextData','AuthSessionValidity','RefreshTokenRotation','PublishSecretsInAWSSecretsManager']);
+            const cur = awsJson(['cognito-idp', 'describe-user-pool-client', '--user-pool-id', upId, '--client-id', clientId], apSouth).UserPoolClient;
+            const logoutUrls = [...new Set([...(cur.LogoutURLs || []), ORIGIN + '/'])];
+            const payload = { UserPoolId: upId, ClientId: clientId, LogoutURLs: logoutUrls };
+            for (const [k, v] of Object.entries(cur)) if (allowed.has(k) && k !== 'LogoutURLs' && v !== undefined) payload[k] = v;
+            const pf = writeJsonTmp(payload);
+            execFileSync('aws', ['cognito-idp', 'update-user-pool-client', '--cli-input-json', `file://${pf}`, '--region', 'ap-south-1'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+            fs.unlinkSync(pf);
+            const afterU = awsJson(['cognito-idp', 'describe-user-pool-client', '--user-pool-id', upId, '--client-id', clientId], apSouth).UserPoolClient;
+            if (!(afterU.LogoutURLs || []).includes(ORIGIN + '/')) throw new Error('Cognito LogoutURLs read-back missing ' + ORIGIN + '/');
+            console.log('COGNITO_LOGOUT_JSON ' + JSON.stringify({ logoutUrls: afterU.LogoutURLs, callbackCount: (afterU.CallbackURLs || []).length }));
+
+            if (!process.env.TFVARS_B64) throw new Error('TFVARS_PROD_B64 secret unavailable');
+            const text = Buffer.from(process.env.TFVARS_B64.trim(), 'base64').toString('utf8');
+            const distCfg = awsJson(['cloudfront', 'get-distribution-config', '--id', CF_DIST_ID]).DistributionConfig;
+            const liveCertArn = distCfg.ViewerCertificate?.ACMCertificateArn;
+            if (!liveCertArn || !liveCertArn.includes(':us-east-1:')) throw new Error('unexpected live CloudFront cert ARN');
+
+            const rawUpdates = {
+              domain_name: { literal: JSON.stringify(DOMAIN) },
+              app_origin: { literal: JSON.stringify(ORIGIN) },
+              api_public_base_url: { literal: JSON.stringify(ORIGIN) },
+              cors_origins: { literal: JSON.stringify(ORIGIN) },
+              web_image_tag: { literal: JSON.stringify(process.env.WEB_IMAGE_TAG) },
+              cloudfront_aliases: { literal: '[' + JSON.stringify(DOMAIN) + ']' },
+              cloudfront_certificate_arn: { literal: JSON.stringify(liveCertArn) },
+            };
+            if (liveApiTag) rawUpdates.image_tag = { literal: JSON.stringify(liveApiTag) };
+
+            let next = text;
+            const updatedKeys = [];
+            for (const [k, spec] of Object.entries(rawUpdates)) {
+              const re = new RegExp('^\\s*' + k + '\\s*=.*$', 'm');
+              const line = `${k} = ${spec.literal}`;
+              if (re.test(next)) next = next.replace(re, line);
+              else next = next.replace(/\s*$/, '\n') + line + '\n';
+              updatedKeys.push(k);
+            }
+            const origLines = text.split(/\r?\n/);
+            const nextLines = next.split(/\r?\n/);
+            const baseKeys = (s) => s.split('=')[0].trim();
+            const filterOther = (arr) => arr.filter((l) => l.trim() && !l.trim().startsWith('#') && !Object.keys(rawUpdates).includes(baseKeys(l))).sort();
+            if (JSON.stringify(filterOther(origLines)) !== JSON.stringify(filterOther(nextLines))) {
+              throw new Error('non-target tfvars lines changed - refusing secret update');
+            }
+            const newB64 = Buffer.from(next, 'utf8').toString('base64');
+            if (newB64.length < 20) throw new Error('empty tfvars produced');
+            const outDir = process.env.RUNNER_TEMP + '/tfvars-sync-out';
+            fs.mkdirSync(outDir, { recursive: true });
+            fs.writeFileSync(outDir + '/tfvars-next.b64', newB64, { mode: 0o600 });
+
+            const safeLog = {};
+            for (const k of ['domain_name', 'app_origin', 'api_public_base_url', 'cors_origins', 'web_image_tag', 'image_tag', 'cloudfront_aliases', 'cloudfront_certificate_arn']) {
+              const m = next.match(new RegExp('^\\s*' + k + '\\s*=\\s*(.+)$', 'm'));
+              safeLog[k] = m ? m[1].trim() : null;
+            }
+            console.log('TFVARS_DOMAIN_SYNC_JSON ' + JSON.stringify({ updatedKeys, values: safeLog, nonTargetLinesUnchanged: true }));
+            summary('### Domain state synced\n- S3 CORS + Cognito LogoutURLs + Google verification CNAME updated\n- Prepared TFVARS_PROD_B64 updates (non-target lines unchanged) for owner-token secret set.\n');
+          }
+
           async function main() {
             if (ACTION === 'ensure-zone-and-cert') {
               await ensureIamPermissions();
@@ -460,6 +568,9 @@ jobs:
               cloudfrontAttach(arn);
             } else if (ACTION === 'switch-app-origins') {
               await switchAppOrigins();
+            } else if (ACTION === 'sync-domain-state') {
+              await ensureIamPermissions();
+              await syncDomainState();
             } else if (ACTION === 'go-live') {
               await goLive();
             } else if (ACTION === 'status') {
@@ -473,3 +584,13 @@ jobs:
           EOF
           node --check "$RUNNER_TEMP/cutover.mjs"
           node "$RUNNER_TEMP/cutover.mjs"
+
+      - name: Upload prepared tfvars for owner-token secret update (1-day retention, deleted after use)
+        if: inputs.action == 'sync-domain-state'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfvars-hrlance-domain-sync
+          path: ${{ runner.temp }}/tfvars-sync-out/tfvars-next.b64
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
