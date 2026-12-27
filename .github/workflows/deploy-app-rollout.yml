@@ -30,7 +30,6 @@ on:
 permissions:
   id-token: write
   contents: read
-  secrets: write
 
 concurrency:
   group: prod-app-rollout
@@ -276,7 +275,7 @@ jobs:
           import fs from 'node:fs';
           import { execFileSync } from 'node:child_process';
 
-          const beforeList = JSON.parse(execFileSync('gh', ['api', 'repos/shauryaojaswa/hrms-pilot/actions/secrets'], { encoding: 'utf8' })).secrets.find((s) => s.name === 'TFVARS_PROD_B64')?.updated_at;
+
           if (!process.env.TFVARS_B64) throw new Error('TFVARS_PROD_B64 secret empty or unavailable');
 
           const text = Buffer.from(process.env.TFVARS_B64.trim(), 'base64').toString('utf8');
@@ -312,20 +311,26 @@ jobs:
           if (JSON.stringify(origOther) !== JSON.stringify(nextOther)) throw new Error('non-image tfvars lines changed — refusing secret update');
 
           const newB64 = Buffer.from(next, 'utf8').toString('base64');
-          execFileSync('gh', ['secret', 'set', 'TFVARS_PROD_B64'], {
-            input: newB64,
-            encoding: 'utf8',
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: { ...process.env },
-          });
+          if (!newB64 || newB64.length < 20) throw new Error('empty tfvars base64 produced');
 
-          const afterUpdatedAt = JSON.parse(execFileSync('gh', ['api', 'repos/shauryaojaswa/hrms-pilot/actions/secrets'], { encoding: 'utf8' })).secrets.find((s) => s.name === 'TFVARS_PROD_B64')?.updated_at;
-          if (afterUpdatedAt === beforeList) throw new Error('secret updated_at timestamp did not change');
-          console.log('TFVARS_PROD_B64 updated image tag keys only:', updatedKeys.join(', '), '| updated_at changed:', beforeList, '->', afterUpdatedAt);
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nTFVARS_PROD_B64 image tag keys synced to live: ${updatedKeys.join(', ')} (other keys unchanged; updated_at ${beforeList} -> ${afterUpdatedAt})\n`);
+          const outDir = process.env.RUNNER_TEMP + '/tfvars-sync-out';
+          fs.mkdirSync(outDir, { recursive: true });
+          fs.writeFileSync(outDir + '/tfvars-next.b64', newB64, { mode: 0o600 });
+          console.log('Prepared updated tfvars image tags:', updatedKeys.join(', '), '(other keys unchanged) — written for owner-token secret update.');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nPrepared TFVARS_PROD_B64 image tag updates (keys only, other keys unchanged): ${updatedKeys.join(', ')}. Applied by owner token post-job.\n`);
           EOF
           node --check "$RUNNER_TEMP/sync-tfvars.mjs"
           node "$RUNNER_TEMP/sync-tfvars.mjs"
+
+      - name: Upload prepared tfvars for owner-token secret update (1-day retention, deleted after use)
+        if: inputs.sync_tfvars
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfvars-b64-sync
+          path: ${{ runner.temp }}/tfvars-sync-out/tfvars-next.b64
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
 
       - name: Summary header (always)
         if: always()
