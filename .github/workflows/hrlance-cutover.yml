@@ -12,6 +12,7 @@ on:
         type: choice
         required: true
         options:
+          - preserve-email
           - ensure-zone-and-cert
           - route53-alias
           - cloudfront-attach
@@ -22,6 +23,11 @@ on:
         description: 'Type HRLANCE to confirm'
         type: string
         required: true
+        default: ''
+      email_dns_b64:
+        description: 'Base64 JSON of public MX/TXT/DKIM records to preserve in Route53 (preserve-email action)'
+        type: string
+        required: false
         default: ''
       web_image_tag:
         description: 'Immutable tag in hrms-prod-web for switch-app-origins / go-live'
@@ -65,6 +71,7 @@ jobs:
         env:
           CUTOVER_ACTION: ${{ inputs.action }}
           WEB_IMAGE_TAG: ${{ inputs.web_image_tag }}
+          EMAIL_DNS_B64: ${{ inputs.email_dns_b64 }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/cutover.mjs" <<'EOF'
@@ -373,6 +380,43 @@ jobs:
             throw new Error('hrlance.in did not return 200 on /health, /health/ready, /login after switch');
           }
 
+          function txtChunksToR53(val) {
+            const clean = String(val).replace(/^"|"$/g, '');
+            const parts = [];
+            for (let i = 0; i < clean.length; i += 255) parts.push(clean.slice(i, i + 255));
+            return parts.map((p) => '"' + p.replace(/"/g, '') + '"').join(' ');
+          }
+
+          function preserveEmailRecords() {
+            const raw = JSON.parse(Buffer.from(process.env.EMAIL_DNS_B64 || '', 'base64').toString('utf8'));
+            const zone = { zoneId: 'Z075989228NA7GUEYHLU1' };
+            const rZone = awsJson(['route53', 'list-hosted-zones-by-name', '--dns-name', DOMAIN + '.', '--max-items', '10']).HostedZones || [];
+            const zObj = rZone.find((x) => x.Name === DOMAIN + '.' && !(x.Config && x.Config.PrivateZone));
+            if (!zObj) throw new Error('route53 hosted zone for hrlance.in not found');
+            zone.zoneId = String(zObj.Id).split('/').pop();
+
+            const changes = [];
+            if (Array.isArray(raw.MX) && raw.MX.length) {
+              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: DOMAIN + '.', Type: 'MX', TTL: 300, ResourceRecords: raw.MX.map((m) => ({ Value: m.Preference + ' ' + m.Exchange })) } });
+            }
+            const apexTxts = (raw.TXT || []).map((t) => t.Strings).filter(Boolean);
+            if (apexTxts.length) {
+              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: apexTxts.map((s) => txtChunksToR53(s)) } });
+            }
+            const dkimTxts = (raw.DKIM || []).map((t) => t.Strings).filter(Boolean);
+            if (dkimTxts.length) {
+              changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: 'google._domainkey.' + DOMAIN + '.', Type: 'TXT', TTL: 300, ResourceRecords: dkimTxts.map((s) => txtChunksToR53(s)) } });
+            }
+            if (!changes.length) throw new Error('no email records to preserve — refusing empty preserve');
+            const batch = { Changes: changes };
+            const f = writeJsonTmp(batch);
+            awsJson(['route53', 'change-resource-record-sets', '--hosted-zone-id', zone.zoneId, '--change-batch', `file://${f}`]);
+            fs.unlinkSync(f);
+            // Also keep ACM validation CNAME in place (idempotent — do not delete validation record)
+            console.log('PRESERVE_EMAIL_JSON ' + JSON.stringify({ zoneId: zone.zoneId, mxCount: raw.MX.length, apexTxtCount: apexTxts.length, dkimTxtCount: dkimTxts.length, upserted: true }));
+            summary('Preserved email records into Route53 zone ' + zone.zoneId + ': MX=' + raw.MX.length + ', TXT=' + apexTxts.length + ', DKIM=' + dkimTxts.length + ' (UPSERT per type — never deleted).');
+          }
+
           async function status() {
             const out = {};
             try {
@@ -406,6 +450,8 @@ jobs:
             if (ACTION === 'ensure-zone-and-cert') {
               await ensureIamPermissions();
               await ensureZoneAndCert();
+            } else if (ACTION === 'preserve-email') {
+              preserveEmailRecords();
             } else if (ACTION === 'route53-alias') {
               route53Alias();
             } else if (ACTION === 'cloudfront-attach') {
