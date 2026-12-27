@@ -140,7 +140,9 @@ const REASON_TEXT: Record<string, string> = {
   CODE_MISSING_APPRENTICE: 'Apprentice row has no employee code',
   NAME_MISSING: 'Employee name is missing',
   DUPLICATE_CODE_IN_FILE: 'Employee code appears more than once in the file',
-  DUPLICATE_UAN: 'UAN shared by rows with different names',
+  DUPLICATE_UAN: 'UAN shared with another employee code in this file',
+  DUPLICATE_PAN_IN_FILE: 'PAN shared with another employee code in this file',
+  BANK_ACCOUNT_IFSC_SWAPPED: 'Bank account number and IFSC code are swapped — correct the two cells in Excel',
   DUPLICATE_PAN: 'PAN shared by rows with different names',
   DUPLICATE_ESIC: 'ESIC number shared by rows with different names',
   DUPLICATE_PF: 'PF account shared by rows with different names',
@@ -383,6 +385,29 @@ export default function EmployeeImportV2Page() {
     },
     [preview],
   );
+
+  const skipAllDecisions = useCallback(async () => {
+    if (!preview) return;
+    const targets = preview.rows.filter((r) => r.outcome === 'NEEDS_DECISION');
+    if (targets.length === 0) return;
+    setResolving(true);
+    setError(null);
+    try {
+      let last: ImportResolve | null = null;
+      for (let i = 0; i < targets.length; i += 500) {
+        const batch = targets.slice(i, i + 500).map((r) => ({ sheet: r.sheet, row: r.row, action: 'SKIP' }));
+        last = await api.post<ImportResolve>(`/v1/employee-imports/${preview.importId}/resolve`, { decisions: batch });
+      }
+      if (last) {
+        const finalRes: ImportResolve = last;
+        setPreview((current) => (current ? { ...current, counts: finalRes.counts, rows: finalRes.rows } : current));
+      }
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : 'Could not skip decision rows.');
+    } finally {
+      setResolving(false);
+    }
+  }, [preview]);
 
   const download = useCallback(
     async (kind: 'rows' | 'rejected') => {
@@ -638,6 +663,11 @@ export default function EmployeeImportV2Page() {
             {preview.counts.needsDecision > 0 ? (
               <div className="rounded-lg border border-[var(--border)] p-3">
                 <p className="mb-2 text-sm font-medium">Rows needing your decision</p>
+                  <div className="mb-2">
+                    <Button size="sm" variant="secondary" disabled={resolving} onClick={() => void skipAllDecisions()}>
+                      Skip all remaining decision rows
+                    </Button>
+                  </div>
                 <p className="mb-3 text-xs text-[var(--muted)]">
                   {preview.counts.needsDecision} row{preview.counts.needsDecision === 1 ? '' : 's'} need a decision.
                 </p>
@@ -654,14 +684,18 @@ export default function EmployeeImportV2Page() {
                           {reasonText(decisionRow.reason)}
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={resolving}
-                            onClick={() => void resolveDecision('CREATE_NEW', decisionRow)}
-                          >
-                            Resolve row {decisionRow.row} as new
-                          </Button>
+                          {decisionRow.reason === 'DUPLICATE_CODE_IN_FILE' ? (
+                            <span className="text-xs text-[var(--muted)]">Fix codes in Excel or skip duplicate rows</span>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={resolving}
+                              onClick={() => void resolveDecision('CREATE_NEW', decisionRow)}
+                            >
+                              Resolve row {decisionRow.row} as new
+                            </Button>
+                          )}
                           {decisionRow.candidateEmployeeId ? (
                             <Button
                               size="sm"

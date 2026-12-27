@@ -1,0 +1,340 @@
+name: Deploy app services to prod (api + worker + web, no DB migrations)
+
+# Gated application-only production rollout for api, worker and web when NO new
+# SQL migrations are needed. Never runs migrations, never touches RDS data or
+# DNS. Builds web with the live CloudFront API origin so hrlance.in cutover stays
+# a separate operator step. Optionally syncs image_tag / web_image_tag /
+# db_tools_image_tag inside repo secret TFVARS_PROD_B64 to live deployed tags so
+# future Terraform plans do not revert ECS task definitions to stale tags.
+# sentinel: HRMS_DEPLOY_APP_ROLLOUT_V2
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Type DEPLOY-APP to confirm production rollout of api, worker and web'
+        type: string
+        required: true
+        default: ''
+      include_web:
+        description: 'Also roll the web service to the fresh CloudFront-origin web image'
+        type: boolean
+        required: false
+        default: true
+      sync_tfvars:
+        description: 'Sync image tags in TFVARS_PROD_B64 secret to live deployed tags (no other keys changed)'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+  secrets: write
+
+concurrency:
+  group: prod-app-rollout
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  rollout:
+    name: Production app rollout (api + worker + web; DB schema untouched)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm_production == 'DEPLOY-APP'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment:
+      name: production
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hrms
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hrms"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and smoke-test images on runner (no prod writes yet)
+        shell: bash
+        env:
+          INCLUDE_WEB: ${{ inputs.include_web }}
+        run: |
+          set -euo pipefail
+          SHORT12=$(git rev-parse --short=12 HEAD)
+          echo "SHORT12=$SHORT12" >> "$GITHUB_ENV"
+          echo "API_TAG=v1-app-${SHORT12}" >> "$GITHUB_ENV"
+          echo "WEB_TAG=v1-web-${SHORT12}" >> "$GITHUB_ENV"
+          docker build --build-arg APP=api -t hrms-app-api:local .
+          docker build -f apps/web/Dockerfile \
+            --build-arg NEXT_PUBLIC_API_BASE_URL=https://d2fra7jilxrhj8.cloudfront.net \
+            --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
+            -t hrms-app-web:local .
+          pwsh -File infra/scripts/smoke-images.ps1 -Role api -ApiImage hrms-app-api:local \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          pwsh -File infra/scripts/smoke-images.ps1 -Role worker -WorkerImage hrms-app-api:local \
+            -DatabaseUrl "postgres://postgres:postgres@localhost:5432/hrms"
+          if [ "$INCLUDE_WEB" = "true" ]; then
+            pwsh -File infra/scripts/smoke-images.ps1 -Role web -WebImage hrms-app-web:local
+          fi
+
+      - name: Configure AWS credentials (OIDC, prod infra role)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push immutable image tags
+        shell: bash
+        env:
+          INCLUDE_WEB: ${{ inputs.include_web }}
+        run: |
+          set -euo pipefail
+          ACCT=$(aws sts get-caller-identity --query Account --output text)
+          test "$ACCT" = "932432120879"
+          API_URI_REPO=$(aws ecr describe-repositories --repository-names hrms-prod-api --query 'repositories[0].repositoryUri' --output text)
+          WEB_URI_REPO=$(aws ecr describe-repositories --repository-names hrms-prod-web --query 'repositories[0].repositoryUri' --output text)
+          echo "API_URI_REPO=$API_URI_REPO" >> "$GITHUB_ENV"
+          echo "WEB_URI_REPO=$WEB_URI_REPO" >> "$GITHUB_ENV"
+
+          if aws ecr describe-images --repository-name hrms-prod-api --image-ids imageTag="$API_TAG" >/dev/null 2>&1; then
+            echo "Reusing existing immutable API tag $API_TAG"
+          else
+            docker tag hrms-app-api:local "$API_URI_REPO:$API_TAG"
+            docker push "$API_URI_REPO:$API_TAG"
+          fi
+          if [ "$INCLUDE_WEB" = "true" ]; then
+            if aws ecr describe-images --repository-name hrms-prod-web --image-ids imageTag="$WEB_TAG" >/dev/null 2>&1; then
+              echo "Reusing existing immutable WEB tag $WEB_TAG"
+            else
+              docker tag hrms-app-web:local "$WEB_URI_REPO:$WEB_TAG"
+              docker push "$WEB_URI_REPO:$WEB_TAG"
+            fi
+          fi
+
+      - name: Roll api, worker and web together and verify ALB + live HTTPS
+        shell: bash
+        env:
+          INCLUDE_WEB: ${{ inputs.include_web }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/do-roll.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+
+          function awsJson(args) {
+            const out = execFileSync('aws', ['--region', 'ap-south-1', '--output', 'json', ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 180000 });
+            return out.trim() ? JSON.parse(out) : null;
+          }
+          function getTd(arn) {
+            return awsJson(['ecs', 'describe-task-definition', '--task-definition', arn]).taskDefinition;
+          }
+          function cloneForRegister(td, cname, newImage, tags) {
+            const allowed = ['family','taskRoleArn','executionRoleArn','networkMode','containerDefinitions','volumes','placementConstraints','requiresCompatibilities','cpu','memory','pidMode','ipcMode','proxyConfiguration','inferenceAccelerators','ephemeralStorage','runtimePlatform'];
+            const out = {};
+            for (const k of allowed) if (td[k] !== undefined && td[k] !== null) out[k] = td[k];
+            const cs = structuredClone(out.containerDefinitions || []);
+            const m = cs.filter((c) => c.name === cname);
+            if (m.length !== 1) throw new Error('expected 1 container ' + cname);
+            m[0].image = newImage;
+            out.containerDefinitions = cs;
+            const cleanTags = (Array.isArray(tags) ? tags : []).filter((t) => t && t.key && !String(t.key).startsWith('aws:'));
+            if (cleanTags.length > 0) out.tags = cleanTags;
+            return out;
+          }
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          const cluster = 'hrms-prod-cluster';
+          const includeWeb = process.env.INCLUDE_WEB === 'true';
+          const apiImage = `${process.env.API_URI_REPO}:${process.env.API_TAG}`;
+          const webImage = `${process.env.WEB_URI_REPO}:${process.env.WEB_TAG}`;
+
+          const svcNames = includeWeb ? ['api', 'worker', 'web'] : ['api', 'worker'];
+          const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', ...svcNames]).services;
+          if (svcs.length !== svcNames.length || svcs.some((s) => s.status !== 'ACTIVE')) throw new Error('expected ACTIVE target services');
+
+          const targets = [
+            { name: 'api', cname: 'api', image: apiImage },
+            { name: 'worker', cname: 'worker', image: apiImage },
+          ];
+          if (includeWeb) targets.push({ name: 'web', cname: 'web', image: webImage });
+
+          const before = {};
+          const after = {};
+          for (const t of targets) {
+            const svc = svcs.find((s) => s.serviceName === t.name);
+            before[t.name] = { taskDefinition: svc.taskDefinition, desiredCount: svc.desiredCount };
+            const curTd = getTd(svc.taskDefinition);
+            const tagsRes = awsJson(['ecs', 'list-tags-for-resource', '--resource-arn', svc.taskDefinition]);
+            const payload = cloneForRegister(curTd, t.cname, t.image, tagsRes?.tags || []);
+
+            const norm = (list) => JSON.stringify(list.map((c) => ({ ...c, image: c.name === t.cname ? 'PINNED' : c.image })));
+            if (norm(curTd.containerDefinitions) !== norm(payload.containerDefinitions)) {
+              throw new Error('unexpected container change beyond image for ' + t.name);
+            }
+
+            const f = `/tmp/td-${t.name}-${Date.now()}.json`;
+            fs.writeFileSync(f, JSON.stringify(payload), { mode: 0o600 });
+            const reg = awsJson(['ecs', 'register-task-definition', '--cli-input-json', `file://${f}`]);
+            fs.unlinkSync(f);
+            const newTdArn = reg.taskDefinition.taskDefinitionArn;
+            after[t.name] = { taskDefinition: newTdArn, desiredCount: svc.desiredCount, image: t.image };
+            awsJson(['ecs', 'update-service', '--cluster', cluster, '--service', t.name, '--task-definition', newTdArn]);
+            console.log(`Updated service ${t.name}: ${svc.taskDefinition.split('/').pop()} -> ${newTdArn.split('/').pop()}`);
+          }
+
+          const names = targets.map((t) => t.name);
+          const deadline = Date.now() + 18 * 60 * 1000;
+          while (Date.now() < deadline) {
+            const cur = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', ...names]).services;
+            const summary = cur.map((s) => ({ name: s.serviceName, desired: s.desiredCount, running: s.runningCount, deployments: s.deployments.map((d) => ({ st: d.status, rs: d.rolloutState, td: d.taskDefinition.split('/').pop() })) }));
+            console.log('poll:', JSON.stringify(summary));
+            if (cur.some((s) => s.deployments.some((d) => d.rolloutState === 'FAILED'))) {
+              throw new Error('ECS rolloutState FAILED: ' + JSON.stringify(summary));
+            }
+            const allOk = cur.every((s) => {
+              const wantTd = after[s.serviceName].taskDefinition;
+              return s.runningCount === s.desiredCount && s.pendingCount === 0 && s.deployments.length === 1 &&
+                s.deployments[0].taskDefinition === wantTd && s.deployments[0].rolloutState === 'COMPLETED';
+            });
+            if (allOk) break;
+            await sleep(15000);
+          }
+
+          // Re-check final state explicitly (loop breaks on allOk or throws on timeout below)
+          const finalSvcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', ...names]).services;
+          for (const s of finalSvcs) {
+            if (!(s.runningCount === s.desiredCount && s.pendingCount === 0 && s.deployments.length === 1 && s.deployments[0].taskDefinition === after[s.serviceName].taskDefinition && s.deployments[0].rolloutState === 'COMPLETED')) {
+              throw new Error('service not stable after rollout loop: ' + s.serviceName);
+            }
+          }
+
+          const apiSvc = finalSvcs.find((s) => s.serviceName === 'api');
+          const targetHealth = [];
+          for (const lb of apiSvc.loadBalancers || []) {
+            if (!lb.targetGroupArn) continue;
+            const th = awsJson(['elbv2', 'describe-target-health', '--target-group-arn', lb.targetGroupArn]);
+            const states = (th.TargetHealthDescriptions || []).map((t) => t.TargetHealth?.State);
+            targetHealth.push(...states);
+          }
+          if (targetHealth.length === 0 || targetHealth.some((st) => st !== 'healthy')) {
+            throw new Error('ALB target health not all healthy: ' + JSON.stringify(targetHealth));
+          }
+
+          const base = 'https://d2fra7jilxrhj8.cloudfront.net';
+          const httpChecks = {};
+          for (const [label, p] of [['apiHealth', '/health'], ['apiReady', '/health/ready'], ['webLogin', '/login'], ['webCompanies', '/companies'], ['webEmployees', '/employees']]) {
+            const r = await fetch(`${base}${p}?v=${Date.now()}`, { signal: AbortSignal.timeout(20000) });
+            const txt = await r.text();
+            let st = null;
+            try { st = JSON.parse(txt)?.status ?? null; } catch {}
+            httpChecks[label] = { statusCode: r.status, statusField: st };
+            if (r.status !== 200) throw new Error(`live check ${label} failed HTTP ${r.status}`);
+            if (label === 'apiHealth' && st !== 'ok') throw new Error('apiHealth body not ok');
+            if (label === 'apiReady' && st !== 'ready') throw new Error('apiReady body not ready');
+          }
+
+          const evidence = { before, after, targetHealth, httpChecks };
+          fs.writeFileSync('/tmp/app-rollout-evidence.json', JSON.stringify(evidence, null, 2));
+          console.log('Post-rollout verification OK:', JSON.stringify({ targetHealth, httpChecks }));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## App rollout evidence\n\n\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\`\n`);
+          EOF
+          node --check "$RUNNER_TEMP/do-roll.mjs"
+          node "$RUNNER_TEMP/do-roll.mjs"
+
+      - name: Sync image tags in TFVARS_PROD_B64 to live tags (no other tfvars keys changed)
+        if: inputs.sync_tfvars
+        shell: bash
+        env:
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INCLUDE_WEB: ${{ inputs.include_web }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/sync-tfvars.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+
+          const beforeList = JSON.parse(execFileSync('gh', ['api', 'repos/shauryaojaswa/hrms-pilot/actions/secrets'], { encoding: 'utf8' })).secrets.find((s) => s.name === 'TFVARS_PROD_B64')?.updated_at;
+          if (!process.env.TFVARS_B64) throw new Error('TFVARS_PROD_B64 secret empty or unavailable');
+
+          const text = Buffer.from(process.env.TFVARS_B64.trim(), 'base64').toString('utf8');
+          // Live latest ACTIVE db-tools image tag (tag part after last colon of image ref)
+          const dbImageRef = execFileSync('aws', ['ecs', 'describe-task-definition', '--task-definition', 'hrms-prod-db-tools', '--region', 'ap-south-1', '--query', 'taskDefinition.containerDefinitions[0].image', '--output', 'text'], { encoding: 'utf8' }).trim();
+          let dbTag = null;
+          if (!dbImageRef.includes('@') && dbImageRef.lastIndexOf(':') > dbImageRef.lastIndexOf('/')) {
+            dbTag = dbImageRef.slice(dbImageRef.lastIndexOf(':') + 1);
+          }
+
+          const updates = { image_tag: process.env.API_TAG };
+          if (process.env.INCLUDE_WEB === 'true') updates.web_image_tag = process.env.WEB_TAG;
+          if (dbTag) updates.db_tools_image_tag = dbTag;
+
+          let next = text;
+          const updatedKeys = [];
+          for (const [k, v] of Object.entries(updates)) {
+            const re = new RegExp('^' + k + '\\s*=.*$', 'm');
+            if (re.test(next)) {
+              next = next.replace(re, `${k} = "${v}"`);
+              updatedKeys.push(k);
+            } else {
+              next = next.replace(/\s*$/, '\n') + `${k} = "${v}"\n`;
+              updatedKeys.push(k + '(appended)');
+            }
+          }
+          // Sanity: only those keys changed in line-wise diff
+          const origLines = text.split(/\r?\n/);
+          const nextLines = next.split(/\r?\n/);
+          const baseKeys = (s) => s.split('=')[0].trim();
+          const origOther = origLines.filter((l) => l.trim() && !l.trim().startsWith('#') && !Object.keys(updates).includes(baseKeys(l))).sort();
+          const nextOther = nextLines.filter((l) => l.trim() && !l.trim().startsWith('#') && !Object.keys(updates).includes(baseKeys(l))).sort();
+          if (JSON.stringify(origOther) !== JSON.stringify(nextOther)) throw new Error('non-image tfvars lines changed — refusing secret update');
+
+          const newB64 = Buffer.from(next, 'utf8').toString('base64');
+          execFileSync('gh', ['secret', 'set', 'TFVARS_PROD_B64'], {
+            input: newB64,
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: { ...process.env },
+          });
+
+          const afterUpdatedAt = JSON.parse(execFileSync('gh', ['api', 'repos/shauryaojaswa/hrms-pilot/actions/secrets'], { encoding: 'utf8' })).secrets.find((s) => s.name === 'TFVARS_PROD_B64')?.updated_at;
+          if (afterUpdatedAt === beforeList) throw new Error('secret updated_at timestamp did not change');
+          console.log('TFVARS_PROD_B64 updated image tag keys only:', updatedKeys.join(', '), '| updated_at changed:', beforeList, '->', afterUpdatedAt);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\nTFVARS_PROD_B64 image tag keys synced to live: ${updatedKeys.join(', ')} (other keys unchanged; updated_at ${beforeList} -> ${afterUpdatedAt})\n`);
+          EOF
+          node --check "$RUNNER_TEMP/sync-tfvars.mjs"
+          node "$RUNNER_TEMP/sync-tfvars.mjs"
+
+      - name: Summary header (always)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "# App-only production rollout"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- Job status: ${{ job.status }}"
+            echo "- API tag: ${API_TAG:-n/a} | WEB tag: ${WEB_TAG:-n/a}"
+            echo "- DB migrations run: NO (schema unchanged on this branch). hrlance.in DNS untouched."
+          } >> "$GITHUB_STEP_SUMMARY"

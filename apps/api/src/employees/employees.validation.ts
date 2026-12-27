@@ -19,6 +19,9 @@ const STATUTORY_FLAG_KEYS = new Set([
   // with a recorded reason, and the reason is forbidden without the amount.
   'ptManualOverridePaise','ptManualOverrideReason',
   'lwfManualOverridePaise','lwfManualOverrideReason',
+  // PAN-missing / invalid PAN declaration (s.397(2)(b)(i) 20% TDS floor): consumed by
+  // payroll snapshot assembler as panPresentAndValid = false.
+  'panMissing',
 ]);
 
 export function isPaiseString(value: unknown): value is string {
@@ -211,6 +214,9 @@ export function filterStatutoryFlags(input: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
     if (STATUTORY_FLAG_KEYS.has(k)) out[k] = v;
+  }
+  if (out.panMissing !== undefined && typeof out.panMissing !== 'boolean') {
+    throw new ValidationError('panMissing must be a boolean');
   }
   validateManualOverride(out, 'pt');
   validateManualOverride(out, 'lwf');

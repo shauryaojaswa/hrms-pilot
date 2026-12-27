@@ -499,7 +499,8 @@ export class EmployeeImportsService {
     };
     const errors = row.issues.filter((issue) => issue.severity === 'error');
     if (errors.length > 0) {
-      return { row: { ...base, outcome: 'REJECT', reason: errors[0]!.code, data: {} }, aadhaarIssue: null };
+      const primary = errors.find((e) => e.code === 'BANK_ACCOUNT_IFSC_SWAPPED') ?? errors[0]!;
+      return { row: { ...base, outcome: 'REJECT', reason: primary.code, data: {} }, aadhaarIssue: null };
     }
     if (!row.employeeCode) {
       if (autoCodeImport) {

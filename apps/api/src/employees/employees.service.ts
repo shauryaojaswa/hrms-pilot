@@ -390,6 +390,97 @@ export class EmployeesService {
     return existing ? run(existing) : this.db.withTenant(tenantId, run);
   }
 
+  /**
+   * Bulk activation of DRAFT employees after onboarding import. Only DRAFT rows
+   * with a joining date AND a work location become ACTIVE; incomplete rows stay
+   * DRAFT and are reported with machine reason codes. All writes happen in ONE
+   * tenant transaction with a single audit entry. Natural idempotency: a repeat
+   * run finds already-ACTIVE rows outside status='DRAFT' and activates 0.
+   */
+  async bulkActivateDrafts(tenantId: string, body: any, actorId: string | null) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('body must be an object');
+    }
+    const hasAllDraft = body.allDraft === true;
+    const hasIds = Array.isArray(body.employeeIds);
+    if (hasAllDraft === hasIds) {
+      throw new BadRequestException('provide either allDraft=true or employeeIds (not both)');
+    }
+    let idList: string[] | null = null;
+    if (hasIds) {
+      const raw: unknown[] = body.employeeIds;
+      if (raw.length === 0 || raw.length > 500) {
+        throw new BadRequestException('employeeIds must contain 1..500 ids');
+      }
+      const cleaned = raw.map((v) => String(v ?? '').trim());
+      if (cleaned.some((id) => !isUuid(id))) throw new BadRequestException('employeeIds must all be uuids');
+      idList = [...new Set(cleaned)].sort();
+    }
+
+    return this.db.withTenant(tenantId, async (client) => {
+      if (idList !== null) {
+        const found = await client.query<{ c: number }>(
+          'SELECT count(*)::int AS c FROM employees WHERE tenant_id=$1 AND id = ANY($2::uuid[])',
+          [tenantId, idList],
+        );
+        if ((found.rows[0]?.c ?? -1) !== idList.length) {
+          throw new BadRequestException('one or more employeeIds were not found in this company');
+        }
+      }
+      const params: any[] = [tenantId];
+      let sql =`SELECT id, employee_code, date_of_joining::text AS date_of_joining, location_id
+                 FROM employees
+                WHERE tenant_id=$1 AND status='DRAFT'`;
+      if (idList !== null) {
+        params.push(idList);
+        sql += ' AND id = ANY($2::uuid[])';
+      }
+      sql += ' ORDER BY employee_code FOR UPDATE';
+      const cand = await client.query<{ id: string; employee_code: string; date_of_joining: string | null; location_id: string | null }>(sql, params);
+
+      const eligibleIds: string[] = [];
+      const skipped: Array<{ employeeCode: string; reason: string }> = [];
+      for (const row of cand.rows) {
+        if (row.date_of_joining === null || row.date_of_joining === '') {
+          skipped.push({ employeeCode: row.employee_code, reason: 'JOINING_DATE_MISSING' });
+        } else if (row.location_id === null || row.location_id === '') {
+          skipped.push({ employeeCode: row.employee_code, reason: 'WORK_LOCATION_MISSING' });
+        } else {
+          eligibleIds.push(row.id);
+        }
+      }
+
+      let activated = 0;
+      if (eligibleIds.length > 0) {
+        const upd = await client.query(
+          `UPDATE employees SET status='ACTIVE' WHERE tenant_id=$1 AND status='DRAFT' AND id = ANY($2::uuid[])`,
+          [tenantId, eligibleIds],
+        );
+        activated = upd.rowCount ?? 0;
+        if (activated !== eligibleIds.length) {
+          throw new BadRequestException('employee statuses changed concurrently — please retry');
+        }
+      }
+
+      await writeAuditLog(client, {
+        tenantId,
+        actorId,
+        action: 'employees.bulk_activate_drafts',
+        entity: 'employee',
+        entityId: null,
+        after: { status: 'ACTIVE', activated, skippedCount: skipped.length, scopedByIds: idList !== null },
+      });
+
+      return {
+        status: 'ACTIVE',
+        activated,
+        skippedCount: skipped.length,
+        activatedIds: eligibleIds,
+        skipped: skipped.slice(0, 200),
+      };
+    });
+  }
+
   async listSalaryVersions(tenantId: string, employeeId: string) {
     if (!isUuid(employeeId)) throw new BadRequestException('id must be a uuid');
     return this.db.withTenant(tenantId, async (c) => {

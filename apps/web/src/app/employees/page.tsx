@@ -79,6 +79,9 @@ export default function EmployeesPage() {
   const [inviteFillCapped, setInviteFillCapped] = useState(false);
 
   const [data, setData] = useState<ListResponse<Employee> | null>(null);
+  const [draftCount, setDraftCount] = useState<number | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkNote, setBulkNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +107,15 @@ export default function EmployeesPage() {
   useEffect(() => {
     setPage(1);
   }, [debouncedSearch, status, locationId]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get<ListResponse<Employee>>('/v1/employees?status=DRAFT&page=1&pageSize=1')
+      .then((res) => { if (active) setDraftCount(res.total ?? 0); })
+      .catch(() => { if (active) setDraftCount(null); });
+    return () => { active = false; };
+  }, [reloadTick]);
 
   useEffect(() => {
     let cancelled = false;
@@ -296,6 +308,22 @@ export default function EmployeesPage() {
 
   const items = data?.items ?? [];
 
+  const activateAllDrafts = async () => {
+    if (draftCount === null || draftCount === 0 || bulkBusy) return;
+    if (typeof window !== 'undefined' && !window.confirm(`Activate ${draftCount} DRAFT employees that have a joining date and work location? Rows missing either will stay DRAFT.`)) return;
+    setBulkBusy(true);
+    setBulkNote(null);
+    try {
+      const res = await api.post<{ activated: number; skippedCount: number }>('/v1/employees/bulk-status', { allDraft: true });
+      setBulkNote(`Activated ${res.activated} employee(s). ${res.skippedCount} stayed DRAFT (missing joining date or work location).`);
+      setReloadTick((t) => t + 1);
+    } catch (err) {
+      setBulkNote(errorMessage(err, 'Could not activate DRAFT employees.'));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -303,6 +331,14 @@ export default function EmployeesPage() {
         subtitle={data ? `${data.total} employee${data.total === 1 ? '' : 's'}` : 'Employee master'}
         actions={
           <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => void activateAllDrafts()}
+              loading={bulkBusy}
+              disabled={draftCount === null || draftCount === 0}
+            >
+              Activate DRAFT{draftCount !== null ? ` (${draftCount})` : ''}
+            </Button>
             <Button
               variant="secondary"
               onClick={toggleDensity}
@@ -318,6 +354,7 @@ export default function EmployeesPage() {
           </div>
         }
       />
+      {bulkNote ? <p className="text-sm text-[var(--muted)]">{bulkNote}</p> : null}
 
       <Card>
         <FilterBar

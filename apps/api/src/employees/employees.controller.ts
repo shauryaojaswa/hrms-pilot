@@ -51,6 +51,12 @@ export class EmployeesController {
     );
   }
 
+  @Post('bulk-status')
+  async bulkStatus(@Tenant() ctx: TenantContext, @Body() body: unknown) {
+    requireRoles(ctx, 'hr.write');
+    return toJsonSafe(await this.svc.bulkActivateDrafts(ctx.tenantId, body, ctx.userId));
+  }
+
   @Patch(':id')
   async patch(@Tenant() ctx: TenantContext, @Param('id') id: string, @Body() body: unknown, @Headers('idempotency-key') key?: string) {
     requireRoles(ctx, 'hr.write');

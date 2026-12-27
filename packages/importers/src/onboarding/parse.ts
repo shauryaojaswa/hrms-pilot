@@ -582,6 +582,28 @@ function parseDataRow(
   const pfAccountNumber = readIdentifierField(sheet, rowNumber, plan, 'pfAccountNumber', raw('pfAccountNumber'), issues);
   const bankAccountNumber = readIdentifierField(sheet, rowNumber, plan, 'bankAccountNumber', raw('bankAccountNumber'), issues);
   const ifsc = readIdentifierField(sheet, rowNumber, plan, 'ifsc', raw('ifsc'), issues);
+  // Explicitly flag bank-account/IFSC transposition without ever correcting it
+  // silently: operator gets one actionable reason instead of two format codes.
+  const rawBankCell = String(raw('bankAccountNumber') ?? '').trim();
+  const rawIfscCell = String(raw('ifsc') ?? '').trim();
+  if (
+    bankAccountNumber === null &&
+    ifsc === null &&
+    rawBankCell !== '' &&
+    rawIfscCell !== '' &&
+    /^[A-Za-z]{4}0[A-Za-z0-9]{6}$/.test(rawBankCell.replace(/\s/g, '')) &&
+    /^\d{6,25}$/.test(rawIfscCell.replace(/[\s-]/g, ''))
+  ) {
+    issues.push({
+      severity: 'error',
+      code: 'BANK_ACCOUNT_IFSC_SWAPPED',
+      sheet: sheet.name,
+      row: rowNumber,
+      column: plan.byField.get('bankAccountNumber')?.index ?? null,
+      field: 'bankAccountNumber',
+      message: `Sheet "${sheet.name}", row ${rowNumber}: Bank account number and IFSC code appear to be swapped in the file — swap the two cells back and re-upload (neither value was corrected automatically).`,
+    });
+  }
 
   // The stipend.
   const stipendPaise = readMoneyField(sheet, rowNumber, plan, raw('stipend'), issues);
