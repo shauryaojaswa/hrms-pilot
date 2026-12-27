@@ -31,8 +31,9 @@ locals {
     ManagedBy   = "terraform"
   }
 
-  app_origin    = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
-  https_enabled = var.certificate_arn != ""
+  app_origin         = var.app_origin != "" ? var.app_origin : "https://${var.domain_name}"
+  cloudfront_primary = var.use_cloudfront && length(var.cloudfront_aliases) > 0
+  https_enabled      = var.certificate_arn != ""
   # When CloudFront is in front of the ALB (use_cloudfront), the browser reaches
   # the app over HTTPS on CloudFront's own hostname even though the ALB itself
   # only has an HTTP listener. Everything the browser is sent to must say https.

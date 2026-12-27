@@ -526,6 +526,40 @@ jobs:
             const liveCertArn = distCfg.ViewerCertificate?.ACMCertificateArn;
             if (!liveCertArn || !liveCertArn.includes(':us-east-1:')) throw new Error('unexpected live CloudFront cert ARN');
 
+            function toHcl(v) {
+              if (v === null || v === undefined) return 'null';
+              if (typeof v === 'boolean' || typeof v === 'number') return String(v);
+              if (typeof v === 'string') return JSON.stringify(v);
+              if (Array.isArray(v)) return '[' + v.map(toHcl).join(', ') + ']';
+              if (typeof v === 'object') return '{ ' + Object.entries(v).map(([k, val]) => (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) ? k : JSON.stringify(k)) + ' = ' + toHcl(val)).join(', ') + ' }';
+              throw new Error('unsupported HCL value type');
+            }
+
+            const allRr = awsJson(['route53', 'list-resource-record-sets', '--hosted-zone-id', zoneId]).ResourceRecordSets || [];
+            const mxRr = allRr.find((s) => s.Name === DOMAIN + '.' && s.Type === 'MX');
+            const mxList = (mxRr?.ResourceRecords || []).map((r) => {
+              const m = String(r.Value).trim().match(/^(\d+)\s+(.+)$/);
+              if (!m) throw new Error('unparseable MX record value format');
+              return { priority: Number(m[1]), host: m[2] };
+            });
+            const apexTxtRr = allRr.find((s) => s.Name === DOMAIN + '.' && s.Type === 'TXT');
+            const apexTxtValues = (apexTxtRr?.ResourceRecords || []).map((r) => r.Value);
+            const dkimRr = allRr.find((s) => s.Name === 'google._domainkey.' + DOMAIN + '.' && s.Type === 'TXT');
+            const dkimValues = (dkimRr?.ResourceRecords || []).map((r) => r.Value);
+            if (mxList.length !== 5 || apexTxtValues.length < 1 || dkimValues.length < 1) {
+              throw new Error('refusing to write email preservation tfvars with missing live records (mx=' + mxList.length + ', txt=' + apexTxtValues.length + ', dkim=' + dkimValues.length + ')');
+            }
+
+            let liveDbToolsTag = '';
+            try {
+              const listDbTd = awsText(['ecs', 'list-task-definitions', '--family-prefix', 'hrms-prod-db-tools', '--sort', 'DESC', '--max-items', '1', '--query', 'taskDefinitionArns[0]'], apSouth);
+              if (listDbTd && listDbTd !== 'None') {
+                const dbTd = awsJson(['ecs', 'describe-task-definition', '--task-definition', listDbTd], apSouth).taskDefinition;
+                const img = dbTd.containerDefinitions[0]?.image || '';
+                if (img.includes(':') && img.lastIndexOf(':') > img.lastIndexOf('/')) liveDbToolsTag = img.slice(img.lastIndexOf(':') + 1);
+              }
+            } catch (e) { console.log('db-tools tag lookup skipped:', String(e.message).slice(0, 100)); }
+
             const rawUpdates = {
               domain_name: { literal: JSON.stringify(DOMAIN) },
               app_origin: { literal: JSON.stringify(ORIGIN) },
@@ -534,8 +568,13 @@ jobs:
               web_image_tag: { literal: JSON.stringify(process.env.WEB_IMAGE_TAG) },
               cloudfront_aliases: { literal: '[' + JSON.stringify(DOMAIN) + ']' },
               cloudfront_certificate_arn: { literal: JSON.stringify(liveCertArn) },
+              route53_manage_zone: { literal: 'true' },
+              preserve_mail_mx: { literal: toHcl(mxList) },
+              preserve_apex_txt: { literal: toHcl(apexTxtValues) },
+              preserve_subdomain_txt: { literal: toHcl({ 'google._domainkey': dkimValues }) },
             };
             if (liveApiTag) rawUpdates.image_tag = { literal: JSON.stringify(liveApiTag) };
+            if (liveDbToolsTag) rawUpdates.db_tools_image_tag = { literal: JSON.stringify(liveDbToolsTag) };
 
             let next = text;
             const updatedKeys = [];
@@ -560,10 +599,12 @@ jobs:
             fs.writeFileSync(outDir + '/tfvars-next.b64', newB64, { mode: 0o600 });
 
             const safeLog = {};
-            for (const k of ['domain_name', 'app_origin', 'api_public_base_url', 'cors_origins', 'web_image_tag', 'image_tag', 'cloudfront_aliases', 'cloudfront_certificate_arn']) {
+            for (const k of ['domain_name', 'app_origin', 'api_public_base_url', 'cors_origins', 'web_image_tag', 'image_tag', 'db_tools_image_tag', 'route53_manage_zone']) {
               const m = next.match(new RegExp('^\\s*' + k + '\\s*=\\s*(.+)$', 'm'));
               safeLog[k] = m ? m[1].trim() : null;
             }
+            safeLog.preserveCounts = { mx: mxList.length, apexTxt: apexTxtValues.length, dkim: dkimValues.length };
+            safeLog.cloudfrontAliasesConfigured = true;
             console.log('TFVARS_DOMAIN_SYNC_JSON ' + JSON.stringify({ updatedKeys, values: safeLog, nonTargetLinesUnchanged: true }));
             summary('### Domain state synced\n- S3 CORS + Cognito LogoutURLs + Google verification CNAME updated\n- Prepared TFVARS_PROD_B64 updates (non-target lines unchanged) for owner-token secret set.\n');
           }

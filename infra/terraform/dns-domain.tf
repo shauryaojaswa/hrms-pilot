@@ -125,8 +125,8 @@ resource "aws_route53_record" "apex_a" {
   type    = "A"
 
   alias {
-    name                   = aws_lb.app.dns_name
-    zone_id                = aws_lb.app.zone_id
+    name                   = local.cloudfront_primary ? aws_cloudfront_distribution.app[0].domain_name : aws_lb.app.dns_name
+    zone_id                = local.cloudfront_primary ? "Z2FDTNDATAQYW2" : aws_lb.app.zone_id
     evaluate_target_health = false
   }
 }
@@ -138,14 +138,14 @@ resource "aws_route53_record" "apex_aaaa" {
   type    = "AAAA"
 
   alias {
-    name                   = aws_lb.app.dns_name
-    zone_id                = aws_lb.app.zone_id
+    name                   = local.cloudfront_primary ? aws_cloudfront_distribution.app[0].domain_name : aws_lb.app.dns_name
+    zone_id                = local.cloudfront_primary ? "Z2FDTNDATAQYW2" : aws_lb.app.zone_id
     evaluate_target_health = false
   }
 }
 
 resource "aws_route53_record" "api_a" {
-  count   = var.route53_manage_zone ? 1 : 0
+  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "api.${var.domain_name}"
   type    = "A"
@@ -158,7 +158,7 @@ resource "aws_route53_record" "api_a" {
 }
 
 resource "aws_route53_record" "api_aaaa" {
-  count   = var.route53_manage_zone ? 1 : 0
+  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "api.${var.domain_name}"
   type    = "AAAA"
@@ -171,7 +171,7 @@ resource "aws_route53_record" "api_aaaa" {
 }
 
 resource "aws_route53_record" "www_a" {
-  count   = var.route53_manage_zone ? 1 : 0
+  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "www.${var.domain_name}"
   type    = "A"
@@ -184,7 +184,7 @@ resource "aws_route53_record" "www_a" {
 }
 
 resource "aws_route53_record" "www_aaaa" {
-  count   = var.route53_manage_zone ? 1 : 0
+  count   = var.route53_manage_zone && !local.cloudfront_primary ? 1 : 0
   zone_id = aws_route53_zone.app[0].zone_id
   name    = "www.${var.domain_name}"
   type    = "AAAA"
