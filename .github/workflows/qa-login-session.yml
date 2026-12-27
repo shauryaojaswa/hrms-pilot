@@ -324,6 +324,37 @@ jobs:
                 knownStatus = 'deleted_now';
               } catch (e) { if (!/UserNotFoundException/.test(String(e.message))) throw e; }
               console.log('QA_KNOWN_LEFTOVER_CHECK ' + knownStatus);
+
+              // WAF sampled requests: report ONLY rule names, action and body byte count (never bodies/headers)
+              try {
+                const acls = awsJson(['wafv2', 'list-web-acls', '--scope', 'REGIONAL']).WebACLs || [];
+                const acl = acls.find((a) => a.Name === 'hrms-prod-waf') || acls[0];
+                if (acl) {
+                  const metrics = (awsJson(['wafv2', 'list-metrics', '--scope', 'REGIONAL']).Metrics || []).filter((m) => m.Namespace === 'AWS/WAFV2');
+                  const now = Math.floor(Date.now() / 1000);
+                  const hits = [];
+                  const checkedMetrics = [];
+                  for (const m of metrics.slice(0, 30)) {
+                    if (m.MetricName === 'ALL') continue;
+                    try {
+                      const sr = awsJson(['wafv2', 'get-sampled-requests'], {
+                        WebACLArn: acl.ARN,
+                        RuleMetricName: m.MetricName,
+                        Scope: 'REGIONAL',
+                        TimeWindow: { StartTime: now - 3600, EndTime: now },
+                        MaxItems: 25,
+                      });
+                      for (const s of (sr.SampledRequests || [])) {
+                        if (s.Action === 'ALLOW') continue;
+                        const bLen = s.RequestBody ? (typeof s.RequestBody === 'string' ? Buffer.from(s.RequestBody, 'base64').length : Number(s.RequestBody) || 0) : 0;
+                        hits.push({ metric: m.MetricName, action: s.Action, ruleInGroup: s.RuleNameWithinRuleGroup || null, approxBodyBytes: bLen });
+                      }
+                      checkedMetrics.push(m.MetricName);
+                    } catch {}
+                  }
+                  console.log('WAF_SAMPLED_BLOCKS_JSON ' + JSON.stringify({ aclName: acl.Name, hitsCount: hits.length, hits: hits.slice(0, 20), metricsCheckedCount: checkedMetrics.length }));
+                }
+              } catch (we) { console.log('WAF_SAMPLED_ERR ' + String(we.message).slice(0, 150)); }
               console.log('QA_DIAG_DONE_OK');
             }
 
