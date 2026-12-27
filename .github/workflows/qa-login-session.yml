@@ -15,6 +15,7 @@ on:
           - provision
           - cleanup
           - diagnose
+          - waf-fix
       confirmation:
         type: string
         required: true
@@ -254,6 +255,42 @@ jobs:
           }
 
           async function main() {
+            if (ACTION === 'waf-fix') {
+              const acls = awsJson(['wafv2', 'list-web-acls', '--scope', 'REGIONAL']).WebACLs || [];
+              const acl = acls.find((a) => a.Name === 'hrms-prod-waf');
+              if (!acl) throw new Error('hrms-prod-waf web acl not found');
+              const got = awsJson(['wafv2', 'get-web-acl', '--name', acl.Name, '--scope', 'REGIONAL', '--id', acl.Id]);
+              const w = got.WebACL;
+              const beforeRules = JSON.stringify(w.Rules);
+              const groupRule = (w.Rules || []).find((r) => r.Name === 'aws-managed-common');
+              if (!groupRule) throw new Error('aws-managed-common rule not found in web acl');
+              const mrg = groupRule.Statement.ManagedRuleGroupStatement;
+              const keep = (mrg.RuleActionOverrides || []).filter((o) => o.Name !== 'SizeRestrictions_BODY');
+              mrg.RuleActionOverrides = [...keep, { Name: 'SizeRestrictions_BODY', ActionToUse: { Allow: {} } }];
+
+              const payload = { Name: w.Name, Id: w.Id, Scope: 'REGIONAL', DefaultAction: w.DefaultAction, Rules: w.Rules, VisibilityConfig: w.VisibilityConfig, LockToken: got.LockToken };
+              for (const k of ['Description', 'CustomResponseBodies', 'CaptchaConfig', 'ChallengeConfig', 'TokenDomains', 'ApplicationConfig']) {
+                if (w[k] !== undefined) payload[k] = w[k];
+              }
+              awsJson(['wafv2', 'update-web-acl'], payload);
+              await sleep(3000);
+              const after = awsJson(['wafv2', 'get-web-acl', '--name', acl.Name, '--scope', 'REGIONAL', '--id', acl.Id]).WebACL;
+              const g2 = after.Rules.find((r) => r.Name === 'aws-managed-common');
+              const ov = (g2.Statement.ManagedRuleGroupStatement.RuleActionOverrides || []).find((o) => o.Name === 'SizeRestrictions_BODY');
+              const rateRule = after.Rules.find((r) => r.Name === 'rate-limit-per-ip');
+              const otherRulesIntact = after.Rules.filter((r) => r.Name !== 'aws-managed-common').length === w.Rules.filter((r) => r.Name !== 'aws-managed-common').length;
+              console.log('WAF_FIX_VERIFY_JSON ' + JSON.stringify({
+                sizeBodyOverrideIsAllow: !!(ov && ov.ActionToUse && ov.ActionToUse.Allow),
+                totalOverridesCount: (g2.Statement.ManagedRuleGroupStatement.RuleActionOverrides || []).length,
+                groupOverrideActionStillNone: !!(groupRule.OverrideAction && groupRule.OverrideAction.None),
+                rateLimitRulePresent: !!rateRule,
+                otherTopLevelRulesCountUnchanged: otherRulesIntact,
+                ruleCount: after.Rules.length,
+              }));
+              if (!ov || !ov.ActionToUse || !ov.ActionToUse.Allow || !rateRule || !otherRulesIntact) throw new Error('post-update WAF verification failed');
+              console.log('WAF_FIX_VERIFIED_OK');
+            }
+
             if (ACTION === 'diagnose') {
               // 1. Recent one-off tasks started by our QA workflow
               const lt = awsJson(['ecs', 'list-tasks', '--cluster', 'hrms-prod-cluster', '--started-by', 'qa-operator-temp-workflow']);
