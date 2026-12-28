@@ -36,8 +36,10 @@ export function ExportMenu({
         const a = document.createElement('a');
         a.href = url;
         a.download = file.filename;
+        document.body.appendChild(a);
         a.click();
-        URL.revokeObjectURL(url);
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
         return;
       }
       const res: any = await api.get(`/v1/exports/${key}?runId=${runId}`);
@@ -52,8 +54,10 @@ export function ExportMenu({
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e: any) {
       alert(e?.message ?? 'Export failed');
     } finally {

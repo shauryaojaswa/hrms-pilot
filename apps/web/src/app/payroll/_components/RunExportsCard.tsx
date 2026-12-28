@@ -59,7 +59,10 @@ export function RunExportsCard({ runId, status }: { runId: string; status: strin
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      URL.revokeObjectURL(url);
+      // Revoking synchronously after anchor.click() cancels large blob downloads
+      // (e.g. a multi-MB 95-payslip ZIP) before Chromium's download manager opens
+      // the URL. Defer revocation just like single payslip downloads do.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
       setLastDownloaded(file.filename || action.key);
     } catch (e: any) {
       // A missing role (403), an unknown run (404) or a refused format (400)
