@@ -1,0 +1,64 @@
+name: temporary finish Web UI cloud pass (remove after run)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: temp-finish-cloud
+  cancel-in-progress: false
+
+jobs:
+  run-finish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      NODE_PATH: /tmp/qa-deps/node_modules
+      QA_WORKDIR: ${{ github.workspace }}/.qa-finish/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-finish/out
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright & Excel deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright write-excel-file
+
+      - name: Install Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run finish verification pass
+        env:
+          QA_LOGIN_USER: amit@hrlance.in
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-finish/finish-cloud.cjs
+
+      - name: Upload report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finish-web-ui-results
+          path: |
+            .qa-finish/out/finish-report.json
+            .qa-finish/out/shots/
+          if-no-files-found: warn
+          retention-days: 1
