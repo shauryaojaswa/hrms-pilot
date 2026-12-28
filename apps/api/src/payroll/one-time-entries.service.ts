@@ -100,7 +100,12 @@ export class OneTimeEntriesService {
       input.note === undefined || input.note === null ? null : String(input.note).slice(0, 500);
 
     return this.db.withTenant(context.tenantId, async (client) => {
-      const employee = await client.query(`SELECT id FROM employees WHERE tenant_id = $1 AND id = $2`, [
+      // FOR UPDATE serialises concurrent creates for the same employee: two
+      // identical requests racing past the duplicate SELECT below used to insert
+      // two rows (money paid twice) when no Idempotency-Key was sent. The row
+      // lock makes the second transaction wait, then its duplicate SELECT sees
+      // the committed row and returns 409.
+      const employee = await client.query(`SELECT id FROM employees WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [
         context.tenantId,
         input.employeeId,
       ]);

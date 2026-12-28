@@ -523,7 +523,8 @@ export class PayrollService {
         `SELECT id, status, entity_id,
                 coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
                 coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
-           FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+           FROM payroll_runs WHERE tenant_id = $1 AND id = $2
+           FOR UPDATE`,
         [context.tenantId, runId],
       );
       const run = rows[0];
@@ -561,12 +562,26 @@ export class PayrollService {
         throw new BadRequestException('run has a negative net pay and cannot be locked');
       }
 
-      await client.query(
+      // Conditional update + RETURNING as defence in depth on top of SELECT ... FOR
+      // UPDATE: a concurrent locker that waited on the row lock must get a clean
+      // 400 with NO second 'payroll.run.locked' audit row (it used to return 201
+      // and write a duplicate audit entry).
+      const locked = await client.query<{ id: string }>(
         `UPDATE payroll_runs
             SET status = 'LOCKED', locked_at = now()
-          WHERE tenant_id = $1 AND id = $2 AND status = 'APPROVED'`,
+          WHERE tenant_id = $1 AND id = $2 AND status = 'APPROVED'
+          RETURNING id`,
         [context.tenantId, runId],
       );
+      if (locked.rows.length === 0) {
+        const current = await client.query<{ status: string }>(
+          `SELECT status FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+          [context.tenantId, runId],
+        );
+        throw new BadRequestException(
+          `run is ${current.rows[0]?.status ?? 'unknown'}; only an APPROVED run can be locked`,
+        );
+      }
       await writeAuditLog(client, { tenantId: context.tenantId, actorId: context.userId, action: 'payroll.run.locked', entity: 'payroll_run', entityId: runId });
 
       const totals = await client.query<{ gross: string; deductions: string; net: string; employer: string; count: string }>(
@@ -618,7 +633,8 @@ export class PayrollService {
         `SELECT id, status, engine_version, snapshot_hash, created_by, entity_id,
                 coalesce(pf_admin_top_up_paisa, 0) AS pf_admin_top_up_paisa,
                 coalesce(lwf_employer_min_top_up_paisa, 0) AS lwf_employer_min_top_up_paisa
-           FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+           FROM payroll_runs WHERE tenant_id = $1 AND id = $2
+           FOR UPDATE`,
         [context.tenantId, runId],
       );
       if (rows.length === 0) throw new NotFoundException('payroll run not found');
