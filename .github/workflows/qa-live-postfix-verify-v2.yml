@@ -1,0 +1,86 @@
+name: temporary live post-fix verification v2 (remove after run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        description: 'dispatch nonce'
+        type: string
+        required: false
+        default: 'v1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-live-verify-rollout-v2
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+    env:
+      AWS_REGION: ap-south-1
+      NODE_PATH: /tmp/qa-deps/node_modules
+      QA_WORKDIR: ${{ github.workspace }}/.qa-live-verify2/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-live-verify2/out
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright, Excel and zip reader deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright write-excel-file fflate
+
+      - name: Install Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Run live verification
+        env:
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-live-verify2/verify-live.cjs
+
+      - name: Sweep temp company if any survived
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .qa-live-verify2/sweep.cjs
+
+      - name: Upload verification report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-verify-results
+          path: |
+            .qa-live-verify2/out/report.json
+            .qa-live-verify2/out/shots/
+          if-no-files-found: warn
+          retention-days: 1
