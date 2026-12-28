@@ -375,3 +375,61 @@ describe('parser warnings surfaced and panMissing list filter', () => {
     expect((await call('GET', '/v1/employees?panMissing=bogus')).status).toBe(400);
   });
 });
+
+describe('adversarial input hardening: identifier formats, bidi controls, reimbursement purpose', () => {
+  it('rejects malformed UAN on manual POST and PATCH, trims outer spaces on valid 12-digit UAN', async () => {
+    const badUans = ['7512-3456-7890', '７５１２３４５６７８９０', '75123456789A', '12345678901', '1234567890123', 751234567890, '75 1234 5678'];
+    let n = 0;
+    for (const uan of badUans) {
+      n++;
+      const r = await call('POST', '/v1/employees', { body: { employeeCode: 'UAN-FMT-BAD-' + n, fullName: 'QA Bad Uan', status: 'DRAFT', locationId: locA, uan } });
+      expect(r.status, JSON.stringify({ uan, status: r.status })).toBe(400);
+    }
+    const good = synthUan();
+    const created = await mkEmpWithLoc('UAN-FMT-OK', locA, { uan: '  ' + good + '  ' });
+    expect(created).toBeTruthy();
+
+    // PATCH attempts with malformed UAN all refused, original UAN unchanged
+    const patchBad = await call('PATCH', `/v1/employees/${created}`, { body: { uan: '75-123456789' } });
+    expect(patchBad.status).toBe(400);
+    const got = await call('GET', `/v1/employees/${created}`);
+    expect(got.json.uan).toBe(good);
+  });
+
+  it('rejects malformed PAN (fullwidth, length, non-string) on POST and PATCH, uppercases valid lowercase PAN', async () => {
+    const badPans = ['ＱＷＥＲＴ１２３４Ｚ', '12345', 'ABCDE12345F', 'ABCDE1234', 'ABCD1234EF', 12345];
+    let n = 0;
+    for (const pan of badPans) {
+      n++;
+      const r = await call('POST', '/v1/employees', { body: { employeeCode: 'PAN-FMT-BAD-' + n, fullName: 'QA Bad Pan', status: 'DRAFT', locationId: locA, pan } });
+      expect(r.status).toBe(400);
+    }
+    const lowerPan = synthPan().toLowerCase();
+    const id = await mkEmpWithLoc('PAN-FMT-LOWER', locA, { pan: lowerPan });
+    const got = await call('GET', `/v1/employees/${id}`);
+    expect(got.json.pan).toBe(lowerPan.toUpperCase());
+
+    const patchBad = await call('PATCH', `/v1/employees/${id}`, { body: { pan: 'not-a-pan' } });
+    expect(patchBad.status).toBe(400);
+  });
+
+  it('rejects bidi override/embedding/isolate controls in names while allowing normal Indian scripts', async () => {
+    const bidiFull = await call('POST', '/v1/employees', { body: { employeeCode: 'BIDI-FULL', fullName: 'QA \u202E spoof\u202C', status: 'DRAFT', locationId: locA } });
+    const bidiCode = await call('POST', '/v1/employees', { body: { employeeCode: 'BIDI\u202ACODE', fullName: 'QA Bidi Code', status: 'DRAFT', locationId: locA } });
+    const bidiFather = await call('POST', '/v1/employees', { body: { employeeCode: 'BIDI-FATHER', fullName: 'QA Bidi Father', fatherName: 'F\u2067athers', status: 'DRAFT', locationId: locA } });
+    expect([bidiFull.status, bidiCode.status, bidiFather.status]).toEqual([400, 400, 400]);
+
+    const okScripts = await mkEmpWithLoc('BIDI-NORMAL-SCRIPTS', locA, { fullName: 'अरुण குமார் শর্মা' });
+    expect(okScripts).toBeTruthy();
+  });
+
+  it('reimbursement purpose must be a string and bad paise ranges still return 400', async () => {
+    const empId = await mkEmpWithLoc('PURPOSE-TYPE-1', locA);
+    for (const purpose of [{ text: 'x' }, ['x'], 123, true]) {
+      expect((await call('POST', `/v1/employees/${empId}/reimbursements`, { body: { purpose, amountPaise: '100', incurredOn: '2026-10-05' } })).status).toBe(400);
+    }
+    expect((await call('POST', `/v1/employees/${empId}/reimbursements`, { body: { purpose: 'QA Taxi', amountPaise: '100', incurredOn: '2026-10-05' } })).status).toBe(201);
+    expect((await call('POST', `/v1/employees/${empId}/reimbursements`, { body: { purpose: 'QA Neg', amountPaise: '-100', incurredOn: '2026-10-05' } })).status).toBe(400);
+    expect((await call('POST', `/v1/employees/${empId}/reimbursements`, { body: { purpose: 'QA Huge', amountPaise: '99999999999999999999999999', incurredOn: '2026-10-05' } })).status).toBe(400);
+  });
+});

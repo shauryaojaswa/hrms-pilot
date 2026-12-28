@@ -180,7 +180,7 @@ describe('identifier encryption', () => {
 
   it('lookup by PAN finds the employee (decrypt-and-compare)', async () => {
     const loc = (await owner.query(`SELECT location_id FROM employees WHERE tenant_id=$1 LIMIT 1`, [tenantA])).rows[0].location_id;
-    const pan = 'FINDME1234P';
+    const pan = 'FINDE1234P';
     const created = await call('/v1/employees', {
       method: 'POST', tenantId: tenantA, userId: USER_1, roles: ['hr.write'],
       body: {

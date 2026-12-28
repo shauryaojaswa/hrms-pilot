@@ -843,6 +843,32 @@ export class EmployeesService {
     for (const account of Array.isArray(body.bankAccounts) ? body.bankAccounts : []) {
       assertSpreadsheetSafeText((account as Record<string, unknown>)?.accountHolder, 'accountHolder');
     }
+    // Manual create and patch must enforce the SAME identifier shapes the
+    // import parser enforces: UAN is exactly 12 ASCII digits and PAN is
+    // 5 letters + 4 digits + 1 letter (after trim/uppercase). Without this a
+    // hyphenated or full-width UAN could be stored here yet never come from
+    // an import, and reach statutory files later.
+    if (body.uan !== undefined && body.uan !== null && String(body.uan).trim() !== '') {
+      if (typeof body.uan !== 'string' || !/^\d{12}$/.test(body.uan.trim())) {
+        throw new ValidationError('uan must be a 12-digit number');
+      }
+    }
+    if (body.pan !== undefined && body.pan !== null && String(body.pan).trim() !== '') {
+      if (typeof body.pan !== 'string' || !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizePan(body.pan))) {
+        throw new ValidationError('pan must be in the format AAAAA1234A');
+      }
+    }
+    // Bidi override/embedding/isolate characters let text render backwards on
+    // screen, payslip and statutory PDF (Trojan-Source display spoofing).
+    for (const [val, label] of [
+      [body.fullName, 'fullName'],
+      [body.employeeCode, 'employeeCode'],
+      [body.fatherName, 'fatherName'],
+    ] as const) {
+      if (typeof val === 'string' && /[\u202A-\u202E\u2066-\u2069]/.test(val)) {
+        throw new ValidationError(`${label} must not contain bidirectional formatting control characters`);
+      }
+    }
   }
 
   /**
@@ -1154,7 +1180,9 @@ export class EmployeesService {
 
   async createReimbursement(tenantId: string, employeeId: string, body: any, userId: string) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(employeeId)) throw new BadRequestException('id must be a uuid');
-    const purpose = String(body?.purpose ?? '').trim();
+    const rawPurpose = body?.purpose;
+    if (rawPurpose !== undefined && rawPurpose !== null && typeof rawPurpose !== 'string') throw new BadRequestException('purpose must be a string');
+    const purpose = (typeof rawPurpose === 'string' ? rawPurpose : '').trim();
     if (purpose.length === 0) throw new BadRequestException('purpose is required');
     if (!/^-?\d+$/.test(String(body?.amountPaise ?? ''))) throw new BadRequestException('amountPaise must be integer paise string');
     if (typeof body?.incurredOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.incurredOn)) throw new BadRequestException('incurredOn must be YYYY-MM-DD');
