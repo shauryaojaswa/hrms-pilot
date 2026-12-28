@@ -56,14 +56,115 @@ export class PayslipService {
     employeeId: string,
     runId: string,
   ): Promise<{ model: PayslipModel; input: PayslipInput }> {
-    const items = await this.buildMany(context, [employeeId], runId);
-    const found = items[0];
-    if (!found) {
-      throw new NotFoundException(
-        'no computed payslip for this employee and run (the run may predate payslip storage)',
+    return this.db.withTenant(context.tenantId, async (client: pg.PoolClient) => {
+      const statement = await client.query<{
+        result: Record<string, unknown>;
+        gross_paisa: string;
+      }>(
+        `SELECT result, gross_paisa
+           FROM payroll_statements
+          WHERE tenant_id = $1 AND run_id = $2 AND employee_id = $3`,
+        [context.tenantId, runId, employeeId],
       );
-    }
-    return { model: found.model, input: found.input };
+      const row = statement.rows[0];
+      if (!row || !row.result) {
+        throw new NotFoundException(
+          'no computed payslip for this employee and run (the run may predate payslip storage)',
+        );
+      }
+
+      const employee = await client.query<{
+        employee_code: string;
+        full_name: string;
+        date_of_joining: string;
+        designation_id: string | null;
+        department_id: string | null;
+        location_id: string;
+      }>(
+        `SELECT employee_code, full_name, date_of_joining, designation_id, department_id, location_id
+           FROM employees WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, employeeId],
+      );
+      const person = employee.rows[0];
+      if (!person) throw new NotFoundException('employee not found');
+
+      const location = await client.query<{ name: string; entity_id: string }>(
+        `SELECT name, entity_id FROM work_locations WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, person.location_id],
+      );
+      const entity = await client.query<{
+        name: string;
+        pan: string | null;
+        gstin: string | null;
+        pf_code: string | null;
+        esi_code: string | null;
+        address: { lines?: string[] } | null;
+      }>(
+        `SELECT name, pan, gstin, pf_code, esi_code, address
+           FROM legal_entities WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, location.rows[0]?.entity_id ?? ''],
+      );
+
+      const run = await client.query<{ period_id: string }>(
+        `SELECT period_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, runId],
+      );
+      const period = await client.query<{ year: number; month: number; start_date: string; end_date: string }>(
+        `SELECT year, month, start_date, end_date FROM payroll_periods
+          WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, run.rows[0]?.period_id ?? ''],
+      );
+      const p = period.rows[0];
+
+      const designation = person.designation_id
+        ? (
+            await client.query<{ name: string }>(
+              `SELECT name FROM designations WHERE tenant_id = $1 AND id = $2`,
+              [context.tenantId, person.designation_id],
+            )
+          ).rows[0]?.name
+        : undefined;
+      const department = person.department_id
+        ? (
+            await client.query<{ name: string }>(
+              `SELECT name FROM departments WHERE tenant_id = $1 AND id = $2`,
+              [context.tenantId, person.department_id],
+            )
+          ).rows[0]?.name
+        : undefined;
+
+      const result = revivePaise(row.result) as unknown as PayrollResult;
+
+      const input: PayslipInput = {
+        employee: {
+          employeeCode: person.employee_code,
+          fullName: person.full_name,
+          designation,
+          department,
+          location: location.rows[0]?.name,
+          dateOfJoining: String(person.date_of_joining),
+        },
+        period: {
+          year: p?.year ?? 0,
+          month: p?.month ?? 0,
+          label: p ? `${MONTHS[p.month - 1]} ${p.year}` : '',
+          periodStart: String(p?.start_date ?? ''),
+          periodEnd: String(p?.end_date ?? ''),
+        },
+        company: {
+          name: entity.rows[0]?.name ?? '',
+          addressLines: entity.rows[0]?.address?.lines,
+          gstin: entity.rows[0]?.gstin ?? undefined,
+          pan: entity.rows[0]?.pan ?? undefined,
+          pfCode: entity.rows[0]?.pf_code ?? undefined,
+          esiCode: entity.rows[0]?.esi_code ?? undefined,
+        },
+        result,
+        rulePackVersions: result.rulePackVersions,
+      };
+
+      return { model: buildPayslipModel(input), input };
+    });
   }
 
   /**
@@ -120,8 +221,8 @@ export class PayslipService {
       LEFT JOIN payroll_periods p ON p.tenant_id = r.tenant_id AND p.id = r.period_id
       LEFT JOIN designations d ON d.tenant_id = e.tenant_id AND d.id = e.designation_id
       LEFT JOIN departments dp ON dp.tenant_id = e.tenant_id AND dp.id = e.department_id
-          WHERE s.tenant_id = $1 AND s.run_id = $2 AND s.employee_id = ANY($3::uuid[])`,
-        [context.tenantId, runId, employeeIds],
+          WHERE s.tenant_id = $1 AND s.run_id = $2`,
+        [context.tenantId, runId],
       );
 
       const byEmployee = new Map<string, PayslipModel>();

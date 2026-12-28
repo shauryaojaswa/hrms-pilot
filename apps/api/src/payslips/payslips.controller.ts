@@ -74,7 +74,11 @@ export class PayslipsController {
     requireRoles(context, 'payroll.export');
     if (!runId || !isUuid(runId)) throw new BadRequestException('runId (uuid) is required');
 
-    const MAX_ARCHIVE = 1000;
+    // Synchronous HTTP budget guard: Fargate api runs on 0.5 vCPU and each
+    // protected PDF takes ~0.35-0.4s of CPU there, so >~120 PDFs would run past
+    // ALB/CloudFront's 60s origin response timeout (and hold CPU for minutes).
+    // Bounded clearly with 400 rather than timing out and disrupting the task.
+    const MAX_ARCHIVE = 120;
     const info = await this.db.withTenant(context.tenantId, async (client) => {
       const run = await client.query<{ id: string; status: string; entity_id: string }>(
         `SELECT id, status, entity_id FROM payroll_runs WHERE tenant_id = $1 AND id = $2`,
@@ -95,7 +99,9 @@ export class PayslipsController {
         throw new NotFoundException('this run has no stored payslips');
       }
       if (emps.rows.length > MAX_ARCHIVE) {
-        throw new BadRequestException(`an archive is bounded at ${MAX_ARCHIVE} payslips`);
+        throw new BadRequestException(
+          `an archive is bounded at ${MAX_ARCHIVE} payslips per download (this run has more); download individual payslip PDFs instead`,
+        );
       }
       await writeAuditLog(client, {
         tenantId: context.tenantId,
@@ -114,41 +120,34 @@ export class PayslipsController {
     });
 
     // One batched query for all payslip models (instead of ~8 round-trips per
-    // employee), then bounded-concurrency protected PDF rendering. Preserves
-    // info.employeeIds order in the archive and the password proof gate.
+    // employee). Render sequentially and yield a real macrotask turn after every
+    // PDF (setTimeout 0 -> timers + poll I/O phase, not just microtasks) so
+    // /health/ready keeps responding in milliseconds while PDFKit uses CPU.
+    // Without a macrotask yield, a 37s microtask chain starves health checks and
+    // ALB deregisters/kills the task mid-download (502). Sequential order also
+    // keeps the archive entry order and duplicate-name disambiguation exact.
     const built = await this.payslips.buildMany(context, info.employeeIds, runId);
-    const RENDER_CONCURRENCY = 8;
     const files: Array<{ name: string; content: Uint8Array }> = [];
     const seenNames = new Set<string>();
-    for (let i = 0; i < built.length; i += RENDER_CONCURRENCY) {
-      const batch = built.slice(i, i + RENDER_CONCURRENCY);
-      const rendered = await Promise.all(
-        batch.map(async ({ employeeId, model }) => {
-          const document = await renderProtectedPayslipPdf(model, {
-            userPassword: derivePayslipPassword(context.tenantId, employeeId),
-            ownerPassword: derivePayslipOwnerPassword(context.tenantId, employeeId),
-          });
-          // Never put a PDF in the archive that failed its own password proof.
-          if (!document.protected) {
-            throw new BadRequestException(
-              'a payslip PDF failed its password-protection check and the archive was not produced',
-            );
-          }
-          let base = payslipFileName(model, 'pdf');
-          if (info.status !== 'LOCKED' && info.status !== 'PUBLISHED') {
-            base = base.replace(/\.pdf$/, '-DRAFT.pdf');
-          }
-          return { employeeId, base, content: document.bytes };
-        }),
-      );
-      for (const item of rendered) {
-        let base = item.base;
-        if (seenNames.has(base)) {
-          base = base.replace(/\.pdf$/, `-${item.employeeId.slice(0, 8)}.pdf`);
-        }
-        seenNames.add(base);
-        files.push({ name: base, content: item.content });
+    for (const { employeeId, model } of built) {
+      const document = await renderProtectedPayslipPdf(model, {
+        userPassword: derivePayslipPassword(context.tenantId, employeeId),
+        ownerPassword: derivePayslipOwnerPassword(context.tenantId, employeeId),
+      });
+      // Never put a PDF in the archive that failed its own password proof.
+      if (!document.protected) {
+        throw new BadRequestException(
+          'a payslip PDF failed its password-protection check and the archive was not produced',
+        );
       }
+      let base = payslipFileName(model, 'pdf');
+      if (info.status !== 'LOCKED' && info.status !== 'PUBLISHED') {
+        base = base.replace(/\.pdf$/, '-DRAFT.pdf');
+      }
+      if (seenNames.has(base)) base = base.replace(/\.pdf$/, `-${employeeId.slice(0, 8)}.pdf`);
+      seenNames.add(base);
+      files.push({ name: base, content: document.bytes });
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
 
     const zip = renderStoredZip(files, MAX_ARCHIVE);

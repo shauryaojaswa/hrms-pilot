@@ -368,6 +368,25 @@ describe('bulk payslip ZIP archive scales past 120 payslips within origin timeou
       );
     }
 
+    // Concurrent health-check prober simulating ALB /health checks while PDF CPU runs.
+    let stopProbing = false;
+    const pingStatuses: number[] = [];
+    let maxPingMs = 0;
+    const prober = (async () => {
+      while (!stopProbing) {
+        const tp = Date.now();
+        try {
+          const r = await fetch(`${baseUrl}/health/ready`, { headers: { connection: 'close' } });
+          pingStatuses.push(r.status);
+          await r.arrayBuffer();
+        } catch {
+          pingStatuses.push(0);
+        }
+        maxPingMs = Math.max(maxPingMs, Date.now() - tp);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    })();
+
     const t0 = Date.now();
     const res = await call(`/v1/payroll/payslips/archive?runId=${runId}`, {
       tenantId: tenantA,
@@ -375,11 +394,18 @@ describe('bulk payslip ZIP archive scales past 120 payslips within origin timeou
       roles: ['payroll.export'],
     });
     const elapsedMs = Date.now() - t0;
+    stopProbing = true;
+    await prober;
+
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('application/zip');
     expect(res.headers['content-disposition']).toContain('-DRAFT.zip');
     // Must finish well inside CloudFront's ~60s origin timeout (old path took >60-90s).
-    expect(elapsedMs).toBeLessThan(30000);
+    expect(elapsedMs).toBeLessThan(45000);
+    // Health endpoint must stay responsive during archive rendering (ALB timeout=5s, threshold=3).
+    expect(pingStatuses.length).toBeGreaterThanOrEqual(3);
+    expect(pingStatuses.every((s) => s === 200)).toBe(true);
+    expect(maxPingMs).toBeLessThan(2500);
 
     const files = unzipSync(new Uint8Array(res.buffer));
     const names = Object.keys(files);
@@ -409,4 +435,46 @@ describe('bulk payslip ZIP archive scales past 120 payslips within origin timeou
       expect(singleText).toEqual(archiveText);
     }
   }, 120_000);
+
+  it('returns a clean fast 400 above 120 payslips instead of timing out the task', async () => {
+    await owner.query(
+      `INSERT INTO payroll_periods (tenant_id, year, month, start_date, end_date)
+       VALUES ($1, 2027, 2, '2027-02-01', '2027-02-28') ON CONFLICT DO NOTHING`,
+      [tenantA],
+    );
+    const run121 = (
+      await owner.query(
+        `INSERT INTO payroll_runs (tenant_id, period_id, entity_id, status, engine_version)
+         SELECT $1, p.id, l.entity_id, 'COMPUTED', 'test'
+           FROM payroll_periods p, work_locations l
+          WHERE p.tenant_id = $1 AND p.year = 2027 AND p.month = 2 AND l.tenant_id = $1
+          LIMIT 1
+         RETURNING id`,
+        [tenantA],
+      )
+    ).rows[0].id as string;
+    for (let i = 1; i <= 121; i++) {
+      const eid = (await owner.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1, $2, $3, '1992-05-10', 'FEMALE', '2021-06-15', $4) RETURNING id`,
+        [tenantA, `BIG-${String(i).padStart(3, '0')}`, `Big Person ${i}`, locationA],
+      )).rows[0].id as string;
+      await owner.query(
+        `INSERT INTO payroll_statements
+           (tenant_id, run_id, employee_id, gross_paisa, deductions_paisa, net_paisa, output_hash, result)
+         VALUES ($1, $2, $3, 2000000, 360000, 1640000, $4, $5)`,
+        [tenantA, run121, eid, `big-hash-${i}`, fixtureStoredResult(`BIG-${i}`, '1640000')],
+      );
+    }
+    const t0 = Date.now();
+    const res = await call(`/v1/payroll/payslips/archive?runId=${run121}`, {
+      tenantId: tenantA,
+      userId: userA,
+      roles: ['payroll.export'],
+    });
+    const ms = Date.now() - t0;
+    expect(res.status).toBe(400);
+    expect(res.json.message).toContain('bounded at 120');
+    expect(ms).toBeLessThan(5000);
+  }, 60_000);
 });
