@@ -1,0 +1,129 @@
+name: temporary web-only image rollout and tfvars sync (remove after run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      web_tag:
+        type: string
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-web-only-rollout
+  cancel-in-progress: false
+
+jobs:
+  roll-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: production
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: Roll web only and verify
+        env:
+          WEB_TAG: ${{ inputs.web_tag }}
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/web-rollout-out
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const aws = (args, obj) => {
+            const a = [...args, '--region', 'ap-south-1', '--output', 'json'];
+            if (obj !== undefined) {
+              fs.writeFileSync('/tmp/web-rollout-out/in.json', JSON.stringify(obj));
+              return JSON.parse(execFileSync('aws', [...a, '--cli-input-json', 'file:///tmp/web-rollout-out/in.json'], { encoding: 'utf8', maxBuffer: 32*1024*1024 }) || '{}');
+            }
+            return JSON.parse(execFileSync('aws', a, { encoding: 'utf8', maxBuffer: 32*1024*1024 }) || '{}');
+          };
+          const acct = aws(['sts', 'get-caller-identity']).Account;
+          if (acct !== '932432120879') throw new Error('wrong account');
+          const imageUri = `932432120879.dkr.ecr.ap-south-1.amazonaws.com/hrms-prod-web:${process.env.WEB_TAG}`;
+          const imgs = aws(['ecr', 'describe-images', '--repository-name', 'hrms-prod-web', '--image-ids', `imageTag=${process.env.WEB_TAG}`]).imageDetails || [];
+          if (!imgs.length) throw new Error('image tag not found in ECR: ' + imageUri);
+
+          const cluster = 'hrms-prod-cluster';
+          const svcs = aws(['ecs', 'describe-services', '--cluster', cluster, '--services', 'web', 'api', 'worker']).services;
+          const webSvc = svcs.find(s => s.serviceName === 'web');
+          const beforeApiTd = svcs.find(s => s.serviceName === 'api').taskDefinition;
+          const beforeWorkerTd = svcs.find(s => s.serviceName === 'worker').taskDefinition;
+
+          const curTd = aws(['ecs', 'describe-task-definition', '--task-definition', webSvc.taskDefinition]).taskDefinition;
+          const tagsRes = aws(['ecs', 'list-tags-for-resource', '--resource-arn', curTd.taskDefinitionArn]);
+          const allowed = ['family','taskRoleArn','executionRoleArn','networkMode','containerDefinitions','volumes','placementConstraints','requiresCompatibilities','cpu','memory','pidMode','ipcMode','proxyConfiguration','inferenceAccelerators','ephemeralStorage','runtimePlatform'];
+          const payload = {};
+          for (const k of allowed) if (curTd[k] !== undefined && curTd[k] !== null) payload[k] = structuredClone(curTd[k]);
+          payload.containerDefinitions = structuredClone(curTd.containerDefinitions);
+          const mc = payload.containerDefinitions.filter(c => c.name === 'web');
+          if (mc.length !== 1) throw new Error('expected 1 web container');
+          const prevImage = mc[0].image;
+          mc[0].image = imageUri;
+          const cleanTags = (tagsRes?.tags || []).filter(t => t && t.key && !String(t.key).startsWith('aws:'));
+          if (cleanTags.length) payload.tags = cleanTags;
+
+          const norm = (list) => JSON.stringify(list.map(c => ({ ...c, image: c.name === 'web' ? 'PINNED' : c.image })));
+          if (norm(curTd.containerDefinitions) !== norm(payload.containerDefinitions)) throw new Error('non-image container field changed!');
+
+          const reg = aws(['ecs', 'register-task-definition'], payload);
+          const newTd = reg.taskDefinition.taskDefinitionArn;
+          console.log('WEB_TD_REGISTERED', prevImage, '->', imageUri, 'td', newTd);
+          aws(['ecs', 'update-service', '--cluster', cluster, '--service', 'web', '--task-definition', newTd]);
+
+          const deadline = Date.now() + 14 * 60 * 1000;
+          let ok = false, cur;
+          while (Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 12000));
+            cur = aws(['ecs', 'describe-services', '--cluster', cluster, '--services', 'web']).services[0];
+            if (cur.deployments.some(d => d.rolloutState === 'FAILED')) throw new Error('web rolloutState FAILED');
+            ok = cur.runningCount === cur.desiredCount && cur.pendingCount === 0 && cur.deployments.length === 1 && cur.deployments[0].taskDefinition === newTd && cur.deployments[0].rolloutState === 'COMPLETED';
+            console.log('poll web', JSON.stringify({ running: cur.runningCount, pending: cur.pendingCount, deps: cur.deployments.map(d => [d.status, d.rolloutState]) }));
+            if (ok) break;
+          }
+          if (!ok) throw new Error('web did not stabilize');
+
+          // Verify api and worker untouched
+          const afterSvcs = aws(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'worker']).services;
+          if (afterSvcs.find(s => s.serviceName === 'api').taskDefinition !== beforeApiTd) throw new Error('api task def changed!');
+          if (afterSvcs.find(s => s.serviceName === 'worker').taskDefinition !== beforeWorkerTd) throw new Error('worker task def changed!');
+
+          // Target health
+          const targetHealth = [];
+          for (const lb of cur.loadBalancers || []) {
+            const th = aws(['elbv2', 'describe-target-health', '--target-group-arn', lb.targetGroupArn]);
+            for (const t of (th.TargetHealthDescriptions || [])) targetHealth.push(t.TargetHealth?.State);
+          }
+          for (const [label, url] of [['login', 'https://hrlance.in/login'], ['health', 'https://hrlance.in/health']]) {
+            const r = await fetch(url, { signal: AbortSignal.timeout(20000) });
+            if (r.status !== 200) throw new Error(label + ' HTTP ' + r.status);
+          }
+
+          const text = Buffer.from(process.env.TFVARS_B64.trim(), 'base64').toString('utf8');
+          const re = /^web_image_tag\s*=.*$/m;
+          if (!re.test(text)) throw new Error('web_image_tag not found in TFVARS_PROD_B64');
+          const next = text.replace(re, `web_image_tag = "${process.env.WEB_TAG}"`);
+          const strip = s => s.split(/\r?\n/).filter(l => !/^web_image_tag\s*=/.test(l));
+          if (JSON.stringify(strip(text)) !== JSON.stringify(strip(next))) throw new Error('non-web_image_tag tfvars line changed!');
+
+          const ev = { prevImage, newImage: imageUri, webTaskDefinition: cur.taskDefinition, targetHealth, apiTaskDefUnchanged: true, workerTaskDefUnchanged: true };
+          fs.writeFileSync('/tmp/web-rollout-out/web-rollout-evidence.json', JSON.stringify(ev, null, 2));
+          fs.writeFileSync('/tmp/web-rollout-out/tfvars-next.b64', Buffer.from(next, 'utf8').toString('base64'));
+          console.log('WEB_ROLLOUT_OK ' + JSON.stringify(ev));
+          EOF
+
+      - name: Upload rollout evidence and tfvars (deleted after use)
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-rollout-evidence
+          path: /tmp/web-rollout-out/
+          retention-days: 1
+          if-no-files-found: error
