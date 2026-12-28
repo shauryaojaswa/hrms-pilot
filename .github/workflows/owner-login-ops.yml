@@ -7,9 +7,9 @@ on:
         type: choice
         required: true
         options:
-          - inspect
-          - ensure-owner-login
           - cleanup-qa-cognito-orphans
+          - ensure-owner-login
+          - cleanup-owner-qa-tenant
       target_email:
         type: string
         required: false
@@ -65,7 +65,7 @@ jobs:
           
           const ACTION = process.env.OPS_ACTION;
           const TARGET_EMAIL = (process.env.TARGET_EMAIL || '').trim();
-                    const BIND_OPERATOR_ID = (process.env.BIND_OPERATOR_ID || '').trim();
+          const BIND_OPERATOR_ID = (process.env.BIND_OPERATOR_ID || '').trim();
           const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
           const isUuid = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || ''));
           
@@ -233,98 +233,167 @@ jobs:
           }
           
           async function main() {
-                      if (ACTION === 'inspect') {
-                        const users = [];
-                        let pToken;
-                        do {
-                          const args = ['cognito-idp', 'list-users', '--user-pool-id', poolId, '--limit', '60'];
-                          if (pToken) args.push('--pagination-token', pToken);
-                          const r = awsJson(args);
-                          for (const u of (r.Users || [])) {
-                            const attrs = Object.fromEntries((u.Attributes || []).map((a) => [a.Name, a.Value]));
-                            users.push({ username: u.Username, status: u.UserStatus, enabled: u.Enabled, email: attrs.email || null, sub: attrs.sub, hasCustomTenant: !!attrs['custom:tenant_id'] });
-                          }
-                          pToken = r.PaginationToken;
-                        } while (pToken);
+            if (ACTION === 'cleanup-qa-cognito-orphans') {
+              async function findOrphans() {
+                const out = [];
+                let pToken;
+                do {
+                  const args = ['cognito-idp', 'list-users', '--user-pool-id', poolId, '--limit', '60'];
+                  if (pToken) args.push('--pagination-token', pToken);
+                  const r = awsJson(args);
+                  for (const u of (r.Users || [])) {
+                    const attrs = Object.fromEntries((u.Attributes || []).map((a) => [a.Name, a.Value]));
+                    const em = String(attrs.email || u.Username || '');
+                    if (em.startsWith('qa-operator-')) out.push({ usernameUuid: u.Username, email: em, sub: attrs.sub });
+                  }
+                  pToken = r.PaginationToken;
+                } while (pToken);
+                return out;
+              }
+              const before = await findOrphans();
+              for (const o of before) {
+                awsJson(['cognito-idp', 'admin-delete-user'], { UserPoolId: poolId, Username: o.usernameUuid });
+              }
+              const after = await findOrphans();
+              let primaryVerifiedGone = 0;
+              for (const o of before) {
+                try { awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', o.usernameUuid]); }
+                catch (e) { if (/UserNotFoundException/.test(String(e.message))) primaryVerifiedGone++; }
+              }
+              const dbLogs = await runDbScript('verify-zero-qa-tenants-and-operators', `
+                const t = await client.query("SELECT id, name FROM tenants WHERE name LIKE 'QA Autonomous Sandbox %'");
+                let purged = 0;
+                for (const row of t.rows) {
+                  if (!String(row.name).startsWith('QA Autonomous Sandbox ')) throw new Error('unexpected tenant name match');
+                  await client.query('SELECT purge_tenant($1, true)', [row.id]);
+                  purged++;
+                }
+                const ops = await client.query("SELECT count(*)::int AS c FROM platform_operators WHERE display_name = 'QA Autonomous Operator (Temporary)'");
+                const remT = await client.query("SELECT count(*)::int AS c FROM tenants WHERE name LIKE 'QA Autonomous Sandbox %'");
+                console.log('QA_DB_FINAL_AUDIT_JSON ' + JSON.stringify({ leftoverSandboxTenantsPurged: purged, remainingSandboxTenants: remT.rows[0].c, remainingQaOperators: ops.rows[0].c }));
+                console.log('__QA_DB_DONE__');
+              `, {});
+              const dm = dbLogs.match(/QA_DB_FINAL_AUDIT_JSON (\{.*\})/);
+              console.log('QA_ORPHAN_CLEANUP_VERIFIED_JSON ' + JSON.stringify({ foundBefore: before.length, deletedByUuid: before.length, primaryStoreConfirmedGone: primaryVerifiedGone, remainingByEmailFilter: after.length, dbAudit: dm ? JSON.parse(dm[1]) : null }));
+              if (after.length !== 0 || primaryVerifiedGone !== before.length) throw new Error('QA Cognito orphans still present after UUID delete');
+              return;
+            }
           
-                        const dbLogs = await runDbScript('inspect-operators-and-links', `
-                          const ops = await client.query("SELECT id, email, display_name, cognito_sub, status FROM platform_operators ORDER BY created_at");
-                          const links = await client.query("SELECT a.operator_id, t.id AS tenant_id, t.name AS tenant_name FROM operator_tenant_access a JOIN tenants t ON t.id = a.tenant_id ORDER BY t.name");
-                          console.log('DB_INSPECT_JSON ' + JSON.stringify({ operators: ops.rows, links: links.rows }));
-                          console.log('__QA_DB_DONE__');
-                        `, {});
-                        const m = dbLogs.match(/DB_INSPECT_JSON (\{.*\})/);
-                        const dbInfo = m ? JSON.parse(m[1]) : { operators: [], links: [], parseFailed: true };
-                        console.log('OWNER_INSPECT_RESULT_JSON ' + JSON.stringify({ users, dbInfo }));
-                        return;
-                      }
+            if (ACTION === 'ensure-owner-login') {
+              if (!/^[A-Za-z0-9._%+-]+@hrlance\.in$/i.test(TARGET_EMAIL)) throw new Error('target_email must be an @hrlance.in address');
+              if (BIND_OPERATOR_ID && !isUuid(BIND_OPERATOR_ID)) throw new Error('bind_operator_id must be uuid when supplied');
           
-                      if (ACTION === 'ensure-owner-login') {
-                        if (!/^[A-Za-z0-9._%+-]+@hrlance\.in$/i.test(TARGET_EMAIL)) throw new Error('target_email must be an @hrlance.in address');
-                        if (BIND_OPERATOR_ID && !isUuid(BIND_OPERATOR_ID)) throw new Error('bind_operator_id must be uuid when supplied');
+              let u = null;
+              try { u = awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', TARGET_EMAIL]); }
+              catch (e) { if (!/UserNotFoundException/.test(String(e.message))) throw e; }
           
-                        let u = null;
-                        try { u = awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', TARGET_EMAIL]); }
-                        catch (e) { if (!/UserNotFoundException/.test(String(e.message))) throw e; }
+              if (!u) {
+                awsJson(['cognito-idp', 'admin-create-user'], {
+                  UserPoolId: poolId,
+                  Username: TARGET_EMAIL,
+                  TemporaryPassword: genPw(20),
+                  MessageAction: 'SUPPRESS',
+                  UserAttributes: [
+                    { Name: 'email', Value: TARGET_EMAIL },
+                    { Name: 'email_verified', Value: 'true' },
+                    { Name: 'name', Value: 'Amit' },
+                  ],
+                });
+              } else if (!u.Enabled) {
+                awsJson(['cognito-idp', 'admin-enable-user'], { UserPoolId: poolId, Username: TARGET_EMAIL });
+              }
           
-                        if (!u) {
-                          awsJson(['cognito-idp', 'admin-create-user'], {
-                            UserPoolId: poolId,
-                            Username: TARGET_EMAIL,
-                            MessageAction: 'SUPPRESS',
-                            UserAttributes: [
-                              { Name: 'email', Value: TARGET_EMAIL },
-                              { Name: 'email_verified', Value: 'true' },
-                              { Name: 'name', Value: 'Amit' },
-                            ],
-                          });
-                        } else if (!u.Enabled) {
-                          awsJson(['cognito-idp', 'admin-enable-user'], { UserPoolId: poolId, Username: TARGET_EMAIL });
-                        }
+              const permPw = genPw(20);
+              awsJson(['cognito-idp', 'admin-set-user-password'], {
+                UserPoolId: poolId,
+                Username: TARGET_EMAIL,
+                Password: permPw,
+                Permanent: true,
+              });
+              const afterU = awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', TARGET_EMAIL]);
+              const attrs = Object.fromEntries((afterU.UserAttributes || []).map((a) => [a.Name, a.Value]));
+              const sub = attrs.sub;
+              if (afterU.UserStatus !== 'CONFIRMED' || !afterU.Enabled) throw new Error('expected CONFIRMED enabled status, got ' + afterU.UserStatus);
           
-                        const tempPw = genPw(16);
-                        awsJson(['cognito-idp', 'admin-set-user-password'], {
-                          UserPoolId: poolId,
-                          Username: TARGET_EMAIL,
-                          Password: tempPw,
-                          Permanent: false,
-                        });
-                        const afterU = awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', TARGET_EMAIL]);
-                        const attrs = Object.fromEntries((afterU.UserAttributes || []).map((a) => [a.Name, a.Value]));
-                        const sub = attrs.sub;
-                        if (afterU.UserStatus !== 'FORCE_CHANGE_PASSWORD') throw new Error('expected FORCE_CHANGE_PASSWORD status, got ' + afterU.UserStatus);
+              const dbLogs = await runDbScript('bind-owner-operator', `
+                const opIns = await client.query(
+                  "INSERT INTO platform_operators (cognito_sub, email, display_name, status) VALUES ($1, $2, 'Amit', 'ACTIVE') ON CONFLICT (cognito_sub) DO UPDATE SET email = EXCLUDED.email, status = 'ACTIVE' RETURNING id",
+                  [process.env.OWNER_SUB, process.env.OWNER_EMAIL]
+                );
+                const opId = opIns.rows[0].id;
+                let srcOpId = process.env.BIND_OPERATOR_ID || null;
+                if (!srcOpId) {
+                  const src = await client.query(
+                    "SELECT o.id FROM platform_operators o WHERE o.id <> $1 AND o.status = 'ACTIVE' AND EXISTS (SELECT 1 FROM operator_tenant_access a WHERE a.operator_id = o.id) ORDER BY o.created_at LIMIT 1",
+                    [opId]
+                  );
+                  srcOpId = src.rows[0]?.id || null;
+                }
+                const tenantNames = [];
+                let bound = 0;
+                if (srcOpId) {
+                  const t = await client.query('SELECT DISTINCT tenant_id FROM operator_tenant_access WHERE operator_id = $1', [srcOpId]);
+                  const roles = ['hr.view','hr.write','payroll.view','payroll.run','payroll.approve','payroll.rules.publish','payroll.export','payroll.bank'];
+                  for (const row of t.rows) {
+                    await client.query('SELECT app_operator_bind_tenant($1, $2, $3::text[], NULL)', [opId, row.tenant_id, roles]);
+                    const tn = await client.query('SELECT name FROM tenants WHERE id = $1', [row.tenant_id]);
+                    if (tn.rows[0]) tenantNames.push(tn.rows[0].name);
+                    bound++;
+                  }
+                }
+                console.log('OWNER_BIND_JSON ' + JSON.stringify({ operatorId: opId, boundTenantCount: bound, boundTenantNames: tenantNames }));
+                console.log('__QA_DB_DONE__');
+              `, { OWNER_SUB: sub, OWNER_EMAIL: TARGET_EMAIL, BIND_OPERATOR_ID: BIND_OPERATOR_ID });
           
-                        const dbLogs = await runDbScript('bind-owner-operator', `
-                          const opIns = await client.query(
-                            "INSERT INTO platform_operators (cognito_sub, email, display_name, status) VALUES ($1, $2, 'Amit', 'ACTIVE') ON CONFLICT (cognito_sub) DO UPDATE SET email = EXCLUDED.email, status = 'ACTIVE' RETURNING id",
-                            [process.env.OWNER_SUB, process.env.OWNER_EMAIL]
-                          );
-                          const opId = opIns.rows[0].id;
-                          let bound = 0;
-                          if (process.env.BIND_OPERATOR_ID) {
-                            const t = await client.query('SELECT DISTINCT tenant_id FROM operator_tenant_access WHERE operator_id = $1', [process.env.BIND_OPERATOR_ID]);
-                            const roles = ['hr.view','hr.write','payroll.view','payroll.run','payroll.approve','payroll.rules.publish','payroll.export','payroll.bank'];
-                            for (const row of t.rows) {
-                              await client.query('SELECT app_operator_bind_tenant($1, $2, $3::text[], NULL)', [opId, row.tenant_id, roles]);
-                              bound++;
-                            }
-                          }
-                          console.log('OWNER_BIND_JSON ' + JSON.stringify({ operatorId: opId, boundTenantCount: bound }));
-                          console.log('__QA_DB_DONE__');
-                        `, { OWNER_SUB: sub, OWNER_EMAIL: TARGET_EMAIL, BIND_OPERATOR_ID: BIND_OPERATOR_ID });
+              const bm = dbLogs.match(/OWNER_BIND_JSON (\{.*\})/);
+              if (!bm) throw new Error('owner bind marker missing in db logs');
+              const bindInfo = JSON.parse(bm[1]);
+              console.log('OWNER_LOGIN_READY_JSON ' + JSON.stringify({ username: TARGET_EMAIL, status: afterU.UserStatus, operatorId: bindInfo.operatorId, boundTenantCount: bindInfo.boundTenantCount, boundTenantNames: bindInfo.boundTenantNames }));
           
-                        const bm = dbLogs.match(/OWNER_BIND_JSON (\{.*\})/);
-                        if (!bm) throw new Error('owner bind marker missing in db logs');
-                        const bindInfo = JSON.parse(bm[1]);
-                        console.log('OWNER_LOGIN_READY_JSON ' + JSON.stringify({ username: TARGET_EMAIL, status: afterU.UserStatus, operatorId: bindInfo.operatorId, boundTenantCount: bindInfo.boundTenantCount }));
+              const outDir = path.join(process.env.RUNNER_TEMP, 'owner-cred-out');
+              fs.mkdirSync(outDir, { recursive: true });
+              fs.writeFileSync(path.join(outDir, 'creds.json'), JSON.stringify({ username: TARGET_EMAIL, password: permPw }), { mode: 0o600 });
+            }
           
-                        const outDir = path.join(process.env.RUNNER_TEMP, 'owner-cred-out');
-                        fs.mkdirSync(outDir, { recursive: true });
-                        fs.writeFileSync(path.join(outDir, 'creds.json'), JSON.stringify({ username: TARGET_EMAIL, password: tempPw }), { mode: 0o600 });
-                      }
-                    }
+            if (ACTION === 'cleanup-owner-qa-tenant') {
+              if (!TARGET_EMAIL || !TARGET_EMAIL.endsWith('@hrlance.in')) throw new Error('target_email required for QA tenant cleanup');
+              const dbLogs = await runDbScript('cleanup-owner-qa-sandbox-only', `
+                const op = await client.query('SELECT id FROM platform_operators WHERE email = $1', [process.env.OWNER_EMAIL]);
+                if (!op.rows.length) throw new Error('owner operator row not found for cleanup');
+                const opId = op.rows[0].id;
+                const t = await client.query(
+                  "SELECT DISTINCT t.id, t.name FROM tenants t WHERE t.name LIKE 'QA Autonomous Sandbox %' AND (EXISTS (SELECT 1 FROM operator_tenant_access a WHERE a.operator_id = $1 AND a.tenant_id = t.id) OR EXISTS (SELECT 1 FROM users u WHERE u.operator_id = $1 AND u.tenant_id = t.id))",
+                  [opId]
+                );
+                let purged = 0;
+                for (const row of t.rows) {
+                  if (!String(row.name).startsWith('QA Autonomous Sandbox ')) throw new Error('non-sandbox name guard triggered');
+                  await client.query('UPDATE platform_operators SET last_tenant_id = NULL WHERE last_tenant_id = $1', [row.id]);
+                  await client.query('SELECT purge_tenant($1, true)', [row.id]);
+                  purged++;
+                }
+                const remSandbox = await client.query("SELECT count(*)::int AS c FROM tenants WHERE name LIKE 'QA Autonomous Sandbox %'");
+                const realLinks = await client.query('SELECT t.name FROM operator_tenant_access a JOIN tenants t ON t.id = a.tenant_id WHERE a.operator_id = $1', [opId]);
+                console.log('OWNER_QA_CLEANUP_JSON ' + JSON.stringify({
+                  purgedSandboxCount: purged,
+                  remainingSandboxTenantsInDb: remSandbox.rows[0].c,
+                  nonQaTenantCountForOwner: realLinks.rows.length,
+                  nonQaTenantNames: realLinks.rows.map(r => r.name),
+                }));
+                console.log('__QA_DB_DONE__');
+              `, { OWNER_EMAIL: TARGET_EMAIL });
+              const m = dbLogs.match(/OWNER_QA_CLEANUP_JSON (\{.*\})/);
+              if (!m) throw new Error('OWNER_QA_CLEANUP_JSON missing');
+              const res = JSON.parse(m[1]);
+              console.log('OWNER_QA_CLEANUP_PARSED ' + JSON.stringify(res));
+              if (res.remainingSandboxTenantsInDb !== 0 || res.nonQaTenantCountForOwner < 1) throw new Error('QA cleanup verification failed (sandbox remaining or real links missing)');
+              const u = awsJson(['cognito-idp', 'admin-get-user', '--user-pool-id', poolId, '--username', TARGET_EMAIL]);
+              console.log('OWNER_LOGIN_ACCOUNT_STILL_ACTIVE ' + (u.UserStatus === 'CONFIRMED' && u.Enabled === true));
+              if (!(u.UserStatus === 'CONFIRMED' && u.Enabled === true)) throw new Error('owner login account not active after cleanup');
+            }
+          }
           
-                    main().catch((e) => { console.error('OWNER_OPS_FAILED: ' + String(e.message || e).slice(0, 400)); process.exit(1); });
+          main().catch((e) => { console.error('OWNER_OPS_FAILED: ' + String(e.message || e).slice(0, 400)); process.exit(1); });
           
           EOF
           node --check "$RUNNER_TEMP/owner-login-ops.mjs"
