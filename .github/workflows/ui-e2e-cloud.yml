@@ -1,0 +1,65 @@
+name: temporary cloud Web UI E2E (remove after run)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: temp-ui-e2e-cloud
+  cancel-in-progress: false
+
+jobs:
+  run-webui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NODE_PATH: /tmp/qa-deps/node_modules
+      QA_WORKDIR: ${{ github.workspace }}/.qa-tmp-webui/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-tmp-webui/out
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright & Excel deps in /tmp/qa-deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps
+          cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright write-excel-file
+
+      - name: Install Chromium browser for Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run 4-company real-user Web UI E2E against https://hrlance.in
+        env:
+          QA_LOGIN_USER: amit@hrlance.in
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-tmp-webui/run-cloud.cjs
+
+      - name: Upload non-secret test report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-web-ui-results
+          path: |
+            .qa-tmp-webui/out/qa-report.json
+            .qa-tmp-webui/out/shots/
+          if-no-files-found: warn
+          retention-days: 1

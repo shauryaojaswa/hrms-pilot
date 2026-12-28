@@ -1,0 +1,58 @@
+[
+  {
+    "id": "C1",
+    "name": "Sahyadri Precision Works (Demo)",
+    "legalEntityName": "Sahyadri Precision Works Demo Pvt Ltd",
+    "stateCode": "MH",
+    "codePrefix": "C1-",
+    "expectedCreated": 83,
+    "needsDecisionHandling": "skip-all",
+    "expectedNeedsDecision": 2,
+    "expectedRejected": 0,
+    "employmentTypeUi": "",
+    "salSheetUi": "",
+    "allowMissingUanEcrFailClosed": false
+  },
+  {
+    "id": "C2",
+    "name": "Kaveri Components Systems (Demo)",
+    "legalEntityName": "Kaveri Components Systems Demo Pvt Ltd",
+    "stateCode": "KA",
+    "codePrefix": "C2-",
+    "expectedCreated": 90,
+    "needsDecisionHandling": "none",
+    "expectedNeedsDecision": 0,
+    "expectedRejected": 2,
+    "employmentTypeUi": "REGULAR",
+    "salSheetUi": "",
+    "allowMissingUanEcrFailClosed": false
+  },
+  {
+    "id": "C3",
+    "name": "Nalanda Fabrics and Trade (Demo)",
+    "legalEntityName": "Nalanda Fabrics Demo Pvt Ltd",
+    "stateCode": "GJ",
+    "codePrefix": "C3-",
+    "expectedCreated": 87,
+    "needsDecisionHandling": "skip-all",
+    "expectedNeedsDecision": 1,
+    "expectedRejected": 0,
+    "employmentTypeUi": "REGULAR",
+    "salSheetUi": "",
+    "allowMissingUanEcrFailClosed": true
+  },
+  {
+    "id": "C4",
+    "name": "Yamuna Digital Services (Demo)",
+    "legalEntityName": "Yamuna Digital Demo Pvt Ltd",
+    "stateCode": "DL",
+    "codePrefix": "C4-",
+    "expectedCreated": 95,
+    "needsDecisionHandling": "none",
+    "expectedNeedsDecision": 0,
+    "expectedRejected": 0,
+    "employmentTypeUi": "",
+    "salSheetUi": "December CTC",
+    "allowMissingUanEcrFailClosed": false
+  }
+]
