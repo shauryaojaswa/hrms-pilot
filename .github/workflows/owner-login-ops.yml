@@ -9,6 +9,7 @@ on:
         options:
           - inspect
           - ensure-owner-login
+          - cleanup-qa-cognito-orphans
       target_email:
         type: string
         required: false
