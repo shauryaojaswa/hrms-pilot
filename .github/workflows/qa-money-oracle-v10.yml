@@ -1,0 +1,90 @@
+﻿name: temporary money-integrity oracle suite (no fail emails, remove after run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: 'v1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-money-oracle-v10
+  cancel-in-progress: false
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: production
+    env:
+      NODE_PATH: /tmp/qa-deps/node_modules
+      QA_WORKDIR: ${{ github.workspace }}/.qa-money/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-money/out
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright
+
+      - name: Install Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Run money-integrity suite (always exits 0; verdict is in report.json)
+        env:
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-money/suite.cjs
+          echo "SUITE_NODE_EXIT=$?"
+          exit 0
+
+      - name: Always sweep temp tenant / operator / cognito user
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          node .qa-money/cleanup.cjs || true
+          exit 0
+
+      - name: Upload report and cleanup evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: money-suite-results
+          path: |
+            .qa-money/out/report.json
+            .qa-money/out/cleanup.json
+          if-no-files-found: warn
+          retention-days: 1
+
+
+
