@@ -1,0 +1,89 @@
+name: temporary sync api image_tag and verify ECS after payslip fix (remove after run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_api_tag:
+        description: 'Expected hrms-prod-api image tag live on api and worker'
+        type: string
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-sync-image-tag-postzip
+  cancel-in-progress: false
+
+jobs:
+  verify-and-prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Verify live ECS task defs and write tfvars with ONLY image_tag updated
+        env:
+          EXPECTED_API_TAG: ${{ inputs.expected_api_tag }}
+          TFVARS_B64: ${{ secrets.TFVARS_PROD_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/tfvars-image-only
+          node <<'EOF'
+          const fs = require('node:fs');
+          const { execFileSync } = require('node:child_process');
+          const aws = (args) => JSON.parse(execFileSync('aws', [...args, '--region', 'ap-south-1', '--output', 'json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }));
+          const cluster = 'hrms-prod-cluster';
+          const svcs = aws(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'worker', 'web']).services;
+          const out = {};
+          for (const s of svcs) {
+            const td = aws(['ecs', 'describe-task-definition', '--task-definition', s.taskDefinition]).taskDefinition;
+            out[s.serviceName] = {
+              taskDefinition: s.taskDefinition.split('/').pop(),
+              runningCount: s.runningCount,
+              desiredCount: s.desiredCount,
+              deployments: s.deployments.map((d) => ({ status: d.status, rolloutState: d.rolloutState, td: d.taskDefinition.split('/').pop() })),
+              images: td.containerDefinitions.map((c) => ({ name: c.name, image: c.image })),
+            };
+          }
+          console.log('LIVE_ECS_STATE ' + JSON.stringify(out));
+          const expectRepoTag = (img, repo, tag) => img === `932432120879.dkr.ecr.ap-south-1.amazonaws.com/${repo}:${tag}` || img.endsWith(`/${repo}:${tag}`);
+          for (const s of ['api', 'worker']) {
+            if (!out[s] || !out[s].images.some((i) => expectRepoTag(i.image, 'hrms-prod-api', process.env.EXPECTED_API_TAG))) {
+              throw new Error(`${s} not running expected tag ${process.env.EXPECTED_API_TAG}: ` + JSON.stringify(out[s]?.images));
+            }
+            if (out[s].deployments.length !== 1 || out[s].deployments[0].rolloutState !== 'COMPLETED') {
+              throw new Error(`${s} deployment not stable: ` + JSON.stringify(out[s].deployments));
+            }
+          }
+          const webImgs = (out.web?.images || []).map((i) => i.image).join(',');
+          if (!webImgs.includes('hrms-prod-web:5980a5523ae805a9bc32782ac4eb164b5c098bbc')) {
+            throw new Error('web image unexpectedly changed: ' + webImgs);
+          }
+          if (!process.env.TFVARS_B64) throw new Error('TFVARS_PROD_B64 empty');
+          const text = Buffer.from(process.env.TFVARS_B64.trim(), 'base64').toString('utf8');
+          const re = /^image_tag\s*=.*$/m;
+          if (!re.test(text)) throw new Error('image_tag line not found in TFVARS_PROD_B64');
+          const next = text.replace(re, `image_tag = "${process.env.EXPECTED_API_TAG}"`);
+          const strip = (s) => s.split(/\r?\n/).filter((l) => !/^image_tag\s*=/.test(l));
+          if (JSON.stringify(strip(text)) !== JSON.stringify(strip(next))) throw new Error('non-image_tag lines changed!');
+          fs.writeFileSync('/tmp/tfvars-image-only/tfvars-next.b64', Buffer.from(next, 'utf8').toString('base64'), { mode: 0o600 });
+          fs.writeFileSync('/tmp/tfvars-image-only/ecs-verification.json', JSON.stringify(out, null, 2), 'utf8');
+          console.log('PREPARED_TFVARS_ONLY_IMAGE_TAG_OK');
+          EOF
+
+      - name: Upload prepared tfvars and ECS verification (deleted right after use)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfvars-image-only-postzip
+          path: /tmp/tfvars-image-only/
+          retention-days: 1
+          if-no-files-found: error
