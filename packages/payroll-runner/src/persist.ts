@@ -207,12 +207,22 @@ export async function persistEmployeeResult(args: PersistEmployeeArgs): Promise<
     ],
   );
 
-  await client.query(
-    `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
-     VALUES ($1, $2, $3, $4, 'OPEN')
-     ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
-    [tenantId, runId, employeeId, employeeResult.netPaise.toString()],
-  );
+  // A negative net pay is a NEGATIVE_NET BLOCKER exception on the statement,
+  // not a bank obligation (engine golden scenario 14: "the other employees are
+  // still computed — a blocker is not an excuse to skip work"). Inserting a
+  // negative amount here violates payment_obligations.amount_paisa CHECK (>= 0)
+  // and used to abort the chunk with SQL 23514, marking the run FAILED with
+  // partial statements persisted instead of COMPUTED with blockers. Runs with
+  // blockers or negative net pay cannot be locked, approved or disbursed
+  // (payroll.service.ts lock/approve gates and bank.service.ts net < 0 guard).
+  if (employeeResult.netPaise >= 0n) {
+    await client.query(
+      `INSERT INTO payment_obligations (tenant_id, run_id, employee_id, amount_paisa, status)
+       VALUES ($1, $2, $3, $4, 'OPEN')
+       ON CONFLICT (tenant_id, run_id, employee_id) DO NOTHING`,
+      [tenantId, runId, employeeId, employeeResult.netPaise.toString()],
+    );
+  }
 
   // The TDS ledger row of this employee, in the SAME transaction as the
   // lines and the statement: the certificate reads it and the next month's

@@ -113,27 +113,42 @@ export class PayslipsController {
       return { status: found.status, employeeIds: emps.rows.map((r) => r.employee_id) };
     });
 
+    // One batched query for all payslip models (instead of ~8 round-trips per
+    // employee), then bounded-concurrency protected PDF rendering. Preserves
+    // info.employeeIds order in the archive and the password proof gate.
+    const built = await this.payslips.buildMany(context, info.employeeIds, runId);
+    const RENDER_CONCURRENCY = 8;
     const files: Array<{ name: string; content: Uint8Array }> = [];
     const seenNames = new Set<string>();
-    for (const employeeId of info.employeeIds) {
-      const { model } = await this.payslips.build(context, employeeId, runId);
-      const document = await renderProtectedPayslipPdf(model, {
-        userPassword: derivePayslipPassword(context.tenantId, employeeId),
-        ownerPassword: derivePayslipOwnerPassword(context.tenantId, employeeId),
-      });
-      // Never put a PDF in the archive that failed its own password proof.
-      if (!document.protected) {
-        throw new BadRequestException(
-          'a payslip PDF failed its password-protection check and the archive was not produced',
-        );
+    for (let i = 0; i < built.length; i += RENDER_CONCURRENCY) {
+      const batch = built.slice(i, i + RENDER_CONCURRENCY);
+      const rendered = await Promise.all(
+        batch.map(async ({ employeeId, model }) => {
+          const document = await renderProtectedPayslipPdf(model, {
+            userPassword: derivePayslipPassword(context.tenantId, employeeId),
+            ownerPassword: derivePayslipOwnerPassword(context.tenantId, employeeId),
+          });
+          // Never put a PDF in the archive that failed its own password proof.
+          if (!document.protected) {
+            throw new BadRequestException(
+              'a payslip PDF failed its password-protection check and the archive was not produced',
+            );
+          }
+          let base = payslipFileName(model, 'pdf');
+          if (info.status !== 'LOCKED' && info.status !== 'PUBLISHED') {
+            base = base.replace(/\.pdf$/, '-DRAFT.pdf');
+          }
+          return { employeeId, base, content: document.bytes };
+        }),
+      );
+      for (const item of rendered) {
+        let base = item.base;
+        if (seenNames.has(base)) {
+          base = base.replace(/\.pdf$/, `-${item.employeeId.slice(0, 8)}.pdf`);
+        }
+        seenNames.add(base);
+        files.push({ name: base, content: item.content });
       }
-      let base = payslipFileName(model, 'pdf');
-      if (info.status !== 'LOCKED' && info.status !== 'PUBLISHED') {
-        base = base.replace(/\.pdf$/, '-DRAFT.pdf');
-      }
-      if (seenNames.has(base)) base = base.replace(/\.pdf$/, `-${employeeId.slice(0, 8)}.pdf`);
-      seenNames.add(base);
-      files.push({ name: base, content: document.bytes });
     }
 
     const zip = renderStoredZip(files, MAX_ARCHIVE);
