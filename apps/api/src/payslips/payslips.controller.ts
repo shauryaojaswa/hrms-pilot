@@ -74,10 +74,12 @@ export class PayslipsController {
     requireRoles(context, 'payroll.export');
     if (!runId || !isUuid(runId)) throw new BadRequestException('runId (uuid) is required');
 
-    // Synchronous HTTP budget guard: Fargate api runs on 0.5 vCPU and each
-    // protected PDF takes ~0.35-0.4s of CPU there, so >~120 PDFs would run past
-    // ALB/CloudFront's 60s origin response timeout (and hold CPU for minutes).
-    // Bounded clearly with 400 rather than timing out and disrupting the task.
+    // Synchronous HTTP budget guard: Fargate api runs on 0.5 vCPU. With the
+    // process-wide parsed fontkit font cache in @hrms/payslip (each TTF parsed
+    // once per process instead of once per PDF), a rich protected payslip
+    // renders in ~60ms CPU rather than ~350-450ms, so 120 PDFs stay well inside
+    // CloudFront's 90s origin response timeout. Above 120 we still refuse with
+    // a clean 400 rather than holding CPU for an unbounded batch.
     const MAX_ARCHIVE = 120;
     const info = await this.db.withTenant(context.tenantId, async (client) => {
       const run = await client.query<{ id: string; status: string; entity_id: string }>(
@@ -120,12 +122,10 @@ export class PayslipsController {
     });
 
     // One batched query for all payslip models (instead of ~8 round-trips per
-    // employee). Render sequentially and yield a real macrotask turn after every
-    // PDF (setTimeout 0 -> timers + poll I/O phase, not just microtasks) so
-    // /health/ready keeps responding in milliseconds while PDFKit uses CPU.
-    // Without a macrotask yield, a 37s microtask chain starves health checks and
-    // ALB deregisters/kills the task mid-download (502). Sequential order also
-    // keeps the archive entry order and duplicate-name disambiguation exact.
+    // employee). Render sequentially and yield a macrotask turn after every
+    // PDF so /health/ready keeps responding in milliseconds while PDFKit uses
+    // CPU. Sequential order also keeps archive entry order and duplicate-name
+    // disambiguation deterministic.
     const built = await this.payslips.buildMany(context, info.employeeIds, runId);
     const files: Array<{ name: string; content: Uint8Array }> = [];
     const seenNames = new Set<string>();

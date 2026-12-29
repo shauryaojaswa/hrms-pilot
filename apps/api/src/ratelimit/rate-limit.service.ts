@@ -54,7 +54,11 @@ export const DEFAULT_LIMITS: Record<string, number> = {
   auth: 60,
   payroll_run: 10,
   payroll_preview: 30,
-  import_export: 10,
+  // One onboarding sitting is 3-4 previews/commits plus register, ECR, PT and
+  // bank exports. Ten a minute 429'd a human operator clicking through those
+  // screens; sixty a minute absorbs normal operator bursts and still stops a
+  // script hammering bulk file endpoints.
+  import_export: 60,
   reconciliation: 30,
   read: 60000,
   write: 600,

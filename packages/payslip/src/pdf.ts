@@ -87,17 +87,43 @@ const FONT_ASSETS = {
 } as const;
 
 const fontBuffers = new Map<string, Buffer>();
+// One parsed fontkit font per (font file / PAYSLIP_PDF_FONT override) per process.
+// PDFKit's _fontFamilies/_fontsBySource caches are PER DOCUMENT, so handing it a
+// raw Buffer re-parses every TTF table with fontkit on EVERY payslip (~260ms CPU
+// per payslip; >90s for 112 payslips on a 0.5 vCPU Fargate task). PDFKit's font
+// loader explicitly accepts a pre-opened fontkit font (`src.layout` function)
+// and still wraps it in a FRESH per-document EmbeddedFont + TTFSubset, so every
+// PDF gets its own subset and bytes stay deterministic.
+const openedFonts = new Map<string, object>();
 
-function loadFont(asset: string): Buffer {
-  const cached = fontBuffers.get(asset);
-  if (cached) return cached;
+function loadFont(asset: string): object {
   const override = process.env.PAYSLIP_PDF_FONT;
-  const path = override
-    ? override
-    : fileURLToPath(new URL(`../assets/${asset}`, import.meta.url));
-  const buffer = readFileSync(path);
-  fontBuffers.set(asset, buffer);
-  return buffer;
+  const cacheKey = override ? `override:${override}` : asset;
+  const cached = openedFonts.get(cacheKey);
+  if (cached) return cached;
+
+  let buffer = fontBuffers.get(cacheKey);
+  if (!buffer) {
+    const path = override
+      ? override
+      : fileURLToPath(new URL(`../assets/${asset}`, import.meta.url));
+    buffer = readFileSync(path);
+    fontBuffers.set(cacheKey, buffer);
+  }
+
+  // Parse once via PDFKit's own font pipeline so we never depend on fontkit as a
+  // direct package import, and fall back to the raw Buffer if a future PDFKit
+  // stops exposing the fontkit font on `_font.font`.
+  const probe = new PdfDocumentCtor({ size: 'A4', margin: MARGIN });
+  probe.on('data', () => undefined);
+  probe.font(buffer);
+  const parsed = (probe as unknown as { _font?: { font?: { layout?: unknown } } })._font?.font;
+  probe.end();
+
+  const value: object =
+    parsed && typeof parsed.layout === 'function' ? (parsed as object) : buffer;
+  openedFonts.set(cacheKey, value);
+  return value;
 }
 
 const inr = (value: bigint): string => formatINR(paise(value));
@@ -511,8 +537,8 @@ export async function renderProtectedPayslipPdf(
  * document, and only the wrapper around it differs.
  */
 function drawPayslip(doc: PdfDocument, model: PayslipModel): void {
-  doc.registerFont('payslip', loadFont(FONT_ASSETS.regular));
-  doc.registerFont('payslip-bold', loadFont(FONT_ASSETS.bold));
+  doc.registerFont('payslip', loadFont(FONT_ASSETS.regular) as unknown as Buffer);
+  doc.registerFont('payslip-bold', loadFont(FONT_ASSETS.bold) as unknown as Buffer);
 
   const sheet = new Sheet(doc);
   doc.font('payslip');
