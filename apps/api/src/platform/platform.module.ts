@@ -3,6 +3,7 @@ import { PlatformController } from './platform.controller.js';
 import { PlatformService } from './platform.service.js';
 import { OnboardingModule } from '../onboarding/onboarding.module.js';
 import { DocumentsModule } from '../documents/documents.module.js';
+import { AdminModule } from '../admin/admin.module.js';
 
 /**
  * Platform administration. It reuses the tenant's own onboarding service to
@@ -10,7 +11,7 @@ import { DocumentsModule } from '../documents/documents.module.js';
  * one an administrator set up by hand.
  */
 @Module({
-  imports: [OnboardingModule, DocumentsModule],
+  imports: [OnboardingModule, DocumentsModule, AdminModule],
   controllers: [PlatformController],
   providers: [PlatformService],
 })

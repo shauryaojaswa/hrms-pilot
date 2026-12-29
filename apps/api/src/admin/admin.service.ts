@@ -294,4 +294,113 @@ export class AdminService {
       return merged;
     });
   }
+
+  /**
+   * Look up a company an operator may close, and the operator's own sign-in
+   * email used to verify their password before closing it.
+   *
+   * Runs on the owner pool because `operator_tenant_access` and
+   * `platform_operators` have forced RLS with no policy for the app role. The
+   * operator's access link is part of the WHERE clause: an operator who has
+   * no access to this company gets a 404, never a way to close it. The email
+   * is returned in memory only — callers must never write it to an audit log.
+   */
+  async getOperatorTenantForClose(
+    operatorId: string,
+    tenantId: string,
+  ): Promise<{
+    tenantId: string;
+    tenantName: string;
+    status: string;
+    operatorEmail: string;
+    operatorUserId: string | null;
+  }> {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(String(operatorId ?? '')) || !uuidRe.test(String(tenantId ?? ''))) {
+      throw new BadRequestException('operatorId and tenantId must be uuids');
+    }
+    return this.db.withPlatform(async (pc) => {
+      const { rows } = await pc.query<{ id: string; name: string; status: string; email: string | null }>(
+        `SELECT t.id, t.name, t.status, o.email
+           FROM operator_tenant_access a
+           JOIN tenants t ON t.id = a.tenant_id
+           JOIN platform_operators o ON o.id = a.operator_id AND o.status = 'ACTIVE'
+          WHERE a.operator_id = $1 AND a.tenant_id = $2`,
+        [operatorId, tenantId],
+      );
+      const row = rows[0];
+      if (!row) throw new NotFoundException('company not found or you do not have access to it');
+
+      const userRes = await pc.query<{ id: string }>(
+        `SELECT id FROM users WHERE tenant_id = $1 AND operator_id = $2 LIMIT 1`,
+        [tenantId, operatorId],
+      );
+      if (!row.email || !row.email.trim()) {
+        throw new BadRequestException('operator account has no email on file for password verification');
+      }
+      return {
+        tenantId: row.id,
+        tenantName: row.name,
+        status: row.status,
+        operatorEmail: row.email,
+        operatorUserId: userRes.rows[0]?.id ?? null,
+      };
+    });
+  }
+
+  /**
+   * Close (soft-delete) a company AFTER the caller's password has been verified.
+   *
+   * Marks `tenants.status = 'CLOSED'` (rows and statutory/payroll history are
+   * retained for audit and statutory compliance, never hard-deleted), removes
+   * every operator's access link to the company so it disappears from company
+   * lists and switchers and `app_operator_tenant_user` refuses it, revokes
+   * active sessions bound to the company, and clears `last_tenant_id` pointers.
+   * Idempotent when the company is already CLOSED.
+   */
+  async closeTenantCompany(
+    operatorId: string,
+    tenantId: string,
+  ): Promise<{ closed: true; tenantId: string; status: 'CLOSED'; sessionsRevoked: number; accessLinksRemoved: number }> {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(String(operatorId ?? '')) || !uuidRe.test(String(tenantId ?? ''))) {
+      throw new BadRequestException('operatorId and tenantId must be uuids');
+    }
+    return this.db.withPlatform(async (pc) => {
+      const locked = await pc.query<{ name: string; status: string }>(
+        `SELECT name, status FROM tenants WHERE id = $1 FOR UPDATE`,
+        [tenantId],
+      );
+      const tenant = locked.rows[0];
+      if (!tenant) throw new NotFoundException('company not found');
+      if (tenant.status === 'CLOSED') {
+        return { closed: true as const, tenantId, status: 'CLOSED' as const, sessionsRevoked: 0, accessLinksRemoved: 0 };
+      }
+
+      // Re-check inside the lock that the requesting operator still holds access.
+      const access = await pc.query(
+        `SELECT 1 FROM operator_tenant_access WHERE operator_id = $1 AND tenant_id = $2`,
+        [operatorId, tenantId],
+      );
+      if (access.rows.length === 0) {
+        throw new NotFoundException('company not found or you do not have access to it');
+      }
+
+      await pc.query(`UPDATE tenants SET status = 'CLOSED', updated_at = now() WHERE id = $1`, [tenantId]);
+      const del = await pc.query(`DELETE FROM operator_tenant_access WHERE tenant_id = $1`, [tenantId]);
+      const rc = await pc.query(
+        `UPDATE app_sessions SET revoked_at = now() WHERE tenant_id = $1 AND revoked_at IS NULL`,
+        [tenantId],
+      );
+      await pc.query(`UPDATE platform_operators SET last_tenant_id = NULL WHERE last_tenant_id = $1`, [tenantId]);
+
+      return {
+        closed: true as const,
+        tenantId,
+        status: 'CLOSED' as const,
+        sessionsRevoked: rc.rowCount ?? 0,
+        accessLinksRemoved: del.rowCount ?? 0,
+      };
+    });
+  }
 }
