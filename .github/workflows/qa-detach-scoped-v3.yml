@@ -1,0 +1,49 @@
+name: temporary scoped detach old test companies only v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: '1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-scoped-detach-v3
+  cancel-in-progress: false
+
+jobs:
+  detach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Stop old unscoped tasks and detach ONLY pre-existing test companies
+        shell: bash
+        run: |
+          set -uo pipefail
+          node .qa-detach3/detach-scoped-task.cjs || true
+          exit 0
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scoped-detach-artifact
+          path: /tmp/detach2/out.json
+          if-no-files-found: warn
+          retention-days: 1
