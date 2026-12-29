@@ -9,12 +9,12 @@ const HEADERS = [
   'Mobile No', 'Aadhar Card No', 'Pan No', 'Bank No', 'IFSC Code', 'UAN No', 'PF Account No', 'ESIC N0',
 ];
 
-function empRow(code: string, name: string, pan: string | null): string[] {
+function empRow(code: string, name: string, pan: string | null, bank: string): string[] {
   const panCol = pan ?? '';
   return [
     'Unit 1', code, name, 'Father Name', '1990-01-05', '2026-04-01', '', 'MALE',
     '12 MG Road', 'Bengaluru', 'Karnataka', '', '', '',
-    '9822000011', '', panCol, '66010000055', 'HDFC0001234', '', '', '',
+    '9822000011', '', panCol, bank, 'HDFC0001234', '', '', '',
   ];
 }
 
@@ -29,15 +29,15 @@ test('import employees from Employee Master xlsx with page required toggle', asy
   await page.goto('/employees/import');
   await expect(page.getByRole('heading', { name: 'Import employees' })).toBeVisible();
   await expect(page.getByText('2 · Expected columns', { exact: true })).toBeVisible();
-  await expect(page.getByText('Emp Name', { exact: true })).toBeVisible();
+  await expect(page.getByText('Emp Name', { exact: true }).first()).toBeVisible();
 
   const base = `E${Date.now().toString().slice(-8)}`;
   const codeA = `${base}A`;
   const codeB = `${base}B`;
   const rows = [
     HEADERS,
-    empRow(codeA, 'Alpha Master Employee', 'QZKAB9911R'),
-    empRow(codeB, 'Beta Master Employee', null),
+    empRow(codeA, 'Alpha Master Employee', 'QZKAB9911R', '66010000055'),
+    empRow(codeB, 'Beta Master Employee', null, '66010000056'),
   ];
   const buffer = await writeXlsxFile(rows, { sheet: 'Employee Master' }).toBuffer();
 
