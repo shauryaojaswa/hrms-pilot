@@ -1,0 +1,169 @@
+name: temporary restore hrlance web origin image v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: '1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-web-origin-restore-v1
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  TARGET_WEB_TAG: '89a654bff5ffb59b56758c6f147560edc72cee03'
+
+jobs:
+  restore:
+    name: Restore web service to hrlance.in-origin CI image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Roll ONLY web service to CI hrlance.in-origin image and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/restore-web.mjs" <<'EOF'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          function awsJson(args) {
+            const out = execFileSync('aws', ['--region', 'ap-south-1', '--output', 'json', ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 180000 });
+            return out.trim() ? JSON.parse(out) : null;
+          }
+          function getTd(arn) {
+            return awsJson(['ecs', 'describe-task-definition', '--task-definition', arn]).taskDefinition;
+          }
+          function imgOf(td, cname) {
+            const c = td.containerDefinitions.find((c) => c.name === cname);
+            return c ? c.image : null;
+          }
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const cluster = 'hrms-prod-cluster';
+          const targetTag = process.env.TARGET_WEB_TAG;
+          const outDir = process.env.RUNNER_TEMP + '/web-restore-art';
+          fs.mkdirSync(outDir, { recursive: true });
+
+          const imgs = awsJson(['ecr', 'describe-images', '--repository-name', 'hrms-prod-web', '--image-ids', `imageTag=${targetTag}`]);
+          const digests = (imgs.imageDetails || []).map((d) => d.imageDigest);
+          if (digests.length === 0) throw new Error('CI web image tag not found in ECR: ' + targetTag);
+          const webRepo = awsJson(['ecr', 'describe-repositories', '--repository-names', 'hrms-prod-web']).repositories[0].repositoryUri;
+          const webImage = `${webRepo}:${targetTag}`;
+
+          const svcs = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api', 'worker', 'web']).services;
+          const apiSvc = svcs.find((s) => s.serviceName === 'api');
+          const workerSvc = svcs.find((s) => s.serviceName === 'worker');
+          const webSvc = svcs.find((s) => s.serviceName === 'web');
+          const apiTd = getTd(apiSvc.taskDefinition);
+          const workerTd = getTd(workerSvc.taskDefinition);
+          const webTd = getTd(webSvc.taskDefinition);
+          const apiImg = imgOf(apiTd, 'api');
+          const workerImg = imgOf(workerTd, 'worker') || imgOf(workerTd, 'api');
+          const webImgBefore = imgOf(webTd, 'web');
+
+          const allowed = ['family', 'taskRoleArn', 'executionRoleArn', 'networkMode', 'containerDefinitions', 'volumes', 'placementConstraints', 'requiresCompatibilities', 'cpu', 'memory', 'pidMode', 'ipcMode', 'proxyConfiguration', 'inferenceAccelerators', 'ephemeralStorage', 'runtimePlatform'];
+          const payload = {};
+          for (const k of allowed) if (webTd[k] !== undefined && webTd[k] !== null) payload[k] = webTd[k];
+          const cs = structuredClone(payload.containerDefinitions || []);
+          const m = cs.filter((c) => c.name === 'web');
+          if (m.length !== 1) throw new Error('expected exactly 1 web container');
+          m[0].image = webImage;
+          payload.containerDefinitions = cs;
+
+          const tagsRes = awsJson(['ecs', 'list-tags-for-resource', '--resource-arn', webSvc.taskDefinition]);
+          const cleanTags = (Array.isArray(tagsRes?.tags) ? tagsRes.tags : []).filter((t) => t && t.key && !String(t.key).startsWith('aws:'));
+          if (cleanTags.length > 0) payload.tags = cleanTags;
+
+          const norm = (list) => JSON.stringify(list.map((c) => ({ ...c, image: c.name === 'web' ? 'PINNED' : c.image })));
+          if (norm(webTd.containerDefinitions) !== norm(payload.containerDefinitions)) throw new Error('unexpected container change beyond web image');
+
+          const f = '/tmp/web-td-restore.json';
+          fs.writeFileSync(f, JSON.stringify(payload), { mode: 0o600 });
+          const reg = awsJson(['ecs', 'register-task-definition', '--cli-input-json', `file://${f}`]);
+          fs.unlinkSync(f);
+          const newTdArn = reg.taskDefinition.taskDefinitionArn;
+          awsJson(['ecs', 'update-service', '--cluster', cluster, '--service', 'web', '--task-definition', newTdArn]);
+
+          const deadline = Date.now() + 12 * 60 * 1000;
+          let stable = false;
+          while (Date.now() < deadline) {
+            await sleep(15000);
+            const s = awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'web']).services[0];
+            if (s.deployments.some((d) => d.rolloutState === 'FAILED')) throw new Error('web rolloutState FAILED');
+            if (s.runningCount === s.desiredCount && s.pendingCount === 0 && s.deployments.length === 1 && s.deployments[0].taskDefinition === newTdArn && s.deployments[0].rolloutState === 'COMPLETED') {
+              stable = true;
+              break;
+            }
+          }
+          if (!stable) throw new Error('web did not stabilize within 12 min');
+
+          const apiTdAfter = getTd(awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'api']).services[0].taskDefinition);
+          const workerTdAfter = getTd(awsJson(['ecs', 'describe-services', '--cluster', cluster, '--services', 'worker']).services[0].taskDefinition);
+          const apiImgAfter = imgOf(apiTdAfter, 'api');
+          const workerImgAfter = imgOf(workerTdAfter, 'worker') || imgOf(workerTdAfter, 'api');
+          if (apiImgAfter !== apiImg || workerImgAfter !== workerImg) throw new Error('api or worker image unexpectedly changed');
+
+          const loginR = await fetch('https://hrlance.in/login?v=' + Date.now(), { signal: AbortSignal.timeout(20000) });
+          const cfgR = await fetch('https://hrlance.in/v1/auth/config?v=' + Date.now(), { signal: AbortSignal.timeout(20000) });
+          const cfgJ = await cfgR.json();
+          if (loginR.status !== 200 || cfgR.status !== 200 || cfgJ.redirectUri !== 'https://hrlance.in/v1/auth/callback') {
+            throw new Error('post-restore http checks failed: login=' + loginR.status + ' cfg=' + cfgR.status + ' redirectUri=' + cfgJ.redirectUri);
+          }
+
+          const res = {
+            ok: true,
+            webImgBefore,
+            webImgAfter: webImage,
+            webImageTag: targetTag,
+            webDigest: digests[0],
+            webTdAfter: newTdArn,
+            apiImg: apiImgAfter,
+            workerImg: workerImgAfter,
+            http: { login: loginR.status, authConfig: cfgR.status, redirectUri: cfgJ.redirectUri },
+          };
+          fs.writeFileSync(outDir + '/restore-result.json', JSON.stringify(res, null, 2));
+          console.log('RESTORE_WEB_OK ' + JSON.stringify(res));
+
+          // Prepare TFVARS_PROD_B64 sync so web_image_tag and image_tag match live ECS
+          const tfB64 = process.env.TFVARS_B64;
+          if (!tfB64) throw new Error('TFVARS_PROD_B64 missing on runner');
+          const text = Buffer.from(tfB64.trim(), 'base64').toString('utf8');
+          const apiTag = apiImg.slice(apiImg.lastIndexOf(':') + 1);
+          const updates = { image_tag: apiTag, web_image_tag: targetTag };
+          let next = text;
+          for (const [k, v] of Object.entries(updates)) {
+            const re = new RegExp('^' + k + '\\s*=.*$', 'm');
+            if (re.test(next)) next = next.replace(re, `${k} = "${v}"`);
+            else next = next.replace(/\s*$/, '\n') + `${k} = "${v}"\n`;
+          }
+          const baseKeys = (s) => s.split('=')[0].trim();
+          const other = (s) => s.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#') && !Object.keys(updates).includes(baseKeys(l))).sort();
+          if (JSON.stringify(other(text)) !== JSON.stringify(other(next))) throw new Error('non-image tfvars lines changed');
+          fs.writeFileSync(outDir + '/tfvars-next.b64', Buffer.from(next, 'utf8').toString('base64'), { mode: 0o600 });
+          console.log('TFVARS_WEB_SYNC_PREPARED');
+          EOF
+          node --check "$RUNNER_TEMP/restore-web.mjs"
+          TFVARS_B64="${{ secrets.TFVARS_PROD_B64 }}" node "$RUNNER_TEMP/restore-web.mjs"
+
+      - name: Upload restore evidence and prepared tfvars
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-restore-artifact
+          path: ${{ runner.temp }}/web-restore-art/
+          if-no-files-found: warn
+          retention-days: 1
