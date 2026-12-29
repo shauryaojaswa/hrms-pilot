@@ -1506,15 +1506,13 @@ export class EmployeeImportsService {
 
   /**
    * The Employee Master 22-column template as a real .xlsx workbook:
-   * sheet 1 holds the exact headers plus 2 clearly synthetic example rows;
+   * sheet 1 is a clean blank template with ONLY the exact 22 headers (no sample rows);
    * sheet 2 documents each column's chosen required/optional state.
    */
   async masterTemplateWorkbook(requiredFieldsInput?: unknown): Promise<{ filename: string; content: Buffer }> {
     const requiredKeys = new Set(parseRequiredMasterKeys(requiredFieldsInput));
     const mainRows: Array<Array<string | null>> = [
       MASTER_TEMPLATE_COLUMNS.map((c) => c.header),
-      MASTER_TEMPLATE_COLUMNS.map((c) => c.sample1),
-      MASTER_TEMPLATE_COLUMNS.map((c) => c.sample2),
     ];
     const guideRows: Array<Array<string | null>> = [
       ['Column', 'Header in Excel (exact)', 'Setting', 'Format', 'Example', 'Notes'],

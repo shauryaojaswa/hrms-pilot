@@ -6,6 +6,7 @@
  * workbook produced by EmployeeImportsService.masterTemplateWorkbook.
  */
 import { describe, expect, it } from 'vitest';
+import { unzipSync, strFromU8 } from 'fflate';
 import { classifyCell, readWorkbook, type WorkbookCell } from '@hrms/importers';
 import { EmployeeImportsService } from '../../src/employee-imports/employee-imports.service.js';
 import {
@@ -127,13 +128,23 @@ describe('Employee Master template parser & page required selection', () => {
     const found = findMasterHeaderRow(sheets[0]!);
     expect(found).not.toBeNull();
     expect(found!.rowNumber).toBe(1);
-    expect(sheets[0]!.rows.length).toBe(3); // header + 2 example rows
+    expect(sheets[0]!.rows.length).toBe(1); // header row ONLY — zero pre-filled example rows
+    // readWorkbook trims cell text; raw .xlsx XML below proves exact 22 headers incl. 'City ' trailing space.
+    expect(sheets[0]!.rows[0]!.map((c) => c.text)).toEqual(MASTER_TEMPLATE_COLUMNS.map((c) => c.header.trim()));
+    const entries = unzipSync(new Uint8Array(file.content));
+    const allXml = Object.keys(entries).filter((k) => k.endsWith('.xml')).map((k) => strFromU8(entries[k]!)).join('\n');
+    expect(allXml).toContain('City </t>');
+    expect(MASTER_TEMPLATE_COLUMNS.map((c) => c.header)).toEqual([
+      'Project', 'Emp Code', 'Emp Name', 'Father name', 'DOB', 'DOJ', 'DOL', 'Gender',
+      'Present Address', 'City', 'State', 'Permanent Address', 'City ', 'State',
+      'Mobile No', 'Aadhar Card No', 'Pan No', 'Bank No', 'IFSC Code', 'UAN No', 'PF Account No', 'ESIC N0',
+    ]);
 
-    for (const r of sheets[0]!.rows.slice(1)) {
-      const ex = extractMasterRow(r, found!.plan);
-      expect(ex.formatErrors).toEqual([]);
-      expect(missingRequiredMasterLabels(ex.values, ['employeeCode', 'fullName', 'dateOfJoining', 'pan'])).toEqual([]);
-    }
+    // Parser still cleanly parses a valid employee data row built in memory from sample1 values
+    const sampleCells: WorkbookCell[] = MASTER_TEMPLATE_COLUMNS.map((c) => classifyCell(c.sample1 ?? ''));
+    const ex = extractMasterRow(sampleCells, found!.plan);
+    expect(ex.formatErrors).toEqual([]);
+    expect(missingRequiredMasterLabels(ex.values, ['employeeCode', 'fullName', 'dateOfJoining', 'pan'])).toEqual([]);
 
     // Column Guide has 1 header + 22 column rows and marks Pan No required, DOB optional:
     const guide = sheets[1]!;

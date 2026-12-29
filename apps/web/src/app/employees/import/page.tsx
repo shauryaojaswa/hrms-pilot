@@ -457,8 +457,8 @@ export default function EmployeeImportPage() {
             </TBody>
           </Table>
           <p className="mt-3 text-xs text-[var(--muted)]">
-            Template downloads as <strong>employee-master-template.xlsx</strong> with the exact 22 headers, 2 example rows
-            (replace or delete them) and a <strong>Column Guide</strong> sheet showing your current required/optional choices.
+            Template downloads as <strong>employee-master-template.xlsx</strong> with the exact 22 headers as a blank template{' '}
+            (header row only, no pre-filled employee rows), plus a <strong>Column Guide</strong> sheet showing your current required/optional choices.{' '}
             Emp Code and Emp Name are fixed required by the database.
           </p>
         </Card>
