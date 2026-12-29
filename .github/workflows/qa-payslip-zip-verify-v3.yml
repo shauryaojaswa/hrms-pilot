@@ -1,0 +1,72 @@
+name: temporary payslip ZIP post-deploy live verification v3 (always exit 0, remove after run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: 'v3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: temp-payslip-zip-verify-v3
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_PATH: /tmp/qa-deps/node_modules
+      QA_WORKDIR: ${{ github.workspace }}/.qa-payslip-verify/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-payslip-verify/out
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright and fflate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright fflate
+
+      - name: Install Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run post-deploy live verification (always exit 0; verdict in report.json)
+        env:
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-payslip-verify/verify.cjs
+          echo "VERIFY_NODE_EXIT=$?"
+          exit 0
+
+      - name: Upload report, screenshots and verified download artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payslip-zip-postdeploy-artifact
+          path: |
+            .qa-payslip-verify/out/report.json
+            .qa-payslip-verify/out/shots/
+            .qa-payslip-verify/out/verified-ui-payslips.zip
+            .qa-payslip-verify/out/ecr-ui-download.txt
+          if-no-files-found: warn
+          retention-days: 1
