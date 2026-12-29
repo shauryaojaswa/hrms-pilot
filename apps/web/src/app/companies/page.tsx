@@ -666,7 +666,9 @@ export default function CompaniesPage() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              aria-label={`Delete company ${label}`}
+                              aria-label="Delete company"
+                              data-tenant-id={company.tenantId}
+                              title={`Delete ${label}`}
                               disabled={deletingCompany}
                               className="min-h-[44px] w-full justify-center text-[var(--danger)] hover:bg-[var(--danger-bg)]"
                               onClick={() => openDeleteConfirm(company)}
@@ -759,7 +761,9 @@ export default function CompaniesPage() {
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  aria-label={`Delete company ${label}`}
+                                  aria-label="Delete company"
+                                  data-tenant-id={company.tenantId}
+                                  title={`Delete ${label}`}
                                   disabled={deletingCompany}
                                   className="min-h-[34px] text-[var(--danger)] hover:bg-[var(--danger-bg)]"
                                   onClick={() => openDeleteConfirm(company)}
