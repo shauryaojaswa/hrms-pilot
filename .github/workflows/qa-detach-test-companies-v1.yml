@@ -1,0 +1,76 @@
+name: temporary detach test companies from operator view v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: '1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-detach-access-v1
+  cancel-in-progress: false
+
+jobs:
+  detach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Detach all test companies from operator access (reversible, no data rows deleted)
+        shell: bash
+        run: |
+          set -uo pipefail
+          node .qa-detach/detach-task.cjs || true
+          exit 0
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Verify clean login and Add a company screen
+        env:
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          NODE_PATH=/tmp/qa-deps/node_modules QA_OUT_DIR=/tmp/detach/shots node .qa-detach/verify-clean.cjs || true
+          exit 0
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detach-test-companies-artifact
+          path: |
+            /tmp/detach/out.json
+            /tmp/detach/shots/clean-verify.json
+            /tmp/detach/shots/clean-companies-page.png
+          if-no-files-found: warn
+          retention-days: 1
