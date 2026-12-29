@@ -405,9 +405,14 @@ export default function EmployeesPage() {
 
       <Card
         id="delete-current-employees-card"
-        title="Delete current employees list"
-        subtitle="Uploaded the wrong client list by mistake? Clear this company's employee master and import the right list."
+        style={{ borderColor: 'var(--danger)' }}
       >
+        <div className="mb-3">
+          <p className="text-sm font-semibold text-[var(--text)]">Delete current employees list</p>
+          <p className="mt-0.5 text-xs text-[var(--muted)]">
+            Uploaded the wrong client list by mistake? Clear this company&apos;s employee master and import the right list.
+          </p>
+        </div>
         <div className="space-y-3">
           <p className="text-sm text-[var(--text)]">
             Employees not linked to payroll or other protected records are{' '}
