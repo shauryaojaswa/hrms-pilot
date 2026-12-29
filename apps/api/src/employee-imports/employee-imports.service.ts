@@ -1902,6 +1902,60 @@ export class EmployeeImportsService {
 
     return { requested: ids.length, deleted, markedExited, alreadyGone, results };
   }
+
+  /**
+   * Clear the entire current employee list for this tenant so a wrong client
+   * list uploaded by mistake can be removed and the right list imported.
+   * Requires confirmText === 'DELETE'. Takes one ID snapshot (so EXITED_PROTECTED
+   * rows never cause loops) and reuses undoMasterImportBatch in chunks of 400.
+   */
+  async clearEmployeeList(context: TenantContext, body: unknown): Promise<unknown> {
+    const input = (body ?? {}) as { confirmText?: unknown; batchImportId?: unknown };
+    if (input.confirmText !== 'DELETE') {
+      throw new BadRequestException('confirmText must be DELETE to clear the employee list');
+    }
+
+    const allIds = await this.db.withTenant(context.tenantId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `SELECT id FROM employees WHERE tenant_id = $1 ORDER BY created_at LIMIT 10000`,
+        [context.tenantId],
+      );
+      return res.rows.map((r) => r.id);
+    });
+
+    const requested = allIds.length;
+    let deleted = 0;
+    let markedExited = 0;
+    let alreadyGone = 0;
+
+    for (let i = 0; i < allIds.length; i += 400) {
+      const chunk = allIds.slice(i, i + 400);
+      const res = (await this.undoMasterImportBatch(context, {
+        employeeIds: chunk,
+        batchImportId: input.batchImportId,
+      })) as { deleted: number; markedExited: number; alreadyGone: number };
+      deleted += res.deleted;
+      markedExited += res.markedExited;
+      alreadyGone += res.alreadyGone;
+    }
+
+    return await this.db.withTenant(context.tenantId, async (client) => {
+      const rem = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM employees WHERE tenant_id = $1 AND status <> 'EXITED'`,
+        [context.tenantId],
+      );
+      const remainingNonExited = rem.rows[0]?.n ?? 0;
+      await writeAuditLog(client, {
+        tenantId: context.tenantId,
+        actorId: context.userId,
+        action: 'employee_import.employee_list_cleared',
+        entity: 'tenant',
+        entityId: context.tenantId,
+        after: { requested, deleted, markedExited, alreadyGone, remainingNonExited },
+      });
+      return { requested, deleted, markedExited, alreadyGone, remainingNonExited };
+    });
+  }
 }
 
 // --------------------------------------------------------------------

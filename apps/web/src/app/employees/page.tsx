@@ -81,6 +81,7 @@ export default function EmployeesPage() {
   const [data, setData] = useState<ListResponse<Employee> | null>(null);
   const [draftCount, setDraftCount] = useState<number | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [clearListBusy, setClearListBusy] = useState(false);
   const [bulkNote, setBulkNote] = useState<string | null>(null);
   const [bulkFailed, setBulkFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -327,6 +328,38 @@ export default function EmployeesPage() {
     }
   };
 
+  const clearAllEmployees = async () => {
+    if (clearListBusy) return;
+    if (!window.confirm('Delete the CURRENT employees list for this company? Employees not linked to payroll/other records are permanently deleted; protected ones are marked EXITED.')) return;
+    if (window.prompt('Type DELETE (capitals) to confirm deleting all current employees in this company:') !== 'DELETE') return;
+    setClearListBusy(true);
+    setBulkNote(null);
+    setBulkFailed(false);
+    try {
+      const out = await api.post<{
+        requested: number;
+        deleted: number;
+        markedExited: number;
+        alreadyGone: number;
+        remainingNonExited: number;
+      }>('/v1/employee-imports/master-xlsx/clear-list', { confirmText: 'DELETE' });
+      setPage(1);
+      setStatus('');
+      setSearch('');
+      setLocationId('');
+      setBulkFailed(out.remainingNonExited > 0);
+      setBulkNote(
+        `Cleared current employee list: ${out.deleted} permanently deleted, ${out.markedExited} marked EXITED (protected by linked records). Remaining active/draft: ${out.remainingNonExited}. You can now import the correct client list.`,
+      );
+      setReloadTick((t) => t + 1);
+    } catch (err) {
+      setBulkFailed(true);
+      setBulkNote(errorMessage(err, 'Could not delete current employees list.'));
+    } finally {
+      setClearListBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -341,6 +374,13 @@ export default function EmployeesPage() {
               disabled={draftCount === null || draftCount === 0}
             >
               Activate DRAFT{draftCount !== null ? ` (${draftCount})` : ''}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void clearAllEmployees()}
+              loading={clearListBusy}
+            >
+              Clear current list
             </Button>
             <Button
               variant="secondary"
@@ -362,6 +402,32 @@ export default function EmployeesPage() {
           {bulkNote}
         </p>
       ) : null}
+
+      <Card
+        id="delete-current-employees-card"
+        title="Delete current employees list"
+        subtitle="Uploaded the wrong client list by mistake? Clear this company's employee master and import the right list."
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-[var(--text)]">
+            Employees not linked to payroll or other protected records are{' '}
+            <strong>permanently deleted</strong> (along with their bank account rows). Employees
+            protected by linked records (such as payroll statements) are{' '}
+            <strong>marked EXITED</strong> with an exit date so they stay out of payroll. Only this
+            company&apos;s employees are affected, and you must type{' '}
+            <span className="mono font-semibold">DELETE</span> to confirm.
+          </p>
+          <div>
+            <Button
+              variant="danger"
+              loading={clearListBusy}
+              onClick={() => void clearAllEmployees()}
+            >
+              Delete all current employees
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       <Card>
         <FilterBar
