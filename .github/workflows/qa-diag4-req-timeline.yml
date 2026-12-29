@@ -1,0 +1,35 @@
+name: temporary read-only API request timeline diag
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        type: string
+        required: false
+        default: "1"
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: Run diagnostic
+        shell: bash
+        run: node .qa-diag4/diag.cjs || true
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag4-result
+          path: /tmp/diag4/result.json
+          retention-days: 1
+          if-no-files-found: warn
