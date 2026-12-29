@@ -99,6 +99,37 @@ export class EmployeeImportsController {
     return toJsonSafe(result.body);
   }
 
+  /**
+   * The Employee Master 22-column template (.xlsx) and direct .xlsx import
+   * for `/employees/import`. Declared BEFORE `@Get(':id')` so `master-template`
+   * is never treated as an import id.
+   */
+  @Get('master-template')
+  async masterTemplate(
+    @Tenant() context: TenantContext,
+    @Query('requiredFields') requiredFields: string | undefined,
+    @Res() response: Response,
+  ): Promise<void> {
+    requireRoles(context, 'hr.view');
+    const file = await this.imports.masterTemplateWorkbook(requiredFields);
+    sendWorkbook(response, file);
+  }
+
+  @Post('master-xlsx')
+  async importMasterXlsx(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+    @Query('requiredFields') requiredFields: string | undefined,
+    @Query('locationId') locationId: string | undefined,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    requireUnrestricted(context);
+    const workbook = workbookFrom(body);
+    return toJsonSafe(
+      await this.imports.importMasterWorkbook(context, workbook, { requiredFields, locationId }),
+    );
+  }
+
   @Get(':id')
   async get(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
     requireRoles(context, 'hr.view');

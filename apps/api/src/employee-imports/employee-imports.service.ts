@@ -37,6 +37,15 @@ import {
   type WorkbookSheet,
 } from '@hrms/importers';
 import { writeAuditLog } from '../audit/audit-log.js';
+import {
+  MASTER_TEMPLATE_COLUMNS,
+  buildMasterEmployeeBody,
+  extractMasterRow,
+  findMasterHeaderRow,
+  missingRequiredMasterLabels,
+  parseRequiredMasterKeys,
+  resolveStateCode,
+} from './master-template-import.js';
 import { validateIfsc } from '../common/ifsc.js';
 import { isSpreadsheetFormula } from '../common/spreadsheet.js';
 import {
@@ -1493,6 +1502,240 @@ export class EmployeeImportsService {
         content: content as Buffer,
       };
     });
+  }
+
+  /**
+   * The Employee Master 22-column template as a real .xlsx workbook:
+   * sheet 1 holds the exact headers plus 2 clearly synthetic example rows;
+   * sheet 2 documents each column's chosen required/optional state.
+   */
+  async masterTemplateWorkbook(requiredFieldsInput?: unknown): Promise<{ filename: string; content: Buffer }> {
+    const requiredKeys = new Set(parseRequiredMasterKeys(requiredFieldsInput));
+    const mainRows: Array<Array<string | null>> = [
+      MASTER_TEMPLATE_COLUMNS.map((c) => c.header),
+      MASTER_TEMPLATE_COLUMNS.map((c) => c.sample1),
+      MASTER_TEMPLATE_COLUMNS.map((c) => c.sample2),
+    ];
+    const guideRows: Array<Array<string | null>> = [
+      ['Column', 'Header in Excel (exact)', 'Setting', 'Format', 'Example', 'Notes'],
+      ...MASTER_TEMPLATE_COLUMNS.map((c) => [
+        `${c.colLetter}: ${c.header.trim()}`,
+        c.header,
+        requiredKeys.has(c.key) ? 'required' : 'optional',
+        c.format,
+        c.example || '(blank)',
+        c.note,
+      ]),
+    ];
+    const content = await writeXlsxFile([
+      { sheet: 'Employee Master', data: mainRows },
+      { sheet: 'Column Guide', data: guideRows },
+    ]).toBuffer();
+    return { filename: 'employee-master-template.xlsx', content: content as Buffer };
+  }
+
+  /**
+   * Import an .xlsx in the Employee Master format directly through
+   * EmployeesService.create (so PAN/UAN/ESIC/PF/Aadhaar are encrypted and every
+   * master rule is the manual form's own rule). The caller's requiredFields
+   * selection decides which non-key columns each row must carry; rows missing
+   * a required value are reported and never written. Existing employee codes
+   * are skipped idempotently (re-importing never duplicates people).
+   */
+  async importMasterWorkbook(
+    context: TenantContext,
+    workbook: Buffer,
+    options: { requiredFields?: unknown; locationId?: string },
+  ): Promise<unknown> {
+    if (!Buffer.isBuffer(workbook) || workbook.length === 0) {
+      throw new BadRequestException('an .xlsx workbook body is required');
+    }
+    if (workbook.length > MAX_WORKBOOK_BYTES) {
+      throw new BadRequestException('the workbook is larger than 20 MB');
+    }
+    const requiredKeys = parseRequiredMasterKeys(options.requiredFields);
+    const requestedLocation = options.locationId ? String(options.locationId).trim() : '';
+    if (requestedLocation) requireUuid(requestedLocation, 'locationId');
+
+    let workbookSheets: WorkbookSheet[];
+    try {
+      workbookSheets = await readWorkbook(workbook);
+    } catch (error) {
+      throw new BadRequestException(
+        `the workbook could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const candidates: Array<{
+      sheetName: string;
+      rowNumber: number;
+      values: Record<string, string | null>;
+      formatErrors: string[];
+    }> = [];
+    const skippedSheets: string[] = [];
+    const unmappedSet = new Set<string>();
+
+    for (const sheet of workbookSheets) {
+      const found = findMasterHeaderRow(sheet);
+      if (!found) {
+        if (sheet.rows.some((r) => r.some((c) => c.text && c.text.trim().length > 0))) {
+          skippedSheets.push(sheet.name);
+        }
+        continue;
+      }
+      for (const h of found.plan.unmappedHeaders) unmappedSet.add(h);
+      const headerSignature = (sheet.rows[found.rowNumber - 1] ?? [])
+        .map((c) => normalizeHeader(c.raw))
+        .join('|');
+      for (let rowNumber = found.rowNumber + 1; rowNumber <= sheet.rows.length; rowNumber++) {
+        const cells = sheet.rows[rowNumber - 1];
+        if (!cells || cells.every((c) => !c.text || c.text.trim() === '')) continue;
+        if (cells.map((c) => normalizeHeader(c.raw)).join('|') === headerSignature) continue;
+        const extracted = extractMasterRow(cells, found.plan);
+        candidates.push({
+          sheetName: sheet.name,
+          rowNumber,
+          values: extracted.values,
+          formatErrors: extracted.formatErrors,
+        });
+      }
+    }
+
+    if (candidates.length === 0) {
+      throw new BadRequestException(
+        'no employee rows were found. Make sure the file has the Employee Master headers (Emp Code, Emp Name, DOJ...) and at least one data row below row 1.',
+      );
+    }
+
+    const { locations, existingCodes } = await this.db.withTenant(context.tenantId, async (client) => {
+      const locRows = await client.query<{ id: string; state_code: string | null }>(
+        `SELECT id, state_code FROM work_locations WHERE tenant_id = $1 ORDER BY created_at`,
+        [context.tenantId],
+      );
+      const codeRows = await client.query<{ employee_code: string }>(
+        `SELECT employee_code FROM employees WHERE tenant_id = $1`,
+        [context.tenantId],
+      );
+      return {
+        locations: locRows.rows,
+        existingCodes: new Set(codeRows.rows.map((r) => r.employee_code)),
+      };
+    });
+
+    if (requestedLocation && !locations.some((l) => l.id === requestedLocation)) {
+      throw new BadRequestException('locationId is not a work location in this company');
+    }
+    const firstLocationId = locations[0]?.id ?? '';
+    if (!firstLocationId && !requestedLocation) {
+      throw new BadRequestException(
+        'no work location exists in this company yet — select a default work location or create one first',
+      );
+    }
+    const locByState = new Map<string, string>();
+    for (const l of locations) {
+      const sc = String(l.state_code ?? '').toUpperCase();
+      if (sc && !locByState.has(sc)) locByState.set(sc, l.id);
+    }
+
+    const seenCodes = new Set<string>();
+    const errors: Array<{ row: number; message: string }> = [];
+    const warnings: string[] = [];
+    let employees = 0;
+    let bankAccounts = 0;
+    let activeCount = 0;
+    let draftCount = 0;
+    let skipped = 0;
+    let skippedExisting = 0;
+
+    for (const item of candidates) {
+      const { values } = item;
+      const code = values.employeeCode ? values.employeeCode.trim() : '';
+      const labelPrefix = `${item.sheetName} row ${item.rowNumber}`;
+      const rowErrors = [...item.formatErrors];
+
+      const missingLabels = missingRequiredMasterLabels(values, requiredKeys);
+      if (missingLabels.length > 0) {
+        rowErrors.push(`missing required: ${missingLabels.join(', ')}`);
+      }
+      if (!code) {
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${rowErrors.join('; ') || 'Emp Code is empty'}` });
+        skipped++;
+        continue;
+      }
+      if (seenCodes.has(code)) {
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: employee code ${code} appears more than once in this file — this row was not imported` });
+        skipped++;
+        continue;
+      }
+      seenCodes.add(code);
+
+      if (rowErrors.length > 0) {
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${rowErrors.join('; ')}` });
+        skipped++;
+        continue;
+      }
+
+      if (existingCodes.has(code)) {
+        skippedExisting++;
+        continue;
+      }
+
+      const stateCode = resolveStateCode(values.state);
+      const locId = (stateCode ? locByState.get(stateCode) : undefined) || requestedLocation || firstLocationId;
+      if (values.bankAccountNumber && !values.ifsc) {
+        warnings.push(`${labelPrefix}: bank account not added (IFSC Code is blank); employee row still imported`);
+      }
+
+      const body = buildMasterEmployeeBody(values, locId);
+      try {
+        const created = (await this.employees.create(context.tenantId, body, undefined, { source: 'IMPORT' })) as {
+          bankAccounts?: unknown[];
+        };
+        employees++;
+        existingCodes.add(code);
+        const st = String((body as { status?: string }).status ?? '');
+        if (st === 'ACTIVE') activeCount++;
+        if (st === 'DRAFT') draftCount++;
+        bankAccounts += Array.isArray(created?.bankAccounts) ? created.bankAccounts.length : 0;
+      } catch (error) {
+        errors.push({
+          row: item.rowNumber,
+          message: `${labelPrefix}: ${(error instanceof Error ? error.message : 'validation failed').slice(0, 200)}`,
+        });
+        skipped++;
+      }
+    }
+
+    if (employees > 0 || errors.length > 0) {
+      await this.db.withTenant(context.tenantId, async (client) => {
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'employee_import.master_xlsx_imported',
+          entity: 'tenant',
+          entityId: context.tenantId,
+          after: {
+            employees,
+            bankAccounts,
+            active: activeCount,
+            draft: draftCount,
+            skippedExisting,
+            rejected: errors.length,
+            requiredFields: [...requiredKeys].sort(),
+          },
+        });
+      });
+    }
+
+    return {
+      imported: { employees, bankAccounts, active: activeCount, draft: draftCount },
+      skipped,
+      skippedExisting,
+      errors,
+      warnings,
+      skippedSheets,
+      unmappedColumns: [...unmappedSet],
+    };
   }
 }
 

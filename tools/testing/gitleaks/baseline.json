@@ -82,5 +82,26 @@
   "Message": "A payslip in the employee's hands is protected, and they are told how to open it\n\nA payslip carries gross pay, deductions, a PAN and a bank account. Both\nestablished Indian HRMS products protect the PDF; this one now does too,\nwith the PDF standard security handler (revision 4, AES-128). The file\ncarries no readable amount, name or account number until a password opens\nit - and it is PROVED openable with that password before it is served\n(ISO 32000-1 algorithms 1-6, verified by decrypting the object streams,\nnot by assuming the library got it right).\n\nThe password is DERIVED per employee - HMAC-SHA256 over the application\nkey and (tenant, employee), base32 - never chosen, never stored, never in\nthe file. The document in the README explains why the alternatives were\nrejected: the PAN's last four digits are 10,000 candidates and travel\nnext to the document; one tenant-wide password exposes the whole payroll;\na one-time code cannot open a durable document; and an employee-chosen\npassword would have to be stored.\n\nThe employee is TOLD the password - a protected document nobody can open\nis worse than an unprotected one:\n\n  GET /v1/payroll/payslip-password          the caller's own, no role\n  GET /v1/payroll/payslip-password/:id      payroll.view, for the manager\n\nThe response is no-store, the password is never in a URL, a header, a log\nline or an error. The self-service portal shows it next to the download.\n\nThe protected bytes differ on every render - a random IV per object - so\n'a different IV every time, the same document every time' is pinned as a\ntest, and the plain renderer's golden bytes are untouched.\n\nCommitted by the integrator: the lane's agent went quiet after its work\nwas complete and its tests green (65 tests across packages/payslip and\nthe payslip integration file, and the whole gate at 812).",
   "Tags": [],
   "Fingerprint": "a371f4e1142ba9e49d6089cd48ed8d8940cb23fa:packages/payslip/test/payslip-pdf-encrypted.test.ts:generic-api-key:29"
+ },
+ {
+  "RuleID": "generic-api-key",
+  "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+  "StartLine": 53,
+  "EndLine": 53,
+  "StartColumn": 66,
+  "EndColumn": 142,
+  "Match": "operator_tenant_access WHERE tenant_id='REDACTED'",
+  "Secret": "REDACTED",
+  "File": ".qa-detach/detach-task.cjs",
+  "SymlinkFile": "",
+  "Commit": "b77751c43314383abdc7a6346cddcb3d27b24841",
+  "Link": "https://github.com/shauryaojaswa/hrms-pilot/blob/b77751c43314383abdc7a6346cddcb3d27b24841/.qa-detach/detach-task.cjs#L53",
+  "Entropy": 3.7045114,
+  "Author": "Ojaswa Mohan Srivastava",
+  "Email": "shauryaojaswa@users.noreply.github.com",
+  "Date": "2026-12-29T14:01:35Z",
+  "Message": "chore(ops): temporary operator test-company detach workflow [skip ci]",
+  "Tags": [],
+  "Fingerprint": "b77751c43314383abdc7a6346cddcb3d27b24841:.qa-detach/detach-task.cjs:generic-api-key:53"
  }
 ]
