@@ -20,7 +20,7 @@
  *     four digits and a keyed HMAC the moment it is read.
  */
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
 import {
@@ -1571,7 +1571,9 @@ export class EmployeeImportsService {
       rowNumber: number;
       values: Record<string, string | null>;
       formatErrors: string[];
+      invalidKeys: string[];
     }> = [];
+    const inFileKeys = new Set<string>();
     const skippedSheets: string[] = [];
     const unmappedSet = new Set<string>();
 
@@ -1584,6 +1586,7 @@ export class EmployeeImportsService {
         continue;
       }
       for (const h of found.plan.unmappedHeaders) unmappedSet.add(h);
+      for (const k of found.plan.keysFound) inFileKeys.add(k);
       const headerSignature = (sheet.rows[found.rowNumber - 1] ?? [])
         .map((c) => normalizeHeader(c.raw))
         .join('|');
@@ -1597,6 +1600,7 @@ export class EmployeeImportsService {
           rowNumber,
           values: extracted.values,
           formatErrors: extracted.formatErrors,
+          invalidKeys: extracted.invalidKeys,
         });
       }
     }
@@ -1640,6 +1644,16 @@ export class EmployeeImportsService {
     const seenCodes = new Set<string>();
     const errors: Array<{ row: number; message: string }> = [];
     const warnings: string[] = [];
+    const results: Array<{
+      row: number;
+      employeeCode: string | null;
+      outcome: 'CREATED' | 'SKIPPED_EXISTING' | 'REJECTED';
+      employeeId?: string | null;
+      employeeStatus?: string;
+      reason: string | null;
+    }> = [];
+    const importId = randomUUID();
+    const importedAt = new Date().toISOString();
     let employees = 0;
     let bankAccounts = 0;
     let activeCount = 0;
@@ -1658,25 +1672,37 @@ export class EmployeeImportsService {
         rowErrors.push(`missing required: ${missingLabels.join(', ')}`);
       }
       if (!code) {
-        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${rowErrors.join('; ') || 'Emp Code is empty'}` });
+        const detail = rowErrors.join('; ') || 'Emp Code is empty';
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
+        results.push({ row: item.rowNumber, employeeCode: null, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
       if (seenCodes.has(code)) {
-        errors.push({ row: item.rowNumber, message: `${labelPrefix}: employee code ${code} appears more than once in this file — this row was not imported` });
+        const detail = `Employee code ${code} appears more than once in this file — not imported`;
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
+        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
       seenCodes.add(code);
 
       if (rowErrors.length > 0) {
-        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${rowErrors.join('; ')}` });
+        const detail = rowErrors.join('; ');
+        errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
+        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
 
       if (existingCodes.has(code)) {
         skippedExisting++;
+        results.push({
+          row: item.rowNumber,
+          employeeCode: code,
+          outcome: 'SKIPPED_EXISTING',
+          reason: 'Employee code already exists — skipped, never duplicated',
+        });
         continue;
       }
 
@@ -1689,6 +1715,7 @@ export class EmployeeImportsService {
       const body = buildMasterEmployeeBody(values, locId);
       try {
         const created = (await this.employees.create(context.tenantId, body, undefined, { source: 'IMPORT' })) as {
+          id?: string;
           bankAccounts?: unknown[];
         };
         employees++;
@@ -1697,14 +1724,44 @@ export class EmployeeImportsService {
         if (st === 'ACTIVE') activeCount++;
         if (st === 'DRAFT') draftCount++;
         bankAccounts += Array.isArray(created?.bankAccounts) ? created.bankAccounts.length : 0;
+        results.push({
+          row: item.rowNumber,
+          employeeCode: code,
+          outcome: 'CREATED',
+          employeeId: created.id ?? null,
+          employeeStatus: st,
+          reason: st === 'DRAFT' ? 'Uploaded — created as DRAFT because DOJ is blank' : 'Uploaded and saved as ACTIVE',
+        });
       } catch (error) {
+        const detail = (error instanceof Error ? error.message : 'validation failed').slice(0, 200);
         errors.push({
           row: item.rowNumber,
-          message: `${labelPrefix}: ${(error instanceof Error ? error.message : 'validation failed').slice(0, 200)}`,
+          message: `${labelPrefix}: ${detail}`,
         });
+        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
       }
     }
+
+    const totalRows = candidates.length;
+    const fieldSummary = MASTER_TEMPLATE_COLUMNS.map((spec) => {
+      const provided = candidates.filter((c) => {
+        const v = c.values[spec.key];
+        return v !== null && v !== undefined && String(v).trim() !== '';
+      }).length;
+      const invalid = candidates.filter((c) => c.invalidKeys.includes(spec.key)).length;
+      return {
+        key: spec.key,
+        header: spec.header.trim(),
+        colLetter: spec.colLetter,
+        label: spec.label,
+        required: requiredKeys.includes(spec.key),
+        inFile: inFileKeys.has(spec.key),
+        provided,
+        missing: totalRows - provided,
+        invalid,
+      };
+    });
 
     if (employees > 0 || errors.length > 0) {
       await this.db.withTenant(context.tenantId, async (client) => {
@@ -1715,6 +1772,7 @@ export class EmployeeImportsService {
           entity: 'tenant',
           entityId: context.tenantId,
           after: {
+            importId,
             employees,
             bankAccounts,
             active: activeCount,
@@ -1728,6 +1786,8 @@ export class EmployeeImportsService {
     }
 
     return {
+      importId,
+      importedAt,
       imported: { employees, bankAccounts, active: activeCount, draft: draftCount },
       skipped,
       skippedExisting,
@@ -1735,7 +1795,112 @@ export class EmployeeImportsService {
       warnings,
       skippedSheets,
       unmappedColumns: [...unmappedSet],
+      results,
+      fieldSummary,
     };
+  }
+
+  /**
+   * Undo a master import batch by employee ids (max 500 UUIDs, tenant scoped).
+   * - Freshly imported employees with no external references are DELETED
+   *   (their bank account rows removed first, then the employee row — Postgres
+   *   enforces all 38 foreign keys atomically in the same transaction).
+   * - If an employee is referenced by payroll_statements or ANY other protected
+   *   table (23503 foreign key violation), the DELETE rolls back cleanly and the
+   *   employee is instead marked EXITED with a date_of_exit so they can never
+   *   enter payroll, without destroying payroll or audit history.
+   */
+  async undoMasterImportBatch(context: TenantContext, body: unknown): Promise<unknown> {
+    const input = (body ?? {}) as { employeeIds?: unknown; batchImportId?: unknown };
+    if (!Array.isArray(input.employeeIds) || input.employeeIds.length === 0) {
+      throw new BadRequestException('employeeIds (non-empty array) is required');
+    }
+    const ids = [...new Set(input.employeeIds.map((x) => String(x ?? '').trim()))];
+    if (ids.length > 500) throw new BadRequestException('at most 500 employeeIds per undo request');
+    for (const id of ids) requireUuid(id, 'employeeId');
+    const batchImportId =
+      typeof input.batchImportId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.batchImportId)
+        ? input.batchImportId
+        : null;
+
+    const results: Array<{ employeeId: string; outcome: 'DELETED' | 'EXITED_PROTECTED' | 'ALREADY_GONE'; reason: string }> = [];
+    let deleted = 0;
+    let markedExited = 0;
+    let alreadyGone = 0;
+
+    for (const id of ids) {
+      let deletedOk = false;
+      try {
+        await this.db.withTenant(context.tenantId, async (client) => {
+          const found = await client.query<{ id: string }>(
+            `SELECT id FROM employees WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+            [context.tenantId, id],
+          );
+          if (!found.rows[0]) return; // already gone — handled by flag below
+          const inPayroll = await client.query<{ one: number }>(
+            `SELECT 1 AS one FROM payroll_statements WHERE tenant_id = $1 AND employee_id = $2 LIMIT 1`,
+            [context.tenantId, id],
+          );
+          if (inPayroll.rows[0]) {
+            const err = new Error('IN_PAYROLL_PROTECTED') as Error & { code?: string };
+            err.code = 'P0001';
+            throw err;
+          }
+          await client.query(`DELETE FROM employee_bank_accounts WHERE tenant_id = $1 AND employee_id = $2`, [context.tenantId, id]);
+          await client.query(`DELETE FROM employees WHERE tenant_id = $1 AND id = $2`, [context.tenantId, id]);
+          await writeAuditLog(client, {
+            tenantId: context.tenantId,
+            actorId: context.userId,
+            action: 'employee_import.master_xlsx_undone_deleted',
+            entity: 'employee',
+            entityId: id,
+            after: { employeeId: id, batchImportId },
+          });
+          deletedOk = true;
+        });
+      } catch {
+        deletedOk = false;
+      }
+
+      if (deletedOk) {
+        deleted++;
+        results.push({ employeeId: id, outcome: 'DELETED', reason: 'Permanently deleted from this company (was not linked to payroll or other protected records)' });
+        continue;
+      }
+
+      // Fallback: either already gone, or protected by FK — check existence and mark EXITED safely.
+      const fallback = await this.db.withTenant(context.tenantId, async (client) => {
+        const u = await client.query<{ id: string }>(
+          `UPDATE employees SET status = 'EXITED', date_of_exit = COALESCE(date_of_exit, CURRENT_DATE)
+            WHERE tenant_id = $1 AND id = $2 RETURNING id`,
+          [context.tenantId, id],
+        );
+        if (!u.rows[0]) return false;
+        await writeAuditLog(client, {
+          tenantId: context.tenantId,
+          actorId: context.userId,
+          action: 'employee_import.master_xlsx_undone_exited',
+          entity: 'employee',
+          entityId: id,
+          after: { employeeId: id, batchImportId, status: 'EXITED' },
+        });
+        return true;
+      });
+      if (fallback) {
+        markedExited++;
+        results.push({
+          employeeId: id,
+          outcome: 'EXITED_PROTECTED',
+          reason: 'Protected by linked payroll/attendance/other records — marked EXITED instead so excluded from payroll',
+        });
+      } else {
+        alreadyGone++;
+        results.push({ employeeId: id, outcome: 'ALREADY_GONE', reason: 'Employee was already deleted' });
+      }
+    }
+
+    return { requested: ids.length, deleted, markedExited, alreadyGone, results };
   }
 }
 

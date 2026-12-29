@@ -226,12 +226,14 @@ export function findMasterHeaderRow(sheet: { rows: WorkbookCell[][] }): { rowNum
 export interface ExtractedMasterRow {
   values: Record<string, string | null>;
   formatErrors: string[];
+  invalidKeys: string[];
 }
 
 export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan): ExtractedMasterRow {
   const values: Record<string, string | null> = {};
   for (const spec of MASTER_TEMPLATE_COLUMNS) values[spec.key] = null;
   const formatErrors: string[] = [];
+  const invalidKeys: string[] = [];
 
   for (const [index, key] of plan.colMap.entries()) {
     const cell = cells[index];
@@ -244,7 +246,10 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
       if (!text) { values[key] = null; continue; }
       const parsed = parseSpreadsheetDate(raw, { order: 'DAY_FIRST' });
       if (parsed.value) values[key] = parsed.value;
-      else formatErrors.push(`${spec?.label ?? key} is not a valid date (use YYYY-MM-DD)`);
+      else {
+        formatErrors.push(`${spec?.label ?? key} is not a valid date (use YYYY-MM-DD)`);
+        invalidKeys.push(key);
+      }
       continue;
     }
 
@@ -254,7 +259,10 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
       if (g === 'M' || g === 'MALE') values.gender = 'MALE';
       else if (g === 'F' || g === 'FEMALE') values.gender = 'FEMALE';
       else if (g === 'O' || g === 'OTHER') values.gender = 'OTHER';
-      else formatErrors.push('Gender must be MALE, FEMALE or OTHER (or M / F)');
+      else {
+        formatErrors.push('Gender must be MALE, FEMALE or OTHER (or M / F)');
+        invalidKeys.push(key);
+      }
       continue;
     }
 
@@ -263,14 +271,16 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
       const input = key === 'ifsc' || key === 'pan' ? (typeof raw === 'string' ? raw.toUpperCase() : raw) : raw;
       const parsed = parseIdentifier(idKind, input);
       if (parsed.status === 'OK') values[key] = parsed.value;
-      else if (parsed.status === 'INVALID') formatErrors.push(`${spec?.label ?? key} has an invalid format`);
-      else values[key] = null;
+      else if (parsed.status === 'INVALID') {
+        formatErrors.push(`${spec?.label ?? key} has an invalid format`);
+        invalidKeys.push(key);
+      } else values[key] = null;
       continue;
     }
 
     values[key] = text.length > 0 ? text : null;
   }
-  return { values, formatErrors };
+  return { values, formatErrors, invalidKeys };
 }
 
 export function missingRequiredMasterLabels(values: Record<string, string | null>, requiredKeys: readonly string[]): string[] {

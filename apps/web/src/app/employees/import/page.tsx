@@ -1,17 +1,8 @@
 'use client';
 
 /**
- * The employee bulk import in the owner's `Employee Master.xlsx` format.
- *
- * - Expected columns on screen are the exact 22 headers of `Employee Master.xlsx`.
- * - `Download template` downloads a real `.xlsx` in this format (with a Column
- *   Guide sheet reflecting the operator's current required/optional choices).
- * - Each non-key column can be switched between `required` (compulsory) and
- *   `optional` right here on this page. Both the template download and the
- *   server-side import enforce that exact selection.
- * - The upload sends `.xlsx` bytes to `/v1/employee-imports/master-xlsx`, which
- *   writes through EmployeesService so identifiers are encrypted and rules
- *   match the manual employee form.
+ * Employee Master .xlsx import — with unmistakable upload status, explicit
+ * delete/clear options, and per-field + per-row verification.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -79,19 +70,52 @@ interface WorkLocation {
   name: string;
 }
 
+interface RowResult {
+  row: number;
+  employeeCode: string | null;
+  outcome: 'CREATED' | 'SKIPPED_EXISTING' | 'REJECTED';
+  employeeId?: string | null;
+  employeeStatus?: string;
+  reason: string | null;
+}
+
+interface FieldSummaryRow {
+  key: string;
+  header: string;
+  colLetter: string;
+  label: string;
+  required: boolean;
+  inFile: boolean;
+  provided: number;
+  missing: number;
+  invalid: number;
+}
+
 interface ImportOutcome {
+  importId?: string;
+  importedAt?: string;
   imported?: { employees?: number; bankAccounts?: number; active?: number; draft?: number };
   skipped?: number;
   skippedExisting?: number;
   errors?: Array<{ row?: number; message?: string }>;
   warnings?: string[];
   unmappedColumns?: string[];
+  results?: RowResult[];
+  fieldSummary?: FieldSummaryRow[];
+}
+
+interface UndoOutcome {
+  deleted?: number;
+  markedExited?: number;
+  alreadyGone?: number;
 }
 
 export default function EmployeeImportPage() {
   const toast = useToast();
 
   const [file, setFile] = useState<File | null>(null);
+  const [dropzoneKey, setDropzoneKey] = useState(0);
+  const [selectedAt, setSelectedAt] = useState<string | null>(null);
   const [requiredMap, setRequiredMap] = useState<Record<string, boolean>>({ ...DEFAULT_REQUIRED_MAP });
   const [locations, setLocations] = useState<WorkLocation[]>([]);
   const [locationId, setLocationId] = useState('');
@@ -99,6 +123,9 @@ export default function EmployeeImportPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportOutcome | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [undoResult, setUndoResult] = useState<UndoOutcome | null>(null);
+  const [deletedBatch, setDeletedBatch] = useState(false);
 
   const requiredKeys = useMemo(
     () => COLUMNS.filter((c) => requiredMap[c.key] || c.locked).map((c) => c.key),
@@ -134,10 +161,30 @@ export default function EmployeeImportPage() {
     setRequiredMap((prev) => ({ ...prev, [key]: isRequired }));
   }, []);
 
-  const onFile = useCallback((selected: File | null) => {
-    setFile(selected);
+  const clearFileSelection = useCallback(() => {
+    setFile(null);
+    setSelectedAt(null);
+    setDropzoneKey((k) => k + 1);
+  }, []);
+
+  const clearAllStatus = useCallback(() => {
+    setFile(null);
+    setSelectedAt(null);
     setResult(null);
     setUploadError(null);
+    setUndoResult(null);
+    setDeletedBatch(false);
+    setDropzoneKey((k) => k + 1);
+  }, []);
+
+  const onFile = useCallback((selected: File | null) => {
+    setFile(selected);
+    setSelectedAt(selected ? new Date().toLocaleTimeString() : null);
+    setResult(null);
+    setUploadError(null);
+    setUndoResult(null);
+    setDeletedBatch(false);
+    if (!selected) setDropzoneKey((k) => k + 1);
   }, []);
 
   const downloadTemplate = useCallback(async () => {
@@ -166,6 +213,8 @@ export default function EmployeeImportPage() {
     setUploading(true);
     setUploadError(null);
     setResult(null);
+    setUndoResult(null);
+    setDeletedBatch(false);
     try {
       const params = new URLSearchParams();
       params.set('requiredFields', JSON.stringify(requiredKeys));
@@ -189,7 +238,7 @@ export default function EmployeeImportPage() {
       setResult(out);
       const created = Number(out.imported?.employees ?? 0);
       const rejected = Array.isArray(out.errors) ? out.errors.length : 0;
-      if (created > 0 && rejected === 0) toast.push(`Imported ${created} employees from file.`, 'success');
+      if (created > 0 && rejected === 0) toast.push(`Uploaded & imported ${created} employees.`, 'success');
       else toast.push(`Imported ${created}, rejected ${rejected} rows — see details below.`, rejected > 0 ? 'error' : 'info');
     } catch (reason) {
       setUploadError(reason instanceof Error ? reason.message : 'The import failed.');
@@ -198,16 +247,45 @@ export default function EmployeeImportPage() {
     }
   }, [file, locationId, requiredKeys, toast]);
 
-  const reset = useCallback(() => {
-    setFile(null);
-    setResult(null);
-    setUploadError(null);
-  }, []);
+  const undoBatch = useCallback(async () => {
+    if (!result?.results) return;
+    const ids = result.results
+      .filter((r) => r.outcome === 'CREATED' && r.employeeId)
+      .map((r) => r.employeeId as string);
+    if (ids.length === 0) return;
+    const confirmed = window.confirm(
+      `Delete the ${ids.length} employees created by this batch?\n\n` +
+      'Employees not linked to any payroll/attendance/other records are permanently deleted. ' +
+      'Anyone already linked to protected records is marked EXITED instead so they never enter payroll.',
+    );
+    if (!confirmed) return;
+
+    setUndoing(true);
+    try {
+      const out = await api.post<UndoOutcome>('/v1/employee-imports/master-xlsx/undo', {
+        employeeIds: ids,
+        batchImportId: result.importId ?? null,
+      });
+      setUndoResult(out);
+      setDeletedBatch(true);
+      toast.push(`Undo complete: ${Number(out.deleted ?? 0)} deleted, ${Number(out.markedExited ?? 0)} marked EXITED.`, 'success');
+    } catch (reason) {
+      setUploadError(reason instanceof Error ? reason.message : 'Batch delete failed.');
+    } finally {
+      setUndoing(false);
+    }
+  }, [result, toast]);
 
   const imported = result?.imported ?? {};
   const errors = Array.isArray(result?.errors) ? result.errors : [];
   const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
   const skippedExisting = Number(result?.skippedExisting ?? 0);
+  const createdCount = Number(imported.employees ?? 0);
+  const batchEmployeeIds = (result?.results ?? [])
+    .filter((r) => r.outcome === 'CREATED' && r.employeeId)
+    .map((r) => r.employeeId as string);
+  const fieldSummary = Array.isArray(result?.fieldSummary) ? result.fieldSummary : [];
+  const problemFields = fieldSummary.filter((f) => (f.required && f.missing > 0) || f.invalid > 0 || !f.inFile);
 
   return (
     <div>
@@ -224,25 +302,72 @@ export default function EmployeeImportPage() {
           title="1 · File"
           subtitle="Employee Master format (.xlsx) — Emp Code, Emp Name, DOB, DOJ, Project…"
         >
+          {/* Unmistakable current status banner */}
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-3 rounded-lg border p-3 text-sm"
+            style={{
+              borderColor: uploading
+                ? 'var(--accent)'
+                : result
+                  ? createdCount > 0 && errors.length === 0
+                    ? 'var(--success, #16a34a)'
+                    : 'var(--danger, #dc2626)'
+                  : uploadError
+                    ? 'var(--danger, #dc2626)'
+                    : file
+                      ? 'var(--accent)'
+                      : 'var(--border)',
+              background: 'var(--surface)',
+            }}
+          >
+            <div className="font-semibold text-xs uppercase tracking-wide text-[var(--muted)]">Current upload status</div>
+            {uploading ? (
+              <p className="mt-1 font-semibold">⏳ Uploading &amp; validating now… please do not close this page.</p>
+            ) : result ? (
+              <div className="mt-1 space-y-1">
+                {createdCount > 0 && errors.length === 0 ? (
+                  <p className="font-semibold text-[var(--success-text)]">
+                    ✓ UPLOADED &amp; IMPORTED SUCCESSFULLY — {createdCount} employees saved ({Number(imported.active ?? 0)} ACTIVE, {Number(imported.draft ?? 0)} DRAFT).
+                  </p>
+                ) : createdCount > 0 ? (
+                  <p className="font-semibold text-[var(--warning-text)]">
+                    ⚠ PARTIALLY IMPORTED — {createdCount} employees saved, {errors.length} rows rejected. See field check &amp; row reasons below.
+                  </p>
+                ) : (
+                  <p className="font-semibold text-[var(--danger)]">
+                    ✗ NOTHING IMPORTED — {errors.length} rows rejected. Fix the listed reasons below and import again.
+                  </p>
+                )}
+                <p className="text-xs text-[var(--muted)]">
+                  {result.importedAt ? `Completed at ${new Date(result.importedAt).toLocaleString()}. ` : ''}
+                  {skippedExisting > 0 ? `${skippedExisting} already-existing code(s) skipped (no duplicates). ` : ''}
+                  {deletedBatch
+                    ? 'This batch was subsequently deleted / marked EXITED via undo (see Undo result below).'
+                    : 'These counts are from this import run — see the row-by-row table below for every row.'}
+                </p>
+              </div>
+            ) : uploadError ? (
+              <p className="mt-1 font-semibold text-[var(--danger)]">✗ UPLOAD FAILED — {uploadError}</p>
+            ) : file ? (
+              <p className="mt-1 font-semibold">
+                ○ FILE SELECTED — NOT UPLOADED YET: <span className="mono">{file.name}</span> ({Math.ceil(file.size / 1024)} KB{selectedAt ? `, chosen ${selectedAt}` : ''}). Click Import file to upload it.
+              </p>
+            ) : (
+              <p className="mt-1 text-[var(--muted)]">○ NOT UPLOADED YET — choose an .xlsx file below to begin.</p>
+            )}
+          </div>
+
           <FileDropzone
+            key={dropzoneKey}
             file={file}
             onFile={onFile}
             accept={`.xlsx,${XLSX_CT}`}
+            disabled={uploading}
             prompt="Drop your Employee Master .xlsx here, or click to choose"
-            hint="Headers on row 1 in the Employee Master 22-column format. Required choices below are enforced on upload."
+            hint="Exact 22-column Employee Master format. Required choices below are enforced on upload."
           />
-
-          {file ? (
-            <div className="mt-3 rounded-md border border-[var(--border)] p-3 text-xs text-[var(--muted)]">
-              <p>
-                Selected: <strong className="text-[var(--text)]">{file.name}</strong> ({Math.ceil(file.size / 1024)} KB)
-              </p>
-              <p className="mt-1">
-                Server will enforce <strong>{requiredKeys.length}</strong> required columns: {requiredLabels.join(', ')}.
-                Rows missing a required value or with invalid formats are listed under Rejected rows and not written.
-              </p>
-            </div>
-          ) : null}
 
           <div className="mt-4">
             <Select
@@ -257,21 +382,29 @@ export default function EmployeeImportPage() {
             <Button onClick={upload} loading={uploading} disabled={!file}>
               Import file
             </Button>
-            {(file || result) && (
-              <Button variant="secondary" onClick={reset} disabled={uploading}>
-                Clear
-              </Button>
-            )}
-            <Link href="/employees/import-v2" className="ml-auto text-xs text-[var(--muted)] underline">
-              Advanced preview &amp; mapping wizard
+            <Button variant="secondary" onClick={clearFileSelection} disabled={uploading || !file}>
+              Delete selected file
+            </Button>
+            <Button variant="secondary" onClick={clearAllStatus} disabled={uploading}>
+              Clear status
+            </Button>
+            <Link href="/employees" className="ml-auto text-xs text-[var(--accent)] underline">
+              Verify in Employees register →
             </Link>
           </div>
+          <p className="mt-2 text-[11px] text-[var(--muted)]">
+            <strong>Delete selected file</strong> removes the file from this picker (before upload, or from the screen).{' '}
+            <strong>Clear status</strong> resets the status banner and result tables below. Neither deletes employees already saved — to remove employees this batch created, use{' '}
+            <strong>Delete uploaded batch</strong> after importing.
+          </p>
 
-          {uploadError ? (
-            <div className="mt-3">
-              <ErrorBanner message={uploadError} onRetry={() => void upload()} />
-            </div>
-          ) : null}
+          <div className="mt-2 text-xs text-[var(--muted)]">
+            Prefer to check before saving? Use the{' '}
+            <Link href="/employees/import-v2" className="underline">
+              Advanced preview &amp; mapping wizard
+            </Link>
+            .
+          </div>
         </Card>
 
         <Card
@@ -326,17 +459,17 @@ export default function EmployeeImportPage() {
           <p className="mt-3 text-xs text-[var(--muted)]">
             Template downloads as <strong>employee-master-template.xlsx</strong> with the exact 22 headers, 2 example rows
             (replace or delete them) and a <strong>Column Guide</strong> sheet showing your current required/optional choices.
-            Emp Code and Emp Name are fixed required by the database. Money is not entered on this sheet; add salaries after import.
+            Emp Code and Emp Name are fixed required by the database.
           </p>
         </Card>
       </div>
 
       {result ? (
-        <div className="mt-4">
-          <div className="mb-3 grid gap-3 sm:grid-cols-4">
+        <div className="mt-4 space-y-4">
+          <div className="grid gap-3 sm:grid-cols-4">
             <Stat
               label="Employees created"
-              value={Number(imported.employees ?? 0)}
+              value={createdCount}
               hint={`${Number(imported.active ?? 0)} ACTIVE, ${Number(imported.draft ?? 0)} DRAFT`}
               tone="success"
             />
@@ -358,13 +491,32 @@ export default function EmployeeImportPage() {
             />
           </div>
 
-          <p className="mb-3 text-xs text-[var(--muted)]">
-            A bank account arrives pending: it is paid only after a different person approves it.{' '}
-            <Link href="/employees" className="underline">
-              See the employees
-            </Link>
-            . Next: import salary structures so these employees can be paid.
-          </p>
+          {/* Batch undo / delete uploaded batch */}
+          {!deletedBatch && batchEmployeeIds.length > 0 ? (
+            <Card
+              title="Delete uploaded batch (undo this import)"
+              subtitle={`Permanently deletes the ${batchEmployeeIds.length} employees created by this import run (not employees that already existed before).`}
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <Button onClick={undoBatch} loading={undoing}>
+                  Delete uploaded employees ({batchEmployeeIds.length})
+                </Button>
+                <span className="text-xs text-[var(--muted)]">
+                  Safe by database rule: anyone already linked to payroll, attendance, leave or documents is automatically marked <strong>EXITED</strong> instead of deleted.
+                </span>
+              </div>
+            </Card>
+          ) : null}
+
+          {undoResult ? (
+            <Card title="Undo result" subtitle="What happened to the employees from this batch">
+              <p className="text-sm">
+                <strong>{Number(undoResult.deleted ?? 0)} permanently deleted</strong>,{' '}
+                <strong>{Number(undoResult.markedExited ?? 0)} marked EXITED</strong> (protected by linked records),{' '}
+                {Number(undoResult.alreadyGone ?? 0)} already gone.
+              </p>
+            </Card>
+          ) : null}
 
           {warnings.length > 0 ? (
             <Card title="Notes" subtitle="Rows that imported with non-blocking notes">
@@ -374,27 +526,112 @@ export default function EmployeeImportPage() {
             </Card>
           ) : null}
 
-          {errors.length > 0 ? (
-            <div className="mt-3">
-              <Card title="Rejected rows" subtitle="Each row is rejected on its own; the rest of the file still imported">
-                <Table>
-                  <THead>
-                    <TR>
-                      <TH>Row</TH>
-                      <TH>Message</TH>
-                    </TR>
-                  </THead>
-                  <TBody>
-                    {errors.map((entry, index) => (
-                      <TR key={index}>
-                        <TD className="mono text-xs">{entry.row ?? '—'}</TD>
-                        <TD className="text-xs text-[var(--danger)]">{entry.message ?? '—'}</TD>
+          {fieldSummary.length > 0 ? (
+            <Card
+              title="Field check — why fields passed or were rejected"
+              subtitle={
+                problemFields.length > 0
+                  ? `${problemFields.length} column(s) had missing-required or invalid-format values (highlighted below).`
+                  : 'All columns in your file passed your required/optional rules.'
+              }
+            >
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Column</TH>
+                    <TH>Your setting</TH>
+                    <TH>In file</TH>
+                    <TH>Present</TH>
+                    <TH>Missing</TH>
+                    <TH>Invalid format</TH>
+                    <TH>Check result</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {fieldSummary.map((f) => {
+                    const bad = (f.required && f.missing > 0) || f.invalid > 0 || !f.inFile;
+                    const detail = !f.inFile
+                      ? 'Column not found in file'
+                      : bad
+                        ? [
+                            f.required && f.missing > 0 ? `${f.missing} missing (required)` : '',
+                            f.invalid > 0 ? `${f.invalid} invalid format` : '',
+                          ].filter(Boolean).join(', ')
+                        : 'OK';
+                    return (
+                      <TR key={f.key}>
+                        <TD>
+                          <div className="mono text-xs font-medium">{f.header}</div>
+                          <div className="text-xs text-[var(--muted)]">{f.label}</div>
+                        </TD>
+                        <TD>
+                          {f.required ? <Badge tone="warning">required</Badge> : <Badge>optional</Badge>}
+                        </TD>
+                        <TD className="text-xs">{f.inFile ? 'Yes' : 'No'}</TD>
+                        <TD className="mono text-xs">{f.provided}</TD>
+                        <TD className={`mono text-xs ${f.required && f.missing > 0 ? 'font-semibold text-[var(--danger)]' : ''}`}>{f.missing}</TD>
+                        <TD className={`mono text-xs ${f.invalid > 0 ? 'font-semibold text-[var(--danger)]' : ''}`}>{f.invalid}</TD>
+                        <TD>
+                          {bad ? <Badge tone="danger">{detail}</Badge> : <Badge tone="success">{detail}</Badge>}
+                        </TD>
                       </TR>
-                    ))}
-                  </TBody>
-                </Table>
-              </Card>
-            </div>
+                    );
+                  })}
+                </TBody>
+              </Table>
+            </Card>
+          ) : null}
+
+          {(result.results ?? []).length > 0 ? (
+            <Card title="Row-by-row verification" subtitle="Every row in your file and what the server did with it — cross-check with the Employees page">
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Row</TH>
+                    <TH>Emp Code</TH>
+                    <TH>Outcome</TH>
+                    <TH>Saved as</TH>
+                    <TH>Details</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {(result.results ?? []).map((r, i) => (
+                    <TR key={`${r.row}-${i}`}>
+                      <TD className="mono text-xs">{r.row}</TD>
+                      <TD className="mono text-xs font-medium">{r.employeeCode ?? '—'}</TD>
+                      <TD>
+                        {r.outcome === 'CREATED' ? <Badge tone="success">Created</Badge>
+                          : r.outcome === 'SKIPPED_EXISTING' ? <Badge>Already existed</Badge>
+                            : <Badge tone="danger">Rejected</Badge>}
+                      </TD>
+                      <TD className="text-xs">{r.employeeStatus ?? '—'}</TD>
+                      <TD className={`text-xs ${r.outcome === 'REJECTED' ? 'text-[var(--danger)]' : 'text-[var(--muted)]'}`}>{r.reason ?? '—'}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </Card>
+          ) : null}
+
+          {errors.length > 0 ? (
+            <Card title="Rejected rows" subtitle="Exact reason per rejected row — fix these cells in Excel and import again (already-imported codes are skipped safely)">
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>Row</TH>
+                    <TH>Message</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {errors.map((entry, index) => (
+                    <TR key={index}>
+                      <TD className="mono text-xs">{entry.row ?? '—'}</TD>
+                      <TD className="text-xs text-[var(--danger)]">{entry.message ?? '—'}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </Card>
           ) : null}
         </div>
       ) : null}

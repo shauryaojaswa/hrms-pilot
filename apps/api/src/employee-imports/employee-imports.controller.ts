@@ -130,6 +130,16 @@ export class EmployeeImportsController {
     );
   }
 
+  @Post('master-xlsx/undo')
+  async undoMasterXlsx(
+    @Tenant() context: TenantContext,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    requireRoles(context, 'hr.write');
+    requireUnrestricted(context);
+    return toJsonSafe(await this.imports.undoMasterImportBatch(context, body));
+  }
+
   @Get(':id')
   async get(@Tenant() context: TenantContext, @Param('id') id: string): Promise<unknown> {
     requireRoles(context, 'hr.view');
