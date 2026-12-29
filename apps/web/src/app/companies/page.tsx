@@ -17,6 +17,7 @@ import { formatDateTime } from '@/lib/format';
 import {
   applyDevIdentity,
   createCompany,
+  deleteCompany,
   fetchPlatformTenants,
   fetchTenants,
   switchTenant,
@@ -131,6 +132,11 @@ export default function CompaniesPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ tenantId: string; name: string } | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingCompany, setDeletingCompany] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletedNotice, setDeletedNotice] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [legalEntityName, setLegalEntityName] = useState('');
@@ -166,6 +172,18 @@ export default function CompaniesPage() {
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  // After a successful delete we do a full reload so the top-bar Company
+  // switcher drops the closed company too; carry the confirmation banner
+  // across that reload via a one-shot query parameter.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const deletedName = params.get('deleted');
+    if (deletedName) {
+      setDeletedNotice(`Company "${deletedName}" was deleted and closed.`);
+      window.history.replaceState(null, '', '/companies');
+    }
+  }, []);
 
   // After a failed submit the focus goes to the FIRST thing that is wrong.
   useEffect(() => {
@@ -209,6 +227,44 @@ export default function CompaniesPage() {
     } catch (reason: unknown) {
       setSwitchError(messageOf(reason, 'That company could not be entered.'));
       setSwitchingId(null);
+    }
+  };
+
+  const openDeleteConfirm = (company: TenantSummary) => {
+    setDeleteError(null);
+    setDeletedNotice(null);
+    setDeletePassword('');
+    setDeleteTarget({ tenantId: company.tenantId, name: company.tenantName || 'Unnamed company' });
+  };
+
+  const cancelDeleteCompany = () => {
+    if (deletingCompany) return;
+    setDeleteTarget(null);
+    setDeletePassword('');
+    setDeleteError(null);
+  };
+
+  const confirmDeleteCompany = async () => {
+    if (!deleteTarget || !deletePassword || deletingCompany) return;
+    const target = deleteTarget;
+    const password = deletePassword;
+    if (!window.confirm(`Permanently remove company "${target.name}" from your workspace? Password verification is required.`)) {
+      return;
+    }
+    setDeletingCompany(true);
+    setDeleteError(null);
+    try {
+      await deleteCompany(target.tenantId, password);
+      setDeleteTarget(null);
+      setDeletedNotice(`Company "${target.name}" was deleted and closed.`);
+      // Full reload so the top-bar Company switcher and any tenant session
+      // state are rebuilt from the server without the closed company.
+      window.location.assign(`/companies?deleted=${encodeURIComponent(target.name)}`);
+    } catch (reason: unknown) {
+      setDeleteError(messageOf(reason, 'The company could not be deleted.'));
+    } finally {
+      setDeletePassword('');
+      setDeletingCompany(false);
     }
   };
 
@@ -407,13 +463,86 @@ export default function CompaniesPage() {
       </div>
 
       {switchError ? <ErrorBanner message={switchError} /> : null}
+      {deletedNotice ? (
+        <Alert tone="success" role="status" className="mb-1">
+          {deletedNotice}
+        </Alert>
+      ) : null}
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
-        <div className="min-w-0 xl:col-span-8">
+        <div className="min-w-0 xl:col-span-8 space-y-5">
+          {deleteTarget ? (
+            <Card
+              title={`Delete company "${deleteTarget.name}"?`}
+              subtitle="Password-protected confirmation"
+            >
+              <div
+                role="region"
+                aria-label={`Confirm delete company ${deleteTarget.name}`}
+                className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface)] p-3.5"
+              >
+                <p className="mb-3 text-sm text-[var(--text)]">
+                  {`Delete company "${deleteTarget.name}"? The company will be closed and removed from your company list and company switcher for all operators. Active login sessions to it are revoked immediately and no one can open it or run payroll on it. Your login password is required.`}
+                </p>
+                <p className="mb-3 text-xs text-[var(--muted)]">
+                  Statutory and audit records are retained for compliance.
+                </p>
+                {deleteError ? (
+                  <div className="mb-3">
+                    <ErrorBanner message={deleteError} />
+                  </div>
+                ) : null}
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void confirmDeleteCompany();
+                  }}
+                >
+                  <label htmlFor="delete-company-password" className="label">
+                    Your login password
+                  </label>
+                  <input
+                    id="delete-company-password"
+                    type="password"
+                    autoComplete="current-password"
+                    className="input mb-3"
+                    maxLength={256}
+                    value={deletePassword}
+                    disabled={deletingCompany}
+                    onChange={(event) => setDeletePassword(event.target.value)}
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="submit"
+                      variant="danger"
+                      size="sm"
+                      loading={deletingCompany}
+                      disabled={!deletePassword || deletingCompany}
+                    >
+                      Confirm delete company
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={deletingCompany}
+                      onClick={cancelDeleteCompany}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            </Card>
+          ) : null}
+
           <Card
             title="Your companies"
             subtitle="Where your headcount is, and how the last payroll run went."
           >
+            <p className="mb-3 text-xs text-[var(--muted)]">
+              Delete company closes a company and removes access for all operators. Statutory and audit records are retained for compliance. Deleting a company requires your login password.
+            </p>
             {listError ? (
               <div className="mb-3">
                 <ErrorBanner message={listError} onRetry={() => void refreshList()} />
@@ -514,7 +643,7 @@ export default function CompaniesPage() {
                             <p className="mt-1.5 text-xs text-[var(--muted)]">{formatDateTime(company.lastRunAt)}</p>
                           ) : null}
 
-                          <div className="mt-3">
+                          <div className="mt-3 flex flex-col gap-2">
                             {isCurrent ? (
                               <Link
                                 href="/"
@@ -534,6 +663,16 @@ export default function CompaniesPage() {
                                 Switch to
                               </Button>
                             )}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Delete company ${label}`}
+                              disabled={deletingCompany}
+                              className="min-h-[44px] w-full justify-center text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+                              onClick={() => openDeleteConfirm(company)}
+                            >
+                              Delete company
+                            </Button>
                           </div>
                         </li>
                       );
@@ -596,26 +735,38 @@ export default function CompaniesPage() {
                               )}
                             </TD>
                             <TD align="right">
-                              {isCurrent ? (
-                                <Link
-                                  href="/"
-                                  className="inline-flex min-h-[34px] items-center justify-center rounded-lg px-3 py-1.5 text-sm font-medium text-[var(--accent)] hover:bg-[var(--info-bg)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                                >
-                                  Open dashboard
-                                </Link>
-                              ) : (
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                {isCurrent ? (
+                                  <Link
+                                    href="/"
+                                    className="inline-flex min-h-[34px] items-center justify-center rounded-lg px-3 py-1.5 text-sm font-medium text-[var(--accent)] hover:bg-[var(--info-bg)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                                  >
+                                    Open dashboard
+                                  </Link>
+                                ) : (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    className="min-h-[34px]"
+                                    title={`Switch to ${label}`}
+                                    loading={switchingId === company.tenantId}
+                                    disabled={switchingId !== null}
+                                    onClick={() => void enterCompany(company.tenantId)}
+                                  >
+                                    Switch to
+                                  </Button>
+                                )}
                                 <Button
-                                  variant="secondary"
+                                  variant="ghost"
                                   size="sm"
-                                  className="min-h-[34px]"
-                                  title={`Switch to ${label}`}
-                                  loading={switchingId === company.tenantId}
-                                  disabled={switchingId !== null}
-                                  onClick={() => void enterCompany(company.tenantId)}
+                                  aria-label={`Delete company ${label}`}
+                                  disabled={deletingCompany}
+                                  className="min-h-[34px] text-[var(--danger)] hover:bg-[var(--danger-bg)]"
+                                  onClick={() => openDeleteConfirm(company)}
                                 >
-                                  Switch to
+                                  Delete
                                 </Button>
-                              )}
+                              </div>
                             </TD>
                           </TR>
                         );

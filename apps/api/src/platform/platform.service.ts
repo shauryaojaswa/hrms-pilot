@@ -14,14 +14,21 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import type pg from 'pg';
 import { DatabaseService } from '../db/database.service.js';
 import { OperatorService, type OperatorTenant } from '../operator/operator.service.js';
 import { OnboardingService } from '../onboarding/onboarding.service.js';
 import { DocumentsService } from '../documents/documents.service.js';
+import { AdminService } from '../admin/admin.service.js';
+import { AuthService, UnauthorizedError } from '../auth/auth.service.js';
+import { verifyCognitoPassword } from '../auth/cognito-password-verify.js';
 import { seedSystemFieldDefinitions } from '../employee-fields/employee-fields.service.js';
 import { writeAuditLog } from '../audit/audit-log.js';
 import type { TenantContext } from '../tenancy/tenant-context.js';
@@ -198,6 +205,8 @@ export class PlatformService {
     @Inject(OperatorService) private readonly operator: OperatorService,
     @Inject(OnboardingService) private readonly onboarding: OnboardingService,
     @Inject(DocumentsService) private readonly documents: DocumentsService,
+    @Inject(AdminService) private readonly admin: AdminService,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
   async listCompanies(operatorId: string): Promise<OperatorTenant[]> {
@@ -327,5 +336,93 @@ export class PlatformService {
     }
 
     return { tenantId, name, userId, roles, reused: false, kit: applied.created };
+  }
+
+  /**
+   * Delete (close) a company for an operator who proves BOTH that they hold
+   * access to the company AND that they know their OWN Cognito login password.
+   *
+   * Order of operations is deliberate and fails CLOSED at every step:
+   *   1. resolve the company and the operator's sign-in email (404 if the
+   *      operator has no access to this company);
+   *   2. verify the password against AWS Cognito Hosted UI + PKCE and verify
+   *      the returned id_token signature and its `email` claim — never trust a
+   *      boolean or a password from the browser without Cognito;
+   *   3. ONLY after verification succeeds, write the tenant audit entry (no
+   *      password and no email in the audit payload), then close the company
+   *      on the owner pool and revoke its sessions and access links.
+   */
+  async deleteCompanyForOperator(
+    operatorId: string,
+    tenantId: string,
+    password: string,
+  ): Promise<
+    | { deleted: true; closed: true; tenantId: string; tenantName: string; alreadyClosed: true }
+    | {
+        deleted: true;
+        closed: true;
+        tenantId: string;
+        tenantName: string;
+        sessionsRevoked: number;
+        accessLinksRemoved: number;
+      }
+  > {
+    const target = await this.admin.getOperatorTenantForClose(operatorId, tenantId);
+    if (target.status === 'CLOSED') {
+      return { deleted: true, closed: true, tenantId, tenantName: target.tenantName, alreadyClosed: true };
+    }
+
+    const vp = await verifyCognitoPassword(target.operatorEmail, password, {
+      verifyIdToken: async (idToken: string) => {
+        try {
+          const claims = await this.auth.verifyTokenRaw(idToken);
+          if (typeof claims.email !== 'string' || claims.email.trim() === '') return null;
+          return { sub: claims.sub ?? null, userId: claims.sub ?? null, email: claims.email };
+        } catch (error) {
+          if (error instanceof UnauthorizedError) return null;
+          throw error;
+        }
+      },
+    });
+
+    if (!vp.ok) {
+      if (vp.reason === 'attempts_exceeded') {
+        throw new HttpException(
+          {
+            message: 'Too many incorrect password attempts. Try again later.',
+            error: 'password_attempts_exceeded',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      if (vp.reason === 'unavailable') {
+        throw new ServiceUnavailableException(
+          'Password verification service unavailable — company was NOT deleted. Try again.',
+        );
+      }
+      throw new UnauthorizedException('Incorrect password — company was NOT deleted');
+    }
+
+    await this.db.withTenant(tenantId, async (client: pg.PoolClient) => {
+      await writeAuditLog(client, {
+        tenantId,
+        actorId: target.operatorUserId,
+        action: 'platform.tenant.deleted',
+        entity: 'tenant',
+        entityId: tenantId,
+        before: { name: target.tenantName, status: target.status },
+        after: { status: 'CLOSED', passwordVerified: true },
+      });
+    });
+
+    const closed = await this.admin.closeTenantCompany(operatorId, tenantId);
+    return {
+      deleted: true,
+      closed: true,
+      tenantId,
+      tenantName: target.tenantName,
+      sessionsRevoked: closed.sessionsRevoked,
+      accessLinksRemoved: closed.accessLinksRemoved,
+    };
   }
 }

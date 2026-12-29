@@ -253,6 +253,38 @@ export async function createCompany(body: CreateCompanyBody): Promise<CreatedCom
   return (await res.json()) as CreatedCompany;
 }
 
+export interface DeleteCompanyResponse {
+  deleted: boolean;
+  closed: boolean;
+  tenantId: string;
+  tenantName: string;
+  alreadyClosed?: boolean;
+  sessionsRevoked?: number;
+  accessLinksRemoved?: number;
+}
+
+/**
+ * Delete (close) a company for this operator. The caller's login password is
+ * sent in the POST body over HTTPS and verified with Cognito on the server —
+ * never stored in the browser and never put in a URL or query string.
+ */
+export async function deleteCompany(tenantId: string, password: string): Promise<DeleteCompanyResponse> {
+  const { headers, credentials } = platformInit(true);
+  const res = await fetch(`${API_BASE}/v1/platform/tenants/${encodeURIComponent(tenantId)}/delete`, {
+    method: 'POST',
+    headers,
+    credentials,
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) {
+    throw await apiFailure(
+      res,
+      res.status === 401 ? 'Incorrect password — company was NOT deleted' : 'the company could not be deleted',
+    );
+  }
+  return (await res.json()) as DeleteCompanyResponse;
+}
+
 /**
  * Write the identity the API just handed back, in dev mode.
  *

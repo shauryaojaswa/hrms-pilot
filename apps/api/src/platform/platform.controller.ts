@@ -12,12 +12,14 @@
  * headers stand in for a verified identity.
  */
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
   Get,
   HttpException,
   Inject,
+  Param,
   Post,
   Req,
 } from '@nestjs/common';
@@ -62,6 +64,31 @@ export class PlatformController {
     }
     await this.limit(operatorId);
     return toJsonSafe(await this.platform.createCompany(operatorId, body, null));
+  }
+
+  /**
+   * Close (delete) a whole company. Requires the operator's own login
+   * password in the POST body — never in a URL — and verifies it with
+   * AWS Cognito server-side before closing anything.
+   */
+  @Post('tenants/:tenantId/delete')
+  async deleteTenant(
+    @Param('tenantId') tenantId: string,
+    @Req() request: Request,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    if (this.authMode !== 'dev' && this.session.resolveOperatorCookie(request.header('cookie'))) {
+      this.assertOperatorCookieOrigin(request);
+    }
+    await this.limit(operatorId);
+    if (!UUID.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    const password = body && typeof body === 'object' ? (body as { password?: unknown }).password : undefined;
+    if (typeof password !== 'string' || password.length === 0) {
+      throw new BadRequestException('password is required to delete a company');
+    }
+    if (password.length > 256) throw new BadRequestException('password is too long');
+    return toJsonSafe(await this.platform.deleteCompanyForOperator(operatorId, tenantId, password));
   }
 
   /** Cross-site POST protection for the operator bootstrap cookie. */
