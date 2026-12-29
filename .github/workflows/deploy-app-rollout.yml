@@ -84,7 +84,7 @@ jobs:
           echo "WEB_TAG=v1-web-${SHORT12}" >> "$GITHUB_ENV"
           docker build --build-arg APP=api -t hrms-app-api:local .
           docker build -f apps/web/Dockerfile \
-            --build-arg NEXT_PUBLIC_API_BASE_URL=https://d2fra7jilxrhj8.cloudfront.net \
+            --build-arg NEXT_PUBLIC_API_BASE_URL=https://hrlance.in \
             --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
             -t hrms-app-web:local .
           pwsh -File infra/scripts/smoke-images.ps1 -Role api -ApiImage hrms-app-api:local \
@@ -241,7 +241,7 @@ jobs:
             throw new Error('ALB target health not all healthy: ' + JSON.stringify(targetHealth));
           }
 
-          const base = 'https://d2fra7jilxrhj8.cloudfront.net';
+          const base = 'https://hrlance.in';
           const httpChecks = {};
           for (const [label, p] of [['apiHealth', '/health'], ['apiReady', '/health/ready'], ['webLogin', '/login'], ['webCompanies', '/companies'], ['webEmployees', '/employees']]) {
             const r = await fetch(`${base}${p}?v=${Date.now()}`, { signal: AbortSignal.timeout(20000) });
