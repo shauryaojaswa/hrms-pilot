@@ -75,6 +75,7 @@ export const CANONICAL_HEADER_ALIASES: Readonly<Record<string, CanonicalField>> 
   // The name.
   'employee s name': 'fullName',
   'name of employee': 'fullName',
+  'emp name': 'fullName',
   'employee name': 'fullName',
   'employee full name': 'fullName',
   'full name': 'fullName',
@@ -142,6 +143,7 @@ export const CANONICAL_HEADER_ALIASES: Readonly<Record<string, CanonicalField>> 
   'bank account no': 'bankAccountNumber',
   'bank account number': 'bankAccountNumber',
   'bank account': 'bankAccountNumber',
+  'bank no': 'bankAccountNumber',
   'account no': 'bankAccountNumber',
   'account number': 'bankAccountNumber',
   ifsc: 'ifsc',
@@ -160,6 +162,7 @@ export const CANONICAL_HEADER_ALIASES: Readonly<Record<string, CanonicalField>> 
   entity: 'entityRaw',
   vertical: 'entityRaw',
   client: 'entityRaw',
+  project: 'entityRaw',
   'other documents': 'otherDocuments',
   documents: 'otherDocuments',
 
