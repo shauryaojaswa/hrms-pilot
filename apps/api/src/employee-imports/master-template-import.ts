@@ -78,6 +78,14 @@ export const DEFAULT_REQUIRED_MASTER_KEYS: readonly string[] = ['employeeCode', 
 const VALID_KEYS = new Set(MASTER_TEMPLATE_COLUMNS.map((c) => c.key));
 const SPEC_BY_KEY = new Map(MASTER_TEMPLATE_COLUMNS.map((c) => [c.key, c]));
 
+/**
+ * Every spelling of every Master column header, written the way
+ * `normalizeHeader` writes one (lowercase, non-alphanumeric -> single space).
+ *
+ * Deliberately absent: "bank name", "bank branch", "bank". Those name the
+ * bank, not the account number, and must stay unmapped (reported as
+ * unmapped columns) rather than being coerced into `bankAccountNumber`.
+ */
 const NORMALIZED_TO_KEY: Readonly<Record<string, string>> = {
   project: 'project',
   'emp code': 'employeeCode',
@@ -85,30 +93,72 @@ const NORMALIZED_TO_KEY: Readonly<Record<string, string>> = {
   'emp code no': 'employeeCode',
   's n': 'employeeCode',
   sn: 'employeeCode',
+  'emp id': 'employeeCode',
+  'employee id': 'employeeCode',
+  'employee no': 'employeeCode',
+  'emp no': 'employeeCode',
+  'staff code': 'employeeCode',
+  'staff id': 'employeeCode',
+  empcode: 'employeeCode',
+  employeecode: 'employeeCode',
   'emp name': 'fullName',
   'employee name': 'fullName',
   'name of employee': 'fullName',
   name: 'fullName',
+  'employee s name': 'fullName',
+  'employees name': 'fullName',
+  'full name': 'fullName',
+  employeename: 'fullName',
+  'staff name': 'fullName',
+  'person name': 'fullName',
   'father name': 'fatherName',
   'father s name': 'fatherName',
+  'fathers name': 'fatherName',
+  father: 'fatherName',
   dob: 'dateOfBirth',
   'date of birth': 'dateOfBirth',
+  'birth date': 'dateOfBirth',
+  'born on': 'dateOfBirth',
   doj: 'dateOfJoining',
   'date of joining': 'dateOfJoining',
+  'joining date': 'dateOfJoining',
+  'join date': 'dateOfJoining',
+  'date joined': 'dateOfJoining',
+  'd o j': 'dateOfJoining',
   dol: 'dateOfExit',
   'date of leaving': 'dateOfExit',
+  'date of exit': 'dateOfExit',
+  'exit date': 'dateOfExit',
+  'relieving date': 'dateOfExit',
+  'date of separation': 'dateOfExit',
+  'last working day': 'dateOfExit',
+  lwd: 'dateOfExit',
   gender: 'gender',
   sex: 'gender',
   'present address': 'presentAddress',
   address: 'presentAddress',
+  'current address': 'presentAddress',
+  'local address': 'presentAddress',
+  'residential address': 'presentAddress',
+  'correspondence address': 'presentAddress',
+  'present residential address': 'presentAddress',
   'permanent address': 'permanentAddress',
+  'perm address': 'permanentAddress',
   'present city': 'city',
+  'work city': 'city',
   'permanent city': 'permanentCity',
   'present state': 'state',
+  'work state': 'state',
   'permanent state': 'permanentState',
   mobile: 'mobile',
   'mobile no': 'mobile',
+  'mobile number': 'mobile',
   phone: 'mobile',
+  'phone number': 'mobile',
+  'contact no': 'mobile',
+  'contact number': 'mobile',
+  'personal mobile': 'mobile',
+  'contact mobile': 'mobile',
   email: 'email',
   'e mail': 'email',
   'e mail id': 'email',
@@ -116,27 +166,152 @@ const NORMALIZED_TO_KEY: Readonly<Record<string, string>> = {
   'email address': 'email',
   'work email': 'email',
   'official email': 'email',
+  'personal email': 'email',
+  mail: 'email',
+  'mail id': 'email',
+  'official email id': 'email',
   aadhaar: 'aadhaar',
   'aadhaar card no': 'aadhaar',
   'aadhar card no': 'aadhaar',
+  'aadhaar no': 'aadhaar',
+  'aadhar no': 'aadhaar',
+  'aadhaar number': 'aadhaar',
+  'aadhar number': 'aadhaar',
+  'aadhaar card number': 'aadhaar',
+  'aadhar card number': 'aadhaar',
+  uid: 'aadhaar',
+  uidai: 'aadhaar',
+  'uid number': 'aadhaar',
   pan: 'pan',
   'pan no': 'pan',
+  'pan number': 'pan',
+  'pan card': 'pan',
+  'pan card number': 'pan',
+  'income tax pan': 'pan',
   'bank no': 'bankAccountNumber',
   'bank account no': 'bankAccountNumber',
   'bank account number': 'bankAccountNumber',
   'account no': 'bankAccountNumber',
   'account number': 'bankAccountNumber',
+  'a c no': 'bankAccountNumber',
+  'a c number': 'bankAccountNumber',
+  'ac no': 'bankAccountNumber',
+  'ac number': 'bankAccountNumber',
+  'bank a c no': 'bankAccountNumber',
+  'bank a c number': 'bankAccountNumber',
+  'bank account': 'bankAccountNumber',
+  'salary account no': 'bankAccountNumber',
+  'salary account number': 'bankAccountNumber',
+  'savings account no': 'bankAccountNumber',
+  'saving account number': 'bankAccountNumber',
   ifsc: 'ifsc',
   'ifsc code': 'ifsc',
+  'ifs code': 'ifsc',
   uan: 'uan',
   'uan no': 'uan',
+  'uan number': 'uan',
+  'uan id': 'uan',
+  'pf uan': 'uan',
   'pf account no': 'pfAccountNumber',
   'pf account number': 'pfAccountNumber',
   'pf no': 'pfAccountNumber',
+  'epf account number': 'pfAccountNumber',
+  'pf member id': 'pfAccountNumber',
   esic: 'esicNumber',
   'esic n0': 'esicNumber',
   'esic no': 'esicNumber',
+  'esic number': 'esicNumber',
+  'esic ip': 'esicNumber',
+  'esic ip number': 'esicNumber',
+  'esi no': 'esicNumber',
+  'esi number': 'esicNumber',
+  'esi ip number': 'esicNumber',
 };
+
+/** Alias list per master key, used only by the safe fuzzy fallback. */
+const KEY_TO_ALIASES: ReadonlyMap<string, readonly string[]> = (() => {
+  const out = new Map<string, string[]>();
+  for (const [alias, key] of Object.entries(NORMALIZED_TO_KEY)) {
+    const list = out.get(key);
+    if (list) list.push(alias);
+    else out.set(key, [alias]);
+  }
+  return out;
+})();
+
+/**
+ * Only these long-name keys may be matched by fuzzy typo tolerance. Date,
+ * statutory and short-code columns (DOJ/DOB/DOL, PAN, UAN, IFSC, ESIC, PF,
+ * city, state...) require an exact alias: fuzzy matching "DOJ" against "DOL"
+ * or "DOB" is one edit away and a wrong date is worse than an unmapped column.
+ */
+const FUZZY_SAFE_KEYS: readonly string[] = [
+  'fullName',
+  'fatherName',
+  'presentAddress',
+  'permanentAddress',
+  'mobile',
+  'email',
+  'aadhaar',
+  'bankAccountNumber',
+];
+const FUZZY_MIN_SCORE = 0.87;
+const FUZZY_MIN_MARGIN = 0.08;
+const FUZZY_MIN_LENGTH = 6;
+
+/**
+ * Strip a trailing parenthetical or bracket hint from a header label:
+ * "DOB (DD/MM/YYYY)" -> "DOB", "Mobile [10 digits]" -> "Mobile".
+ * Falls back to the original label when nothing is left.
+ */
+export function stripHeaderHint(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const stripped = trimmed.replace(/\s*[([][^)\]]*[)\]]\s*$/, '').trim();
+  return stripped.length > 0 ? stripped : trimmed;
+}
+
+/** Normalize a header label, preferring the hint-stripped form when it maps. */
+function normalizedHeaderCandidates(raw: unknown): string[] {
+  const out: string[] = [];
+  const stripped = stripHeaderHint(raw);
+  if (stripped) {
+    const n = normalizeHeader(stripped);
+    if (n) out.push(n);
+  }
+  const full = normalizeHeader(raw);
+  if (full && !out.includes(full)) out.push(full);
+  return out;
+}
+
+/** Normalized Levenshtein distance. */
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const cur = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= b.length; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const del = prev[j]! + 1;
+      const ins = cur[j - 1]! + 1;
+      const sub = prev[j - 1]! + cost;
+      cur[j] = Math.min(del, ins, sub);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = cur[j]!;
+  }
+  return prev[b.length]!;
+}
+
+function similarity(a: string, b: string): number {
+  const max = Math.max(a.length, b.length);
+  if (max === 0) return 0;
+  return 1 - levenshtein(a, b) / max;
+}
 
 const IDENTIFIER_FOR_KEY: Readonly<Record<string, IdentifierKind>> = {
   pan: 'PAN',
@@ -151,12 +326,67 @@ const IDENTIFIER_FOR_KEY: Readonly<Record<string, IdentifierKind>> = {
 
 const DATE_KEYS = new Set(['dateOfBirth', 'dateOfJoining', 'dateOfExit']);
 
+/** Identifier kinds that are digits only after optional whitespace/hyphens. */
+const DIGIT_GROUP_KINDS: ReadonlySet<IdentifierKind> = new Set<IdentifierKind>([
+  'UAN',
+  'ESIC',
+  'AADHAAR',
+  'BANK_ACCOUNT',
+]);
+
+/**
+ * The 28 states and 8 union territories of India, keyed by compact uppercase
+ * letters (so "Jammu & Kashmir", "Jammu and Kashmir" and "JAMMU KASHMIR" all
+ * land on JK). Codes are the 2-letter codes used on work_locations.state_code.
+ */
 const STATE_CODE_BY_NAME: Readonly<Record<string, string>> = {
-  KARNATAKA: 'KA', MAHARASHTRA: 'MH', DELHI: 'DL', TAMILNADU: 'TN', TAMIL: 'TN',
-  TELANGANA: 'TS', GUJARAT: 'GJ', UTTARPRADESH: 'UP', RAJASTHAN: 'RJ', WESTBENGAL: 'WB',
-  HARYANA: 'HR', PUNJAB: 'PB', KERALA: 'KL', ANDHRAPRADESH: 'AP', MADHYAPRADESH: 'MP',
-  BIHAR: 'BR', ODISHA: 'OD', CHHATTISGARH: 'CG', JHARKHAND: 'JH', UTTARAKHAND: 'UK',
-  ASSAM: 'AS', GOA: 'GA', PUDUCHERRY: 'PY', CHANDIGARH: 'CH', TRIPURA: 'TR',
+  // 28 states
+  ANDHRAPRADESH: 'AP',
+  ARUNACHALPRADESH: 'AR',
+  ASSAM: 'AS',
+  BIHAR: 'BR',
+  CHHATTISGARH: 'CG',
+  GOA: 'GA',
+  GUJARAT: 'GJ',
+  HARYANA: 'HR',
+  HIMACHALPRADESH: 'HP',
+  JHARKHAND: 'JH',
+  KARNATAKA: 'KA',
+  KERALA: 'KL',
+  MADHYAPRADESH: 'MP',
+  MAHARASHTRA: 'MH',
+  MANIPUR: 'MN',
+  MEGHALAYA: 'ML',
+  MIZORAM: 'MZ',
+  NAGALAND: 'NL',
+  ODISHA: 'OD',
+  ORISSA: 'OD',
+  PUNJAB: 'PB',
+  RAJASTHAN: 'RJ',
+  SIKKIM: 'SK',
+  TAMILNADU: 'TN',
+  TAMIL: 'TN',
+  TELANGANA: 'TS',
+  TRIPURA: 'TR',
+  UTTARPRADESH: 'UP',
+  UTTARAKHAND: 'UK',
+  UTTARANCHAL: 'UK',
+  WESTBENGAL: 'WB',
+  // 8 union territories
+  ANDAMANANDNICOBARISLANDS: 'AN',
+  CHANDIGARH: 'CH',
+  DADRAANDNAGARHAVELIANDDAMANANDDIU: 'DN',
+  DADRAANDNAGARHAVELI: 'DN',
+  DAMANANDDIU: 'DD',
+  DELHI: 'DL',
+  NCTOFDELHI: 'DL',
+  NEWDELHI: 'DL',
+  JAMMUANDKASHMIR: 'JK',
+  JAMMUKASHMIR: 'JK',
+  LADAKH: 'LA',
+  LAKSHADWEEP: 'LD',
+  PUDUCHERRY: 'PY',
+  PONDICHERRY: 'PY',
 };
 
 export function resolveStateCode(raw: string | null | undefined): string | null {
@@ -194,44 +424,328 @@ export interface MasterHeaderPlan {
   colMap: Map<number, string>; // 0-based cell index -> Master column key
   keysFound: Set<string>;
   unmappedHeaders: string[];
+  /** How many columns matched an exact alias (not fuzzy). */
+  exactMatchCount: number;
 }
 
-export function planMasterHeader(cells: WorkbookCell[]): MasterHeaderPlan {
+/**
+ * Group-header context for a generic "City"/"State" header: walk left from
+ * the column to the nearest non-empty label in the merged/group row above.
+ * "Permanent Address" / "Present Address" (or Current/Work) decides which
+ * pair the column belongs to.
+ */
+function groupHintFor(groupCells: WorkbookCell[] | undefined, columnIndex: number): 'present' | 'permanent' | null {
+  if (!groupCells || groupCells.length === 0) return null;
+  for (let j = Math.min(columnIndex, groupCells.length - 1); j >= 0; j--) {
+    const raw = groupCells[j]?.raw;
+    const norm = normalizeHeader(raw);
+    if (!norm) continue;
+    if (/\bpermanent\b/.test(norm)) return 'permanent';
+    if (/\b(present|current|work)\b/.test(norm)) return 'present';
+    // A group label that is not about address simply gives no hint.
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Map a header row to Master column keys.
+ *
+ * Pass 1 is exact alias matching (after stripping trailing parenthetical /
+ * bracket hints). Pass 2 is a conservative fuzzy fallback ONLY for long-name
+ * keys on still-unassigned columns. `groupCells` is an optional merged/group
+ * header row above the header (for "Permanent Address" over a bare "City").
+ */
+export function planMasterHeader(cells: WorkbookCell[], groupCells?: WorkbookCell[]): MasterHeaderPlan {
   const colMap = new Map<number, string>();
   const keysFound = new Set<string>();
   const unmappedHeaders: string[] = [];
+  const unassigned: Array<{ index: number; label: string; norms: string[] }> = [];
+  let exactMatchCount = 0;
+
   for (let i = 0; i < cells.length; i++) {
     const raw = cells[i]?.raw;
     if (looksLikeCredentialHeader(raw)) continue;
-    const norm = normalizeHeader(raw);
-    if (!norm) continue;
-    let key: string | undefined = NORMALIZED_TO_KEY[norm];
-    if (norm === 'city') {
-      key = !keysFound.has('city') ? 'city' : !keysFound.has('permanentCity') ? 'permanentCity' : undefined;
-    } else if (norm === 'state') {
-      key = !keysFound.has('state') ? 'state' : !keysFound.has('permanentState') ? 'permanentState' : undefined;
+    const norms = normalizedHeaderCandidates(raw);
+    if (norms.length === 0) continue;
+    const primaryNorm = norms[0]!;
+    let key: string | undefined;
+    for (const n of norms) {
+      if (n === 'city' || n === 'state') continue;
+      key = NORMALIZED_TO_KEY[n];
+      if (key) break;
+    }
+    if (!key && (primaryNorm === 'city' || primaryNorm === 'state' || norms.includes('city') || norms.includes('state'))) {
+      // Duplicate generic City/State columns are resolved by position and by
+      // the group header above (Permanent vs Present), never by fuzzy match.
+      key = assignGenericCityState(primaryNorm === 'state' || norms[0] === 'state' ? 'state' : 'city', i, keysFound, groupHintFor(groupCells, i));
     }
     if (key && !keysFound.has(key)) {
       colMap.set(i, key);
       keysFound.add(key);
-    } else if (typeof raw === 'string' && raw.trim()) {
-      unmappedHeaders.push(raw.trim());
+      exactMatchCount++;
+    } else {
+      if (typeof raw === 'string' && raw.trim()) {
+        unassigned.push({ index: i, label: raw.trim(), norms });
+      }
     }
   }
-  return { colMap, keysFound, unmappedHeaders };
+
+  // Pass 2: safe fuzzy fallback for still-unassigned columns only.
+  for (const entry of unassigned) {
+    const norm = entry.norms[0]!;
+    if (norm.length < FUZZY_MIN_LENGTH) {
+      unmappedHeaders.push(entry.label);
+      continue;
+    }
+    let bestKey: string | null = null;
+    let bestScore = 0;
+    let secondScore = 0;
+    for (const key of FUZZY_SAFE_KEYS) {
+      let keyScore = 0;
+      for (const alias of KEY_TO_ALIASES.get(key) ?? []) {
+        const s = similarity(norm, alias);
+        if (s > keyScore) keyScore = s;
+      }
+      if (keyScore > bestScore) {
+        secondScore = bestScore;
+        bestScore = keyScore;
+        bestKey = key;
+      } else if (keyScore > secondScore) {
+        secondScore = keyScore;
+      }
+    }
+    if (
+      bestKey &&
+      !keysFound.has(bestKey) &&
+      bestScore >= FUZZY_MIN_SCORE &&
+      bestScore - secondScore >= FUZZY_MIN_MARGIN
+    ) {
+      colMap.set(entry.index, bestKey);
+      keysFound.add(bestKey);
+    } else {
+      unmappedHeaders.push(entry.label);
+    }
+  }
+  return { colMap, keysFound, unmappedHeaders, exactMatchCount };
 }
 
-/** Find the header row (1-based) in the first five rows, or null if not a master sheet. */
+function assignGenericCityState(
+  kind: 'city' | 'state',
+  columnIndex: number,
+  keysFound: Set<string>,
+  hint: 'present' | 'permanent' | null,
+): string | undefined {
+  const presentKey = kind === 'city' ? 'city' : 'state';
+  const permanentKey = kind === 'city' ? 'permanentCity' : 'permanentState';
+  if (hint === 'permanent') {
+    if (!keysFound.has(permanentKey)) return permanentKey;
+    return !keysFound.has(presentKey) ? presentKey : undefined;
+  }
+  if (hint === 'present') {
+    if (!keysFound.has(presentKey)) return presentKey;
+    return !keysFound.has(permanentKey) ? permanentKey : undefined;
+  }
+  // Positional fallback: first City/State is present, second is permanent.
+  void columnIndex;
+  if (!keysFound.has(presentKey)) return presentKey;
+  if (!keysFound.has(permanentKey)) return permanentKey;
+  return undefined;
+}
+
+/** Rows above a candidate header row that may hold a group header. */
+const HEADER_SCAN_ROWS = 30;
+const GROUP_LOOKBACK_ROWS = 3;
+
+function pickGroupCells(sheet: { rows: WorkbookCell[][] }, headerRowNumber: number): WorkbookCell[] | undefined {
+  for (let back = 1; back <= GROUP_LOOKBACK_ROWS; back++) {
+    const r = headerRowNumber - 1 - back; // 0-based index
+    if (r < 0) break;
+    const row = sheet.rows[r];
+    if (!row || row.length === 0) continue;
+    const labels = row.filter((c) => typeof c?.raw === 'string' && c.raw.trim().length > 0);
+    if (labels.length === 0 || labels.length > 8) continue;
+    // A single-cell row is only a group header when it is literally a
+    // Present/Permanent style label (not a title banner that happens to
+    // contain the word "Permanent").
+    if (labels.length === 1) {
+      const only = stripHeaderHint(labels[0]!.raw).toLowerCase();
+      if (!/^(permanent|present|current|work)(\s+(address|city|state|location))?$/.test(only)) continue;
+    }
+    return row;
+  }
+  return undefined;
+}
+
+/**
+ * Find the best Master header row (1-based) in the first 30 rows, or null
+ * when no row carries both employeeCode and fullName columns. Candidate rows
+ * are scored by `keysFound.size * 10 + exactMatchCount` so the real header
+ * wins over a title banner that happens to mention one or two columns.
+ */
 export function findMasterHeaderRow(sheet: { rows: WorkbookCell[][] }): { rowNumber: number; plan: MasterHeaderPlan } | null {
-  for (let r = 1; r <= Math.min(5, sheet.rows.length); r++) {
+  let best: { rowNumber: number; plan: MasterHeaderPlan; score: number } | null = null;
+  const limit = Math.min(HEADER_SCAN_ROWS, sheet.rows.length);
+  for (let r = 1; r <= limit; r++) {
     const cells = sheet.rows[r - 1];
     if (!cells || cells.length === 0) continue;
-    const plan = planMasterHeader(cells);
-    if (plan.keysFound.has('employeeCode') && plan.keysFound.has('fullName')) {
-      return { rowNumber: r, plan };
-    }
+    const groupCells = pickGroupCells(sheet, r);
+    const plan = planMasterHeader(cells, groupCells);
+    if (!plan.keysFound.has('employeeCode') || !plan.keysFound.has('fullName')) continue;
+    const score = plan.keysFound.size * 10 + plan.exactMatchCount;
+    if (!best || score > best.score) best = { rowNumber: r, plan, score };
   }
-  return null;
+  return best ? { rowNumber: best.rowNumber, plan: best.plan } : null;
+}
+
+/** Alias kept for readability at the call site. */
+export const findBestMasterHeaderInSheet = findMasterHeaderRow;
+
+export type MasterRowKind = 'data' | 'empty' | 'instruction' | 'header-repeat' | 'footer';
+
+const INSTRUCTION_CODE_MARKERS = new Set(['auto/manual', 'manual', 'auto', 'automatic']);
+const FOOTER_TEXT = /^(total|grand total|sub total|subtotal|total employees|total no\.? of employees)$/i;
+const DATE_FORMAT_TOKEN = /^(dd|mm|yyyy|hh)([-/.](mm|dd|yyyy|hh)){1,3}$/i;
+const FORMAT_HINT_WORDS = new Set([
+  '(text)', 'text', '(number)', 'number', 'date format', 'date', 'numeric', 'digits', 'alphanumeric',
+]);
+const NOTE_PREFIX = /^(note|notes|please)\b/i;
+
+function cellText(cells: WorkbookCell[], index: number | undefined): string {
+  if (index === undefined) return '';
+  const cell = cells[index];
+  if (!cell) return '';
+  if (typeof cell.text === 'string') return cell.text.trim();
+  return typeof cell.raw === 'string' ? cell.raw.trim() : cell.raw === null || cell.raw === undefined ? '' : String(cell.raw).trim();
+}
+
+function hasFilledCell(cells: WorkbookCell[]): boolean {
+  return cells.some((c) => {
+    if (!c) return false;
+    if (typeof c.text === 'string') return c.text.trim().length > 0;
+    return c.raw !== null && c.raw !== undefined && String(c.raw).trim().length > 0;
+  });
+}
+
+const CODE_HEADER_ALIASES = new Set(KEY_TO_ALIASES.get('employeeCode') ?? []);
+const NAME_HEADER_ALIASES = new Set(KEY_TO_ALIASES.get('fullName') ?? []);
+
+/**
+ * Decide what a row below the header is: a real employee row ('data'), a
+ * completely empty row, an instruction/format-hint/note row, a repeated
+ * header row pasted mid-table, or a Total/Grand Total footer.
+ *
+ * A row with a real Emp Code AND a real employee name is NEVER classified as
+ * instruction/footer — at worst it is data that fails required-field checks.
+ */
+export function classifyMasterRowKind(
+  cells: WorkbookCell[],
+  plan: MasterHeaderPlan,
+  options?: { headerSignature?: string },
+): MasterRowKind {
+  if (!cells || cells.length === 0 || !hasFilledCell(cells)) return 'empty';
+
+  let codeIdx: number | undefined;
+  let nameIdx: number | undefined;
+  for (const [i, key] of plan.colMap.entries()) {
+    if (key === 'employeeCode' && codeIdx === undefined) codeIdx = i;
+    if (key === 'fullName' && nameIdx === undefined) nameIdx = i;
+  }
+
+  const codeText = cellText(cells, codeIdx);
+  const nameText = cellText(cells, nameIdx);
+  const codeNorm = normalizeHeader(codeText);
+  const nameNorm = normalizeHeader(nameText);
+
+  // Repeated header row pasted mid-table: same signature, or the code/name
+  // cells hold the code/name column labels again.
+  if (options?.headerSignature) {
+    if (cells.map((c) => normalizeHeader(c?.raw)).join('|') === options.headerSignature) return 'header-repeat';
+  }
+  if (
+    codeIdx !== undefined &&
+    nameIdx !== undefined &&
+    codeText.length > 0 &&
+    nameText.length > 0 &&
+    CODE_HEADER_ALIASES.has(codeNorm) &&
+    NAME_HEADER_ALIASES.has(nameNorm)
+  ) {
+    return 'header-repeat';
+  }
+
+  // Total / Grand Total footer rows.
+  if (FOOTER_TEXT.test(codeText.trim()) || FOOTER_TEXT.test(nameText.trim())) return 'footer';
+  if (/^total employees/i.test(codeText.trim()) || /^total employees/i.test(nameText.trim())) return 'footer';
+
+  const codeEmpty = codeText.length === 0;
+  const nameEmpty = nameText.length === 0;
+
+  // Both key columns empty: a format note, address fragment or blank-ish
+  // subheader row. Never a candidate (no "Emp Code is empty" noise).
+  if (codeEmpty && nameEmpty) return 'instruction';
+
+  if (nameEmpty) {
+    const lowerCode = codeText.trim().toLowerCase();
+    if (codeEmpty) return 'instruction';
+    if (CODE_HEADER_ALIASES.has(codeNorm)) return 'header-repeat';
+    if (INSTRUCTION_CODE_MARKERS.has(lowerCode)) return 'instruction';
+    // Instruction phrases anywhere in the row while the name is empty.
+    for (const c of cells) {
+      const t = (typeof c?.text === 'string' ? c.text : '').trim().toLowerCase();
+      if (!t) continue;
+      if (t.includes('tick if') || t.includes('permanent/present') || t.includes('present/permanent')) {
+        return 'instruction';
+      }
+    }
+    // Format-hint subheader row: date format tokens / "(text)", "number" etc.
+    let formatHintCells = 0;
+    for (const c of cells) {
+      const t = (typeof c?.text === 'string' ? c.text : '').trim();
+      if (!t) continue;
+      if (DATE_FORMAT_TOKEN.test(t) || FORMAT_HINT_WORDS.has(t.toLowerCase())) formatHintCells++;
+    }
+    if (formatHintCells >= 2) return 'instruction';
+    // Real code but missing name: keep as data so missing "Emp Name" is reported.
+    return 'data';
+  }
+
+  // Name present, code empty: a pasted note/instruction is skipped, but a
+  // genuine row missing its code stays a candidate so the error is reported.
+  if (codeEmpty) {
+    if (NOTE_PREFIX.test(nameText.trim())) return 'instruction';
+    const filledCells = cells.filter((c) => c && ((typeof c.text === 'string' && c.text.trim().length > 0) || c.raw !== null && c.raw !== undefined)).length;
+    if (filledCells <= 2 && nameText.length > 60 && /\s{2,}/.test(nameText)) return 'instruction';
+    return 'data';
+  }
+
+  return 'data';
+}
+
+/**
+ * Layout report returned by the direct Master .xlsx import: what the auto
+ * layout engine detected and skipped. Shared contract with the import page.
+ */
+export interface MasterLayoutReport {
+  /** Names of sheets whose employee rows were read. */
+  sheetsUsed: string[];
+  /** Non-empty sheets skipped because no Master header row was found. */
+  skippedSheets: string[];
+  /** 1-based header row number per sheet used. */
+  headerRows: Array<{ sheet: string; rowNumber: number }>;
+  /** Distinct Master column keys matched across the sheets used. */
+  matchedColumnsCount: number;
+  /** Extra header labels from used sheets that were not mapped (trimmed, deduped). */
+  unmappedColumns: string[];
+  /** Non-empty instruction / format-hint / note rows skipped below headers. */
+  skippedInstructionOrBlankRows: number;
+  /** Total / Grand Total footer rows skipped. */
+  skippedFooterRows: number;
+  /** Effective relaxMissingColumns setting. */
+  relaxMissingColumns: boolean;
+  /** Human header labels of required columns auto-relaxed because absent (e.g. ['DOJ','Email']). */
+  autoRelaxedColumns: string[];
+  /** Rows created that received the default DOJ because their DOJ cell was blank. */
+  defaultDojApplied: number;
 }
 
 export interface ExtractedMasterRow {
@@ -293,7 +807,23 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
 
     const idKind = IDENTIFIER_FOR_KEY[key];
     if (idKind) {
-      const input = key === 'ifsc' || key === 'pan' ? (typeof raw === 'string' ? raw.toUpperCase() : raw) : raw;
+      let input: unknown = raw;
+      if (typeof raw === 'string') {
+        if (idKind === 'PAN' || idKind === 'IFSC' || idKind === 'PF_ACCOUNT') {
+          input = raw.toUpperCase();
+        } else if (DIGIT_GROUP_KINDS.has(idKind)) {
+          // UAN / ESIC / Aadhaar / bank account numbers are often written
+          // with spaces or hyphens ("1234-5678-9012"). Strip them only when
+          // the cell holds nothing but digits and separators, so placeholders
+          // such as "No ESIC" still reach parseIdentifier and stay blank.
+          const trimmed = raw.trim();
+          if (/^[\d\s-]+$/.test(trimmed)) input = trimmed.replace(/[\s-]/g, '');
+        }
+      } else if (typeof raw === 'boolean' || (typeof raw === 'object' && raw !== null)) {
+        // Booleans/objects are never identifiers; let parseIdentifier report
+        // INVALID PII-safely instead of stringifying them into a value.
+        input = raw;
+      }
       const parsed = parseIdentifier(idKind, input);
       if (parsed.status === 'OK') values[key] = parsed.value;
       else if (parsed.status === 'INVALID') {

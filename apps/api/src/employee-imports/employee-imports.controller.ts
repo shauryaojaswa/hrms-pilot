@@ -121,12 +121,24 @@ export class EmployeeImportsController {
     @Body() body: unknown,
     @Query('requiredFields') requiredFields: string | undefined,
     @Query('locationId') locationId: string | undefined,
+    @Query('relaxMissingColumns') relaxMissingColumns: string | undefined,
+    @Query('defaultDoj') defaultDoj: string | undefined,
   ): Promise<unknown> {
     requireRoles(context, 'hr.write');
     requireUnrestricted(context);
     const workbook = workbookFrom(body);
+    const relax =
+      relaxMissingColumns === '1' ||
+      relaxMissingColumns === 'true' ||
+      relaxMissingColumns === 'TRUE' ||
+      relaxMissingColumns === 'True';
     return toJsonSafe(
-      await this.imports.importMasterWorkbook(context, workbook, { requiredFields, locationId }),
+      await this.imports.importMasterWorkbook(context, workbook, {
+        requiredFields,
+        locationId,
+        relaxMissingColumns: relax,
+        defaultDoj,
+      }),
     );
   }
 

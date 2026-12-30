@@ -29,6 +29,7 @@ import {
   looksLikeCredentialHeader,
   normalizeHeader,
   parseOnboardingWorkbook,
+  parseSpreadsheetDate,
   readWorkbook,
   type OnboardingIssue,
   type ParsedEmployeeRow,
@@ -40,11 +41,13 @@ import { writeAuditLog } from '../audit/audit-log.js';
 import {
   MASTER_TEMPLATE_COLUMNS,
   buildMasterEmployeeBody,
+  classifyMasterRowKind,
   extractMasterRow,
   findMasterHeaderRow,
   missingRequiredMasterLabels,
   parseRequiredMasterKeys,
   resolveStateCode,
+  type MasterLayoutReport,
 } from './master-template-import.js';
 import { validateIfsc } from '../common/ifsc.js';
 import { isSpreadsheetFormula } from '../common/spreadsheet.js';
@@ -1544,7 +1547,12 @@ export class EmployeeImportsService {
   async importMasterWorkbook(
     context: TenantContext,
     workbook: Buffer,
-    options: { requiredFields?: unknown; locationId?: string },
+    options: {
+      requiredFields?: unknown;
+      locationId?: string;
+      relaxMissingColumns?: boolean;
+      defaultDoj?: string;
+    },
   ): Promise<unknown> {
     if (!Buffer.isBuffer(workbook) || workbook.length === 0) {
       throw new BadRequestException('an .xlsx workbook body is required');
@@ -1555,6 +1563,15 @@ export class EmployeeImportsService {
     const requiredKeys = parseRequiredMasterKeys(options.requiredFields);
     const requestedLocation = options.locationId ? String(options.locationId).trim() : '';
     if (requestedLocation) requireUuid(requestedLocation, 'locationId');
+    const relaxMissingColumns = options.relaxMissingColumns === true;
+    let defaultDoj: string | null = null;
+    if (typeof options.defaultDoj === 'string' && options.defaultDoj.trim().length > 0) {
+      const parsedDefault = parseSpreadsheetDate(options.defaultDoj.trim(), { order: 'DAY_FIRST' });
+      if (!parsedDefault.value) {
+        throw new BadRequestException('defaultDoj must be a valid YYYY-MM-DD date');
+      }
+      defaultDoj = parsedDefault.value;
+    }
 
     let workbookSheets: WorkbookSheet[];
     try {
@@ -1575,6 +1592,16 @@ export class EmployeeImportsService {
     const inFileKeys = new Set<string>();
     const skippedSheets: string[] = [];
     const unmappedSet = new Set<string>();
+    const sheetsUsed: string[] = [];
+    const headerRows: Array<{ sheet: string; rowNumber: number }> = [];
+    let skippedInstructionOrBlankRows = 0;
+    let skippedFooterRows = 0;
+    let primarySheetStats: {
+      sheetName: string;
+      rowNumber: number;
+      matchedCount: number;
+      skippedInstruction: number;
+    } | null = null;
 
     for (const sheet of workbookSheets) {
       const found = findMasterHeaderRow(sheet);
@@ -1584,15 +1611,30 @@ export class EmployeeImportsService {
         }
         continue;
       }
-      for (const h of found.plan.unmappedHeaders) unmappedSet.add(h);
+      sheetsUsed.push(sheet.name);
+      headerRows.push({ sheet: sheet.name, rowNumber: found.rowNumber });
+      for (const h of found.plan.unmappedHeaders) {
+        const label = String(h ?? '').trim();
+        if (label) unmappedSet.add(label);
+      }
       for (const k of found.plan.keysFound) inFileKeys.add(k);
-      const headerSignature = (sheet.rows[found.rowNumber - 1] ?? [])
-        .map((c) => normalizeHeader(c.raw))
-        .join('|');
+      const headerRow = sheet.rows[found.rowNumber - 1] ?? [];
+      const headerSignature = headerRow.map((c) => normalizeHeader(c.raw)).join('|');
+      let sheetInstructionCount = 0;
       for (let rowNumber = found.rowNumber + 1; rowNumber <= sheet.rows.length; rowNumber++) {
         const cells = sheet.rows[rowNumber - 1];
-        if (!cells || cells.every((c) => !c.text || c.text.trim() === '')) continue;
-        if (cells.map((c) => normalizeHeader(c.raw)).join('|') === headerSignature) continue;
+        if (!cells || cells.length === 0) continue;
+        const kind = classifyMasterRowKind(cells, found.plan, { headerSignature });
+        if (kind === 'empty' || kind === 'header-repeat') continue;
+        if (kind === 'instruction') {
+          skippedInstructionOrBlankRows++;
+          sheetInstructionCount++;
+          continue;
+        }
+        if (kind === 'footer') {
+          skippedFooterRows++;
+          continue;
+        }
         const extracted = extractMasterRow(cells, found.plan);
         candidates.push({
           sheetName: sheet.name,
@@ -1602,11 +1644,28 @@ export class EmployeeImportsService {
           invalidKeys: extracted.invalidKeys,
         });
       }
+      if (!primarySheetStats) {
+        primarySheetStats = {
+          sheetName: sheet.name,
+          rowNumber: found.rowNumber,
+          matchedCount: found.plan.keysFound.size,
+          skippedInstruction: sheetInstructionCount,
+        };
+      }
+    }
+
+    if (!primarySheetStats) {
+      const sheetList = workbookSheets.length > 0 ? workbookSheets.map((s) => s.name).join(', ') : '(none)';
+      throw new BadRequestException(
+        `Could not find Employee Code and Employee Name header columns in any sheet (sheets found: ${sheetList}). Supported labels include "Emp Code"/"Employee ID" and "Emp Name"/"Employee Name"/"Employee's Name".`,
+      );
     }
 
     if (candidates.length === 0) {
+      const instr = primarySheetStats.skippedInstruction;
+      const instrWord = instr === 1 ? 'instruction row' : 'instruction rows';
       throw new BadRequestException(
-        'no employee rows were found. Make sure the file has the Employee Master headers (Emp Code, Emp Name, DOJ...) and at least one data row below row 1.',
+        `Found ${primarySheetStats.matchedCount} matching employee columns on sheet "${primarySheetStats.sheetName}" at header row ${primarySheetStats.rowNumber}, but no employee data rows were filled in (skipped ${instr} ${instrWord}). Please fill employee details below the header row and upload again — you can upload this format directly once rows are added.`,
       );
     }
 
@@ -1640,11 +1699,35 @@ export class EmployeeImportsService {
       if (sc && !locByState.has(sc)) locByState.set(sc, l.id);
     }
 
+    // Auto-relax: when enabled, a required column that is COMPLETELY ABSENT
+    // from the workbook headers (never employeeCode/fullName) is demoted to
+    // optional for this upload instead of rejecting every row.
+    const autoRelaxedKeys = relaxMissingColumns
+      ? requiredKeys.filter((k) => k !== 'employeeCode' && k !== 'fullName' && !inFileKeys.has(k))
+      : [];
+    const effectiveRequiredKeys = requiredKeys.filter((k) => !autoRelaxedKeys.includes(k));
+    const autoRelaxedColumns = MASTER_TEMPLATE_COLUMNS
+      .filter((c) => autoRelaxedKeys.includes(c.key))
+      .map((c) => c.label);
+
     const seenCodes = new Set<string>();
     const errors: Array<{ row: number; message: string }> = [];
     const warnings: string[] = [];
+    for (const spec of MASTER_TEMPLATE_COLUMNS) {
+      if (!autoRelaxedKeys.includes(spec.key)) continue;
+      if (spec.key === 'dateOfJoining') {
+        warnings.push(
+          `Column "${spec.label}" is not in this workbook — its required check was auto-relaxed; rows without it import normally (blank DOJ saves as DRAFT unless a default joining date is set).`,
+        );
+      } else {
+        warnings.push(
+          `Column "${spec.label}" is not in this workbook — its required check was auto-relaxed; rows without it import normally.`,
+        );
+      }
+    }
     const results: Array<{
       row: number;
+      sheetName: string;
       employeeCode: string | null;
       outcome: 'CREATED' | 'SKIPPED_EXISTING' | 'REJECTED';
       employeeId?: string | null;
@@ -1659,6 +1742,7 @@ export class EmployeeImportsService {
     let draftCount = 0;
     let skipped = 0;
     let skippedExisting = 0;
+    let defaultDojApplied = 0;
 
     for (const item of candidates) {
       const { values } = item;
@@ -1666,21 +1750,29 @@ export class EmployeeImportsService {
       const labelPrefix = `${item.sheetName} row ${item.rowNumber}`;
       const rowErrors = [...item.formatErrors];
 
-      const missingLabels = missingRequiredMasterLabels(values, requiredKeys);
+      // Default DOJ: applied to a per-row copy only when the row's own DOJ is
+      // blank, so fieldSummary.provided still reflects what the file held.
+      const hasOwnDoj = Boolean(values.dateOfJoining && values.dateOfJoining.trim() !== '');
+      const receivedDefaultDoj = Boolean(defaultDoj && !hasOwnDoj);
+      const effectiveValues = receivedDefaultDoj
+        ? { ...values, dateOfJoining: defaultDoj }
+        : values;
+
+      const missingLabels = missingRequiredMasterLabels(effectiveValues, effectiveRequiredKeys);
       if (missingLabels.length > 0) {
         rowErrors.push(`missing required: ${missingLabels.join(', ')}`);
       }
       if (!code) {
         const detail = rowErrors.join('; ') || 'Emp Code is empty';
         errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
-        results.push({ row: item.rowNumber, employeeCode: null, outcome: 'REJECTED', reason: detail });
+        results.push({ row: item.rowNumber, sheetName: item.sheetName, employeeCode: null, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
       if (seenCodes.has(code)) {
         const detail = `Employee code ${code} appears more than once in this file — not imported`;
         errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
-        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
+        results.push({ row: item.rowNumber, sheetName: item.sheetName, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
@@ -1689,7 +1781,7 @@ export class EmployeeImportsService {
       if (rowErrors.length > 0) {
         const detail = rowErrors.join('; ');
         errors.push({ row: item.rowNumber, message: `${labelPrefix}: ${detail}` });
-        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
+        results.push({ row: item.rowNumber, sheetName: item.sheetName, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
         continue;
       }
@@ -1698,6 +1790,7 @@ export class EmployeeImportsService {
         skippedExisting++;
         results.push({
           row: item.rowNumber,
+          sheetName: item.sheetName,
           employeeCode: code,
           outcome: 'SKIPPED_EXISTING',
           reason: 'Employee code already exists — skipped, never duplicated',
@@ -1711,13 +1804,14 @@ export class EmployeeImportsService {
         warnings.push(`${labelPrefix}: bank account not added (IFSC Code is blank); employee row still imported`);
       }
 
-      const body = buildMasterEmployeeBody(values, locId);
+      const body = buildMasterEmployeeBody(effectiveValues, locId);
       try {
         const created = (await this.employees.create(context.tenantId, body, undefined, { source: 'IMPORT' })) as {
           id?: string;
           bankAccounts?: unknown[];
         };
         employees++;
+        if (receivedDefaultDoj) defaultDojApplied++;
         existingCodes.add(code);
         const st = String((body as { status?: string }).status ?? '');
         if (st === 'ACTIVE') activeCount++;
@@ -1725,6 +1819,7 @@ export class EmployeeImportsService {
         bankAccounts += Array.isArray(created?.bankAccounts) ? created.bankAccounts.length : 0;
         results.push({
           row: item.rowNumber,
+          sheetName: item.sheetName,
           employeeCode: code,
           outcome: 'CREATED',
           employeeId: created.id ?? null,
@@ -1737,7 +1832,7 @@ export class EmployeeImportsService {
           row: item.rowNumber,
           message: `${labelPrefix}: ${detail}`,
         });
-        results.push({ row: item.rowNumber, employeeCode: code, outcome: 'REJECTED', reason: detail });
+        results.push({ row: item.rowNumber, sheetName: item.sheetName, employeeCode: code, outcome: 'REJECTED', reason: detail });
         skipped++;
       }
     }
@@ -1754,13 +1849,27 @@ export class EmployeeImportsService {
         header: spec.header.trim(),
         colLetter: spec.colLetter,
         label: spec.label,
-        required: requiredKeys.includes(spec.key),
+        required: effectiveRequiredKeys.includes(spec.key),
+        autoRelaxed: autoRelaxedKeys.includes(spec.key),
         inFile: inFileKeys.has(spec.key),
         provided,
         missing: totalRows - provided,
         invalid,
       };
     });
+
+    const layout: MasterLayoutReport = {
+      sheetsUsed,
+      skippedSheets: [...skippedSheets],
+      headerRows,
+      matchedColumnsCount: inFileKeys.size,
+      unmappedColumns: [...unmappedSet],
+      skippedInstructionOrBlankRows,
+      skippedFooterRows,
+      relaxMissingColumns,
+      autoRelaxedColumns,
+      defaultDojApplied,
+    };
 
     if (employees > 0 || errors.length > 0) {
       await this.db.withTenant(context.tenantId, async (client) => {
@@ -1779,6 +1888,8 @@ export class EmployeeImportsService {
             skippedExisting,
             rejected: errors.length,
             requiredFields: [...requiredKeys].sort(),
+            autoRelaxed: [...autoRelaxedKeys].sort(),
+            defaultDojApplied,
           },
         });
       });
@@ -1793,9 +1904,10 @@ export class EmployeeImportsService {
       errors,
       warnings,
       skippedSheets,
-      unmappedColumns: [...unmappedSet],
+      unmappedColumns: layout.unmappedColumns,
       results,
       fieldSummary,
+      layout,
     };
   }
 

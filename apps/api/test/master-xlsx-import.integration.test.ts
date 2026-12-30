@@ -252,3 +252,369 @@ describe('Employee Master .xlsx import and field summary', () => {
   }, 120_000);
 });
 
+// ---------------------------------------------------------------------------
+// Auto-layout engine: real 16-column onboarding layout, relax/defaultDoj,
+// messy 23-column rearranged sheet, and specific 0-row error messages.
+// ---------------------------------------------------------------------------
+
+const RAW16_HEADERS = [
+  'Emp Code', "Employee's Name", "Father's Name", 'DOB', 'Gender', 'Address', 'City', 'State',
+  'Aadhaar No', 'Pan No', 'Bank Account no', 'IFSC Code', 'bank Name', 'UAN', 'ESIC', 'Mobile',
+];
+
+function raw16DataRow(
+  n: number,
+  code: string,
+  cfg: { aadhaarBase: number; panPrefix: string; bankPrefix: string; uanBase: number; mobileBase: number; esicBase?: number },
+  overrides: { state?: string; city?: string; gender?: string } = {},
+): Array<string | number | null> {
+  const gender = overrides.gender ?? (n % 2 === 0 ? 'F' : 'M');
+  return [
+    code,
+    `Synthetic Raw Person ${n}`,
+    `Synthetic Father ${n}`,
+    `1990-01-${String((n % 27) + 1).padStart(2, '0')}`,
+    gender,
+    `Flat ${n}, MG Road`,
+    overrides.city ?? 'Bengaluru',
+    overrides.state ?? 'Karnataka',
+    String(cfg.aadhaarBase + n * 101),
+    `${cfg.panPrefix}${2000 + n}F`.toUpperCase(),
+    n % 2 === 0 ? Number(`${cfg.bankPrefix}${10000000 + n}`) : `${cfg.bankPrefix}${10000000 + n}`,
+    'HDFC0001234',
+    'HDFC Bank',
+    `${cfg.uanBase}${String(n).padStart(2, '0')}`,
+    n % 3 === 0 ? 'No ESIC' : String(5400000000 + cfg.aadhaarBase % 1000000 + n),
+    n % 2 === 0 ? Number(`97${cfg.mobileBase}${String(n).padStart(3, '0')}`) : `+91 97${cfg.mobileBase}${String(n).padStart(3, '0')}`,
+  ];
+}
+
+async function raw16Workbook(options: { withInstructions: boolean; rows: Array<Array<string | number | null>> }): Promise<Buffer> {
+  const data: Array<Array<string | number | null>> = [[...RAW16_HEADERS]];
+  if (options.withInstructions) {
+    data.push(['Auto/Manual', ...Array(4).fill(null), 'Permanent/present', ...Array(10).fill(null)]);
+    data.push([...Array(5).fill(null), 'Tick if both are same', ...Array(10).fill(null)]);
+  }
+  data.push(...options.rows);
+  return (await writeXlsxFile(data, { sheet: 'Sheet1' }).toBuffer()) as Buffer;
+}
+
+const MESSY_HEADER_BY_KEY: Record<string, string> = {
+  project: 'Project', employeeCode: 'Emp Code', fullName: 'Emp Name', fatherName: 'Father name',
+  dateOfBirth: 'DOB', dateOfJoining: 'DOJ', dateOfExit: 'DOL', gender: 'Gender',
+  presentAddress: 'Present Address', city: 'City', state: 'State', permanentAddress: 'Permanent Address',
+  permanentCity: 'City ', permanentState: 'State', mobile: 'Mobile No', email: 'Email',
+  aadhaar: 'Aadhar Card No', pan: 'Pan No', bankAccountNumber: 'Bank No', ifsc: 'IFSC Code',
+  uan: 'UAN No', pfAccountNumber: 'PF Account No', esicNumber: 'ESIC N0',
+};
+
+// Present City/State before the permanent pair so positional first/second still applies.
+const MESSY_COLUMN_ORDER = [
+  'fatherName', 'employeeCode', 'email', 'dateOfBirth', 'project', '__DEPT',
+  'permanentAddress', 'city', 'mobile', 'state', 'aadhaar', 'pan', 'fullName',
+  'dateOfJoining', 'gender', 'bankAccountNumber', '__BANK_NAME', 'ifsc',
+  'dateOfExit', 'permanentCity', 'permanentState', 'uan', 'pfAccountNumber', 'esicNumber',
+  'presentAddress', '__REMARKS',
+];
+const MESSY_HEADERS = MESSY_COLUMN_ORDER.map((k) => {
+  if (k === '__DEPT') return 'Department';
+  if (k === '__BANK_NAME') return 'Bank Name';
+  if (k === '__REMARKS') return 'Remarks';
+  return MESSY_HEADER_BY_KEY[k]!;
+});
+
+const PRESENT_CITIES = ['Bengaluru', 'Pune'];
+const PERMANENT_CITIES = ['Mysuru', 'Kolhapur'];
+const MESSY_EXPECTED: Array<{ code: string; dob: string; doj: string; presentCity: string; permanentCity: string }> = [];
+
+function messyDateTriple(i: number): { dob: string; doj: string } {
+  const dobYear = 1986;
+  const dobMonth = 8;
+  const dobDay = 5 + (i - 1);
+  const dojYear = 2023;
+  const dojMonth = 8;
+  const dojDay = 4 + (i - 1);
+  const dobIso = `${dobYear}-${String(dobMonth).padStart(2, '0')}-${String(dobDay).padStart(2, '0')}`;
+  const dojIso = `${dojYear}-${String(dojMonth).padStart(2, '0')}-${String(dojDay).padStart(2, '0')}`;
+  return { dob: dobIso, doj: dojIso };
+}
+
+function messyRow(i: number): Array<string | number | null> {
+  const code = `MSG${String(i).padStart(4, '0')}`;
+  const { dob, doj } = messyDateTriple(i);
+  const presentCity = PRESENT_CITIES[(i - 1) % PRESENT_CITIES.length]!;
+  const permanentCity = PERMANENT_CITIES[(i - 1) % PERMANENT_CITIES.length]!;
+  MESSY_EXPECTED.push({ code, dob, doj, presentCity, permanentCity });
+  // Serialize dates in mixed formats the parser accepts (DAY_FIRST).
+  const [dy, dm, dd] = dob.split('-');
+  const [jy, jm, jd] = doj.split('-');
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']!;
+  const dobCell = i % 3 === 0 ? `${dd}/${dm}/${dy}` : i % 3 === 1 ? `${dd}-${MONTHS[Number(dm) - 1]}-${dy}` : dob;
+  const dojCell = i % 4 === 0 ? `${jd}/${jm}/${jy}` : i % 4 === 1 ? `${jd}-${MONTHS[Number(jm) - 1]}-${jy}` : doj;
+  const byKey: Record<string, string | number | null> = {
+    project: 'Bengaluru Plant',
+    employeeCode: code,
+    fullName: `Messy Person ${i}`,
+    fatherName: `Messy Father ${i}`,
+    dateOfBirth: dobCell,
+    dateOfJoining: dojCell,
+    dateOfExit: null,
+    gender: i % 2 === 0 ? 'FEMALE' : 'MALE',
+    presentAddress: `Flat ${20 + i}, Present Residency Road`,
+    city: presentCity,
+    state: 'Karnataka',
+    permanentAddress: `House ${40 + i}, Permanent Nagar`,
+    permanentCity,
+    permanentState: 'Karnataka',
+    mobile: `98${String(30000000 + i)}`,
+    email: `${code.toLowerCase()}@example.com`,
+    aadhaar: String(330000000000 + i * 101),
+    pan: `QZKMZ${2000 + i}F`.toUpperCase(),
+    bankAccountNumber: `6703${String(10000000 + i)}`,
+    ifsc: 'ICIC0000001',
+    uan: `99530000${String(i).padStart(4, '0')}`,
+    pfAccountNumber: `PFMSG${1000 + i}`,
+    esicNumber: i % 4 === 0 ? 'No ESIC' : `55${String(10100000 + i)}`,
+    __DEPT: 'Production',
+    __BANK_NAME: 'ICICI Bank',
+    __REMARKS: 'Synthetic demo row',
+  };
+  return MESSY_COLUMN_ORDER.map((k) => byKey[k] ?? null);
+}
+
+async function messyWorkbook(): Promise<Buffer> {
+  MESSY_EXPECTED.length = 0;
+  const colCount = MESSY_HEADERS.length;
+  const blank = () => Array<string | number | null>(colCount).fill(null);
+  const data: Array<Array<string | number | null>> = [];
+  data.push(['Acme Synthetic Industries Pvt Ltd', ...Array(colCount - 1).fill(null)]);           // row 1
+  data.push(['Employee Master Data Upload — December 2026', ...Array(colCount - 1).fill(null)]); // row 2
+  data.push(blank());                                                                            // row 3
+  data.push(['Fill all mandatory columns before uploading', ...Array(colCount - 1).fill(null)]);  // row 4
+  data.push([...MESSY_HEADERS]);                                                                 // row 5 header
+  for (let i = 1; i <= 12; i++) data.push(messyRow(i));                                          // rows 6-17
+  data.push([...MESSY_HEADERS]);                                                                 // row 18 repeated header
+  data.push(blank());                                                                            // row 19 blank
+  const total = blank();
+  total[MESSY_COLUMN_ORDER.indexOf('employeeCode')] = 'Total';
+  total[MESSY_COLUMN_ORDER.indexOf('fullName')] = 'Total';
+  total[MESSY_COLUMN_ORDER.indexOf('__REMARKS')] = 12;
+  data.push(total);                                                                              // row 20 Total
+  return (await writeXlsxFile(data, { sheet: 'Staff Data' }).toBuffer()) as Buffer;
+}
+
+describe('Master .xlsx auto-layout: real 16-column onboarding format', () => {
+  it('imports 5 rows from the exact 16 headers with instruction rows skipped, relax + defaultDoj applied (HTTP query params)', async () => {
+    const cfg = { aadhaarBase: 310000000000, panPrefix: 'QZKRW', bankPrefix: '6701', uanBase: 5100000000, mobileBase: 11000000 };
+    const codes = ['RWA0001', 'RWA0002', 'RWA0003', 'RWA0004', 'RWA0005'];
+    const rows = codes.map((code, idx) => raw16DataRow(idx + 1, code, cfg, { state: idx % 2 === 0 ? 'Karnataka' : 'Maharashtra' }));
+    const buf = await raw16Workbook({ withInstructions: true, rows });
+
+    const r = await postXlsx('/v1/employee-imports/master-xlsx?relaxMissingColumns=1&defaultDoj=2026-04-15', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported).toEqual({ employees: 5, bankAccounts: 5, active: 5, draft: 0 });
+    expect(r.json.skipped).toBe(0);
+    expect(r.json.skippedExisting).toBe(0);
+    expect(r.json.errors).toEqual([]);
+    expect(r.json.results).toHaveLength(5);
+    for (const res of r.json.results) {
+      expect(res).toMatchObject({ sheetName: 'Sheet1', outcome: 'CREATED', employeeStatus: 'ACTIVE' });
+      expect(res.employeeId).toMatch(/^[0-9a-f-]{36}$/i);
+    }
+    expect(r.json.results.map((x: { row: number }) => x.row)).toEqual([4, 5, 6, 7, 8]);
+
+    // Layout report contract
+    expect(r.json.layout).toEqual({
+      sheetsUsed: ['Sheet1'],
+      skippedSheets: [],
+      headerRows: [{ sheet: 'Sheet1', rowNumber: 1 }],
+      matchedColumnsCount: 15,
+      unmappedColumns: ['bank Name'],
+      skippedInstructionOrBlankRows: 2,
+      skippedFooterRows: 0,
+      relaxMissingColumns: true,
+      autoRelaxedColumns: ['DOJ', 'Email'],
+      defaultDojApplied: 5,
+    });
+    expect(r.json.unmappedColumns).toEqual(['bank Name']);
+    expect(r.json.skippedSheets).toEqual([]);
+
+    // fieldSummary reflects EFFECTIVE required + autoRelaxed flags
+    const byKey: Record<string, any> = Object.fromEntries(r.json.fieldSummary.map((f: any) => [f.key, f]));
+    expect(byKey.dateOfJoining).toMatchObject({ required: false, autoRelaxed: true, inFile: false, provided: 0 });
+    expect(byKey.email).toMatchObject({ required: false, autoRelaxed: true, inFile: false, provided: 0 });
+    expect(byKey.employeeCode).toMatchObject({ required: true, autoRelaxed: false, inFile: true });
+    expect(byKey.fullName).toMatchObject({ required: true, autoRelaxed: false, inFile: true });
+    expect(byKey.pan).toMatchObject({ required: false, autoRelaxed: false, inFile: true });
+
+    // Two concise, PII-safe relaxation warnings (one per relaxed label)
+    const warnText = r.json.warnings.join('\n');
+    expect(r.json.warnings).toHaveLength(2);
+    expect(warnText).toContain('Column "DOJ"');
+    expect(warnText).toContain('Column "Email"');
+    expect(warnText).toContain('auto-relaxed');
+
+    // DB: exactly 5 employees, none "Auto/Manual", all ACTIVE with default DOJ, 5 bank accounts
+    const emps = await owner.query(
+      `SELECT employee_code, full_name, status, to_char(date_of_joining, 'YYYY-MM-DD') AS doj, email, address
+         FROM employees WHERE tenant_id = $1 AND employee_code = ANY($2::text[]) ORDER BY employee_code`,
+      [tenantA, codes],
+    );
+    expect(emps.rows).toHaveLength(5);
+    const autoManual = await owner.query(`SELECT count(*)::int AS c FROM employees WHERE tenant_id = $1 AND employee_code = 'Auto/Manual'`, [tenantA]);
+    expect(autoManual.rows[0].c).toBe(0);
+    for (const row of emps.rows) {
+      expect(row.status).toBe('ACTIVE');
+      expect(row.doj).toBe('2026-04-15');
+      expect(row.email).toBeNull();
+      expect(row.full_name).toMatch(/^Synthetic Raw Person/);
+    }
+    const banks = await owner.query(
+      `SELECT count(*)::int AS c FROM employee_bank_accounts ba
+         JOIN employees e ON e.id = ba.employee_id
+        WHERE e.tenant_id = $1 AND e.employee_code = ANY($2::text[])`,
+      [tenantA, codes],
+    );
+    expect(banks.rows[0].c).toBe(5);
+
+    // Readback via EmployeesService HTTP: default DOJ applied, PAN decrypted, address saved
+    const createdId = r.json.results[0].employeeId as string;
+    const read = await getEmployee(createdId);
+    expect(read.status).toBe(200);
+    expect(read.json.status).toBe('ACTIVE');
+    expect(read.json.email).toBeUndefined();
+    expect(read.json.address?.present?.city).toBe('Bengaluru');
+    expect(read.json.address?.present?.state).toBe('Karnataka');
+    expect(read.json.pan).toBe(`${cfg.panPrefix}2001F`.toUpperCase());
+    expect(read.json.bankAccounts).toHaveLength(1);
+  }, 120_000);
+
+  it('strict default (relaxMissingColumns=0) still rejects rows missing required DOJ/Email', async () => {
+    const cfg = { aadhaarBase: 320000000000, panPrefix: 'QZKST', bankPrefix: '6702', uanBase: 5200000000, mobileBase: 12000000 };
+    const codes = ['STR0001', 'STR0002', 'STR0003'];
+    const rows = codes.map((code, idx) => raw16DataRow(idx + 1, code, cfg));
+    const buf = await raw16Workbook({ withInstructions: false, rows });
+
+    const r = await postXlsx('/v1/employee-imports/master-xlsx?relaxMissingColumns=0', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(0);
+    expect(r.json.errors).toHaveLength(3);
+    for (const err of r.json.errors) expect(err.message).toMatch(/missing required: DOJ, Email/);
+    expect(r.json.layout.relaxMissingColumns).toBe(false);
+    expect(r.json.layout.autoRelaxedColumns).toEqual([]);
+    expect(r.json.layout.defaultDojApplied).toBe(0);
+    const byKey: Record<string, any> = Object.fromEntries(r.json.fieldSummary.map((f: any) => [f.key, f]));
+    expect(byKey.dateOfJoining).toMatchObject({ required: true, autoRelaxed: false, inFile: false });
+    expect(byKey.email).toMatchObject({ required: true, autoRelaxed: false, inFile: false });
+    expect(r.json.warnings).toEqual([]);
+    const none = await owner.query(`SELECT count(*)::int AS c FROM employees WHERE tenant_id = $1 AND employee_code = ANY($2::text[])`, [tenantA, codes]);
+    expect(none.rows[0].c).toBe(0);
+
+    // Omitted relaxMissingColumns also defaults to strict (false).
+    const rStrictDefault = await postXlsx('/v1/employee-imports/master-xlsx', buf);
+    expect(rStrictDefault.status).toBe(201);
+    expect(rStrictDefault.json.imported.employees).toBe(0);
+    expect(rStrictDefault.json.layout.relaxMissingColumns).toBe(false);
+    expect(rStrictDefault.json.errors).toHaveLength(3);
+
+    // Invalid defaultDoj is refused with a clear 400.
+    const badDefault = await postXlsx('/v1/employee-imports/master-xlsx?defaultDoj=not-a-date', buf);
+    expect(badDefault.status).toBe(400);
+    expect(badDefault.json.message).toBe('defaultDoj must be a valid YYYY-MM-DD date');
+  }, 120_000);
+
+  it('returns a specific 400 for the exact 0-data-row real layout (headers + 2 instruction rows only)', async () => {
+    const buf = await raw16Workbook({ withInstructions: true, rows: [] });
+    const r = await postXlsx('/v1/employee-imports/master-xlsx', buf);
+    expect(r.status).toBe(400);
+    const message = String(r.json.message);
+    expect(message).toBe(
+      'Found 15 matching employee columns on sheet "Sheet1" at header row 1, but no employee data rows were filled in (skipped 2 instruction rows). Please fill employee details below the header row and upload again — you can upload this format directly once rows are added.',
+    );
+    expect(message).toContain('Sheet1');
+    expect(message).toContain('header row 1');
+    expect(message).toContain('no employee data rows were filled in');
+    expect(message).toContain('skipped 2 instruction rows');
+    expect(message).not.toContain('Make sure the file has the Employee Master headers');
+
+    // Relax mode over the same 0-row file gives the same specific message.
+    const r2 = await postXlsx('/v1/employee-imports/master-xlsx?relaxMissingColumns=1&defaultDoj=2026-04-15', buf);
+    expect(r2.status).toBe(400);
+    expect(String(r2.json.message)).toBe(message);
+
+    // Missing headers: helpful message, and cell contents are never echoed back.
+    const junk = (await writeXlsxFile([['SecretValueOne', 'SecretValueTwo', 'SecretValueThree']], { sheet: 'Random Data' }).toBuffer()) as Buffer;
+    const r3 = await postXlsx('/v1/employee-imports/master-xlsx', junk);
+    expect(r3.status).toBe(400);
+    const missingMsg = String(r3.json.message);
+    expect(missingMsg).toContain('Could not find Employee Code and Employee Name header columns in any sheet (sheets found: Random Data)');
+    expect(missingMsg).toContain('Supported labels include "Emp Code"');
+    for (const secret of ['SecretValueOne', 'SecretValueTwo', 'SecretValueThree']) expect(missingMsg).not.toContain(secret);
+  }, 120_000);
+
+  it('detects row 5 of a rearranged messy 23-column sheet, imports 12 rows, skips repeated header/blank/Total and never swaps fields', async () => {
+    const buf = await messyWorkbook();
+    const expected = [...MESSY_EXPECTED];
+    const r = await postXlsx('/v1/employee-imports/master-xlsx', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(12);
+    expect(r.json.imported.bankAccounts).toBe(12);
+    expect(r.json.imported.active).toBe(12);
+    expect(r.json.errors).toEqual([]);
+    expect(r.json.skipped).toBe(0);
+    expect(r.json.results).toHaveLength(12);
+    expect(r.json.results.map((x: { row: number }) => x.row)).toEqual([6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+    expect(r.json.layout).toEqual({
+      sheetsUsed: ['Staff Data'],
+      skippedSheets: [],
+      headerRows: [{ sheet: 'Staff Data', rowNumber: 5 }],
+      matchedColumnsCount: 23,
+      unmappedColumns: ['Department', 'Bank Name', 'Remarks'],
+      skippedInstructionOrBlankRows: 0,
+      skippedFooterRows: 1,
+      relaxMissingColumns: false,
+      autoRelaxedColumns: [],
+      defaultDojApplied: 0,
+    });
+    expect(r.json.unmappedColumns).toEqual(['Department', 'Bank Name', 'Remarks']);
+    const byKey: Record<string, any> = Object.fromEntries(r.json.fieldSummary.map((f: any) => [f.key, f]));
+    expect(byKey.dateOfJoining).toMatchObject({ required: true, autoRelaxed: false, inFile: true, provided: 12 });
+    expect(byKey.email).toMatchObject({ required: true, autoRelaxed: false, inFile: true, provided: 12 });
+
+    // Exactly 12 created, nothing from the repeated header row or the Total footer.
+    const db = await owner.query(
+      `SELECT employee_code, status, full_name FROM employees WHERE tenant_id = $1 AND employee_code LIKE 'MSG%' ORDER BY employee_code`,
+      [tenantA],
+    );
+    expect(db.rows).toHaveLength(12);
+    expect(db.rows.map((x: { employee_code: string }) => x.employee_code)).toEqual(expected.map((e) => e.code));
+    for (const row of db.rows) expect(row.status).toBe('ACTIVE');
+
+    // Spot-check specific employees via GET /v1/employees/:id: dates not swapped, email exact, address pair not swapped.
+    for (const idx of [0, 1, 5, 11]) {
+      const res = r.json.results[idx];
+      const exp = expected[idx]!;
+      const read = await getEmployee(res.employeeId);
+      expect(read.status, `GET ${exp.code}`).toBe(200);
+      expect(read.json.employeeCode).toBe(exp.code);
+      expect(read.json.dateOfBirth).toBe(exp.dob);
+      expect(read.json.dateOfJoining).toBe(exp.doj);
+      expect(read.json.dateOfExit).toBeUndefined();
+      expect(read.json.email).toBe(`${exp.code.toLowerCase()}@example.com`);
+      expect(read.json.status).toBe('ACTIVE');
+      expect(read.json.address?.present?.city).toBe(exp.presentCity);
+      expect(read.json.address?.permanent?.city).toBe(exp.permanentCity);
+      expect(read.json.address?.present?.line1).toContain('Present Residency');
+      expect(read.json.address?.permanent?.line1).toContain('Permanent Nagar');
+      expect(read.json.bankAccounts).toHaveLength(1);
+      expect(read.json.bankAccounts[0].ifsc).toBe('ICIC0000001');
+      expect(read.json.uan).toMatch(/^\d{12}$/);
+      expect(read.json.pan).toBe(`QZKMZ${2000 + idx + 1}F`.toUpperCase());
+    }
+    // The very first row explicitly: DOB 1986-08-05, DOJ 2023-08-04 (not swapped).
+    const first = await getEmployee(r.json.results[0].employeeId);
+    expect(first.json.dateOfBirth).toBe('1986-08-05');
+    expect(first.json.dateOfJoining).toBe('2023-08-04');
+  }, 120_000);
+});
+
