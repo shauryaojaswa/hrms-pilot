@@ -30,6 +30,7 @@ import { SessionService } from '../session/session.service.js';
 import { OperatorService } from '../operator/operator.service.js';
 import { RateLimitService } from '../ratelimit/rate-limit.service.js';
 import { PlatformService } from './platform.service.js';
+import { ClientPortalUsersService } from './client-portal-users.service.js';
 import { loadConfig } from '../config.js';
 
 /** Platform administration is rare and expensive: a small budget per operator. */
@@ -47,6 +48,7 @@ export class PlatformController {
     @Inject(SessionService) private readonly session: SessionService,
     @Inject(AuthService) private readonly auth: AuthService,
     @Inject(RateLimitService) private readonly limiter: RateLimitService,
+    @Inject(ClientPortalUsersService) private readonly clientLogins: ClientPortalUsersService,
   ) {}
 
   @Get('tenants')
@@ -89,6 +91,66 @@ export class PlatformController {
     }
     if (password.length > 256) throw new BadRequestException('password is too long');
     return toJsonSafe(await this.platform.deleteCompanyForOperator(operatorId, tenantId, password));
+  }
+
+  /**
+   * Company-scoped client portal logins. Every route requires a platform
+   * operator AND the service verifies the operator owns `:tenantId`.
+   */
+  @Get('tenants/:tenantId/client-logins')
+  async listClientLogins(
+    @Param('tenantId') tenantId: string,
+    @Req() request: Request,
+  ): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    await this.limit(operatorId);
+    if (!UUID.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    return toJsonSafe(await this.clientLogins.listClientLogins(operatorId, tenantId));
+  }
+
+  @Post('tenants/:tenantId/client-logins')
+  async createClientLogin(
+    @Param('tenantId') tenantId: string,
+    @Req() request: Request,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    if (this.authMode !== 'dev' && this.session.resolveOperatorCookie(request.header('cookie'))) {
+      this.assertOperatorCookieOrigin(request);
+    }
+    await this.limit(operatorId);
+    if (!UUID.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    return toJsonSafe(await this.clientLogins.createClientLogin(operatorId, tenantId, body));
+  }
+
+  @Post('tenants/:tenantId/client-logins/password')
+  async resetClientLoginPassword(
+    @Param('tenantId') tenantId: string,
+    @Req() request: Request,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    if (this.authMode !== 'dev' && this.session.resolveOperatorCookie(request.header('cookie'))) {
+      this.assertOperatorCookieOrigin(request);
+    }
+    await this.limit(operatorId);
+    if (!UUID.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    return toJsonSafe(await this.clientLogins.resetClientLoginPassword(operatorId, tenantId, body));
+  }
+
+  @Post('tenants/:tenantId/client-logins/status')
+  async setClientLoginEnabled(
+    @Param('tenantId') tenantId: string,
+    @Req() request: Request,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    const operatorId = await this.requireOperator(request);
+    if (this.authMode !== 'dev' && this.session.resolveOperatorCookie(request.header('cookie'))) {
+      this.assertOperatorCookieOrigin(request);
+    }
+    await this.limit(operatorId);
+    if (!UUID.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    return toJsonSafe(await this.clientLogins.setClientLoginEnabled(operatorId, tenantId, body));
   }
 
   /** Cross-site POST protection for the operator bootstrap cookie. */

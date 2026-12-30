@@ -403,4 +403,33 @@ export class AdminService {
       };
     });
   }
+
+  /**
+   * Revoke active sessions for specific users of ONE tenant after a company
+   * client login's password is reset or its login is disabled.
+   *
+   * Runs on the owner pool because `app_sessions` RLS (0022 / 0051) only lets
+   * a session row be updated by that very session (`session_id =
+   * app_current_session()`), never by a tenant or platform administrator
+   * revoking another user's sessions. Both `tenant_id` and the uuid-validated
+   * `userIds` are in the WHERE clause, so another tenant's sessions can never
+   * be touched.
+   */
+  async revokeSessionsForTenantUsers(tenantId: string, userIds: string[]): Promise<number> {
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRe.test(String(tenantId ?? ''))) throw new BadRequestException('tenantId must be a uuid');
+    const ids = [...new Set((userIds ?? []).map((id) => String(id)))];
+    if (ids.length === 0) return 0;
+    if (ids.some((id) => !uuidRe.test(id))) throw new BadRequestException('userIds must be uuids');
+    const revoked = await this.db.withPlatform(async (pc) => {
+      const res = await pc.query(
+        `UPDATE app_sessions SET revoked_at = now()
+          WHERE tenant_id = $1 AND user_id = ANY($2::uuid[]) AND revoked_at IS NULL`,
+        [tenantId, ids],
+      );
+      return res.rowCount ?? 0;
+    });
+    for (const id of ids) invalidateScope(tenantId, id);
+    return revoked;
+  }
 }

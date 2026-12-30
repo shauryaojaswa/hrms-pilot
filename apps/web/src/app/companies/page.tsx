@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { ClientPortalLoginsPanel } from './client-portal-panel';
 import { Field } from '@/components/ui/Field';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Select } from '@/components/ui/Select';
@@ -133,6 +134,7 @@ export default function CompaniesPage() {
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<{ tenantId: string; name: string } | null>(null);
+  const [portalTenant, setPortalTenant] = useState<{ tenantId: string; name: string } | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deletingCompany, setDeletingCompany] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -234,7 +236,15 @@ export default function CompaniesPage() {
     setDeleteError(null);
     setDeletedNotice(null);
     setDeletePassword('');
+    setPortalTenant(null);
     setDeleteTarget({ tenantId: company.tenantId, name: company.tenantName || 'Unnamed company' });
+  };
+
+  const openPortalLogins = (company: TenantSummary) => {
+    setDeleteTarget(null);
+    setDeletePassword('');
+    setDeleteError(null);
+    setPortalTenant({ tenantId: company.tenantId, name: company.tenantName || 'Unnamed company' });
   };
 
   const cancelDeleteCompany = () => {
@@ -471,6 +481,14 @@ export default function CompaniesPage() {
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
         <div className="min-w-0 xl:col-span-8 space-y-5">
+          {portalTenant ? (
+            <ClientPortalLoginsPanel
+              key={portalTenant.tenantId}
+              tenantId={portalTenant.tenantId}
+              name={portalTenant.name}
+              onClose={() => setPortalTenant(null)}
+            />
+          ) : null}
           {deleteTarget ? (
             <Card
               title={`Delete company "${deleteTarget.name}"?`}
@@ -664,6 +682,15 @@ export default function CompaniesPage() {
                               </Button>
                             )}
                             <Button
+                              variant="secondary"
+                              size="sm"
+                              aria-label={`Client portal login ${label}`}
+                              className="min-h-[44px] w-full justify-center"
+                              onClick={() => openPortalLogins(company)}
+                            >
+                              Client portal login
+                            </Button>
+                            <Button
                               variant="ghost"
                               size="sm"
                               aria-label={`Delete company ${label}`}
@@ -756,6 +783,14 @@ export default function CompaniesPage() {
                                     Switch to
                                   </Button>
                                 )}
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  aria-label={`Client portal login ${label}`}
+                                  onClick={() => openPortalLogins(company)}
+                                >
+                                  Client portal login
+                                </Button>
                                 <Button
                                   variant="ghost"
                                   size="sm"

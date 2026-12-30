@@ -72,16 +72,30 @@ export default function AuthCallbackPage() {
         // The companies this identity may enter. A person who may be in
         // more than one is asked which one to start in; anybody else goes
         // straight on, exactly as before.
+        let landingPath = '/';
         try {
           const tenants = await fetchTenants();
           if (tenants && tenants.operator === true && (tenants.tenants?.length ?? 0) > 1) {
             setCompanies(tenants.tenants);
             return;
           }
+          // A company-scoped client login (non-operator) whose permissions cover
+          // employees but not payroll (e.g. HR Editor: hr.view/hr.write only) is
+          // sent straight to /employees: the home dashboard's payroll and audit
+          // cards require `payroll.view` and would otherwise render error banners.
+          // Master operators keep their existing landing page unchanged.
+          if (
+            tenants &&
+            tenants.operator === false &&
+            me.roles.includes('hr.view') &&
+            !me.roles.includes('payroll.view')
+          ) {
+            landingPath = '/employees';
+          }
         } catch {
           /* the list could not be read: carry on to the home page */
         }
-        setTimeout(() => router.replace('/'), 1200);
+        setTimeout(() => router.replace(landingPath), 1200);
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'The sign-in could not be completed.'));
   }, [router, redemptionError]);
