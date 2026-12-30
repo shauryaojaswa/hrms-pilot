@@ -1,11 +1,13 @@
 name: Deploy companies UI (web-only hotfix)
 
-# Web-only production hotfix workflow for /companies.
+# Manual-only web production hotfix workflow for /companies.
+# (Push triggers were removed so regular /companies changes deploy only through
+# the full CI-gated deploy-app-rollout workflow with the same-origin API base.)
 #
-#   - Branch push (fix/companies-ui-hotfix) or main push touching the UI paths:
+#   - workflow_dispatch only:
 #     builds and smoke-tests the web image with NEXT_PUBLIC_API_BASE_URL set to
-#     the live CloudFront origin (https://d2fra7jilxrhj8.cloudfront.net), pushes
-#     it ONLY to hrms-prod-web under an immutable tag, and outputs its digest URI.
+#     https://hrlance.in, pushes it ONLY to hrms-prod-web under an immutable tag,
+#     and outputs its digest URI.
 #   - ECS rollout job runs ONLY on refs/heads/main (gated by GitHub environment
 #     `production` whose branch policy allows `main`):
 #       * registers a new revision of the CURRENT web task definition with ONLY
@@ -20,14 +22,6 @@ name: Deploy companies UI (web-only hotfix)
 #           - API task definition is byte-identical before and after.
 
 on:
-  push:
-    branches:
-      - main
-      - fix/companies-ui-hotfix
-    paths:
-      - 'apps/web/src/app/companies/**'
-      - 'apps/web/src/components/layout/SessionRequired.tsx'
-      - '.github/workflows/deploy-companies-web.yml'
   workflow_dispatch:
     inputs:
       image_tag:
@@ -84,13 +78,13 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build web image (same-origin CloudFront API base baked in)
+      - name: Build web image (same-origin hrlance.in API base baked in)
         shell: bash
         run: |
           set -euo pipefail
           REG=${{ steps.ecr.outputs.registry }}
           docker build -f apps/web/Dockerfile \
-            --build-arg NEXT_PUBLIC_API_BASE_URL=https://d2fra7jilxrhj8.cloudfront.net \
+            --build-arg NEXT_PUBLIC_API_BASE_URL=https://hrlance.in \
             --build-arg NEXT_PUBLIC_AUTH_MODE=jwt \
             -t "$REG/hrms-prod-web:${{ steps.tag.outputs.tag }}" .
 
@@ -256,13 +250,13 @@ jobs:
 
           # Worker & DB were never touched; API task definition proof + live health check
           for i in $(seq 1 24); do
-            H=$(curl -s -o /dev/null -w "%{http_code}" https://d2fra7jilxrhj8.cloudfront.net/login || true)
+            H=$(curl -s -o /dev/null -w "%{http_code}" https://hrlance.in/login || true)
             if [ "$H" = "200" ]; then break; fi
             sleep 5
           done
           test "$H" = "200" && echo "LIVE /login HTTP 200"
 
-          HTML=$(curl -fsS https://d2fra7jilxrhj8.cloudfront.net/companies)
+          HTML=$(curl -fsS https://hrlance.in/companies)
           echo "$HTML" | grep -q "Sign in with your work account"
           echo "LIVE /companies serves new sign-in card ('Sign in with your work account' present)"
 
