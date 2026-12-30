@@ -151,6 +151,9 @@ export default function CompaniesPage() {
   const [errors, setErrors] = useState<FieldErrors>({});
 
   const formRef = useRef<HTMLFormElement>(null);
+  const deletePanelRef = useRef<HTMLDivElement>(null);
+  const deletePasswordRef = useRef<HTMLInputElement>(null);
+  const deleteTriggerRef = useRef<HTMLElement | null>(null);
 
   const loadInitial = useCallback(async () => {
     setPage({ status: 'loading' });
@@ -194,6 +197,20 @@ export default function CompaniesPage() {
     first?.focus();
   }, [errors]);
 
+  // The confirmation panel renders above the list. On a phone (or after
+  // scrolling down a long list) it opens off-screen; bring it into view and
+  // move focus into the password field so opening Delete always shows feedback.
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const raf = window.requestAnimationFrame(() => {
+      deletePanelRef.current?.scrollIntoView({ block: 'start' });
+      deletePasswordRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+    // Only re-run when a different target opens, not on each keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deleteTarget?.tenantId]);
+
   const clearFieldError = (key: keyof FieldErrors) => {
     setErrors((prev) => {
       if (!prev[key]) return prev;
@@ -233,6 +250,10 @@ export default function CompaniesPage() {
   };
 
   const openDeleteConfirm = (company: TenantSummary) => {
+    if (!deleteTarget) {
+      deleteTriggerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     setDeleteError(null);
     setDeletedNotice(null);
     setDeletePassword('');
@@ -249,9 +270,15 @@ export default function CompaniesPage() {
 
   const cancelDeleteCompany = () => {
     if (deletingCompany) return;
+    const restoreFocus = deleteTriggerRef.current;
     setDeleteTarget(null);
     setDeletePassword('');
     setDeleteError(null);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        if (restoreFocus.isConnected) restoreFocus.focus();
+      });
+    }
   };
 
   const confirmDeleteCompany = async () => {
@@ -495,9 +522,17 @@ export default function CompaniesPage() {
               subtitle="Password-protected confirmation"
             >
               <div
-                role="region"
-                aria-label={`Confirm delete company ${deleteTarget.name}`}
-                className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface)] p-3.5"
+                ref={deletePanelRef}
+                role="dialog"
+                aria-modal="false"
+                aria-label={`Delete company ${deleteTarget.name} confirmation`}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    cancelDeleteCompany();
+                  }
+                }}
+                className="scroll-mt-28 rounded-lg border border-[var(--danger-border)] bg-[var(--surface)] p-3.5"
               >
                 <p className="mb-3 text-sm text-[var(--text)]">
                   {`Delete company "${deleteTarget.name}"? The company will be closed and removed from your company list and company switcher for all operators. Active login sessions to it are revoked immediately and no one can open it or run payroll on it. Your login password is required.`}
@@ -520,6 +555,7 @@ export default function CompaniesPage() {
                     Your login password
                   </label>
                   <input
+                    ref={deletePasswordRef}
                     id="delete-company-password"
                     type="password"
                     autoComplete="current-password"
@@ -534,6 +570,7 @@ export default function CompaniesPage() {
                       type="submit"
                       variant="danger"
                       size="sm"
+                      className="min-h-[44px]"
                       loading={deletingCompany}
                       disabled={!deletePassword || deletingCompany}
                     >
@@ -543,6 +580,7 @@ export default function CompaniesPage() {
                       type="button"
                       variant="secondary"
                       size="sm"
+                      className="min-h-[44px]"
                       disabled={deletingCompany}
                       onClick={cancelDeleteCompany}
                     >
