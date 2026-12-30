@@ -285,6 +285,86 @@ export async function deleteCompany(tenantId: string, password: string): Promise
   return (await res.json()) as DeleteCompanyResponse;
 }
 
+/* ───────────────────── company client portal logins ───────────────────── */
+
+export type ClientRolePreset = 'HR_EDITOR' | 'PAYROLL_PREPARER' | 'COMPANY_OPERATOR';
+
+export interface ClientPortalLoginItem {
+  userId: string;
+  email: string | null;
+  fullName: string;
+  status: string;
+  roles: string[];
+  createdAt?: string;
+}
+
+export interface CreatedClientLogin {
+  loginId: string;
+  password: string;
+  tenantId: string;
+  tenantName: string;
+  userId: string;
+  roles: string[];
+  preset: string;
+  portalUrl: string;
+}
+
+export async function listClientLogins(
+  tenantId: string,
+): Promise<{ items: ClientPortalLoginItem[] }> {
+  const { headers, credentials } = platformInit(false);
+  const res = await fetch(
+    `${API_BASE}/v1/platform/tenants/${encodeURIComponent(tenantId)}/client-logins`,
+    { headers, credentials },
+  );
+  if (!res.ok) throw await apiFailure(res, 'the client logins could not be read');
+  return (await res.json()) as { items: ClientPortalLoginItem[] };
+}
+
+/**
+ * Create a company-scoped client login. The password comes back ONCE in this
+ * response for the master operator to share with the client; it is never
+ * persisted in the browser.
+ */
+export async function createClientLogin(
+  tenantId: string,
+  body: { email: string; password?: string; rolePreset: ClientRolePreset },
+): Promise<CreatedClientLogin> {
+  const { headers, credentials } = platformInit(true);
+  const res = await fetch(
+    `${API_BASE}/v1/platform/tenants/${encodeURIComponent(tenantId)}/client-logins`,
+    { method: 'POST', headers, credentials, body: JSON.stringify(body) },
+  );
+  if (!res.ok) throw await apiFailure(res, 'the client login could not be created');
+  return (await res.json()) as CreatedClientLogin;
+}
+
+export async function resetClientLoginPassword(
+  tenantId: string,
+  body: { userId: string; password?: string },
+): Promise<{ reset: boolean; password: string }> {
+  const { headers, credentials } = platformInit(true);
+  const res = await fetch(
+    `${API_BASE}/v1/platform/tenants/${encodeURIComponent(tenantId)}/client-logins/password`,
+    { method: 'POST', headers, credentials, body: JSON.stringify(body) },
+  );
+  if (!res.ok) throw await apiFailure(res, 'the client login password could not be reset');
+  return (await res.json()) as { reset: boolean; password: string };
+}
+
+export async function setClientLoginEnabled(
+  tenantId: string,
+  body: { userId: string; enabled: boolean },
+): Promise<{ userId: string; enabled: boolean }> {
+  const { headers, credentials } = platformInit(true);
+  const res = await fetch(
+    `${API_BASE}/v1/platform/tenants/${encodeURIComponent(tenantId)}/client-logins/status`,
+    { method: 'POST', headers, credentials, body: JSON.stringify(body) },
+  );
+  if (!res.ok) throw await apiFailure(res, 'the client login status could not be changed');
+  return (await res.json()) as { userId: string; enabled: boolean };
+}
+
 /**
  * Write the identity the API just handed back, in dev mode.
  *

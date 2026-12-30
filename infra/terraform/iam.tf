@@ -158,6 +158,21 @@ data "aws_iam_policy_document" "api" {
     ]
     resources = [aws_kms_key.s3.arn]
   }
+
+  statement {
+    sid    = "ManageCompanyClientLogins"
+    effect = "Allow"
+    actions = [
+      "cognito-idp:AdminCreateUser",
+      "cognito-idp:AdminDeleteUser",
+      "cognito-idp:AdminDisableUser",
+      "cognito-idp:AdminEnableUser",
+      "cognito-idp:AdminGetUser",
+      "cognito-idp:AdminSetUserPassword",
+      "cognito-idp:AdminUpdateUserAttributes",
+    ]
+    resources = [aws_cognito_user_pool.main.arn]
+  }
 }
 
 resource "aws_iam_policy" "api" {

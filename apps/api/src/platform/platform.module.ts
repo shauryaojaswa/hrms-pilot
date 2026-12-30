@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { PlatformController } from './platform.controller.js';
 import { PlatformService } from './platform.service.js';
+import { ClientPortalUsersService } from './client-portal-users.service.js';
 import { OnboardingModule } from '../onboarding/onboarding.module.js';
 import { DocumentsModule } from '../documents/documents.module.js';
 import { AdminModule } from '../admin/admin.module.js';
@@ -13,6 +14,7 @@ import { AdminModule } from '../admin/admin.module.js';
 @Module({
   imports: [OnboardingModule, DocumentsModule, AdminModule],
   controllers: [PlatformController],
-  providers: [PlatformService],
+  providers: [PlatformService, ClientPortalUsersService],
+  exports: [ClientPortalUsersService],
 })
 export class PlatformModule {}

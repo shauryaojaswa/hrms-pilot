@@ -23,7 +23,7 @@ import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import pg from 'pg';
 import { AppModule } from '../src/app.module.js';
-import { PostgresSessionStore } from '../src/session/session.store.js';
+import { PostgresSessionStore, TenantNotActiveError } from '../src/session/session.store.js';
 import { testUserId } from './test-ids.js';
 
 const OWNER_URL =
@@ -91,6 +91,47 @@ describe('session storage', () => {
   it('never returns an expired authorisation request', async () => {
     await store.putAuthRequest('state-old', 'verifier-old', Date.now() - 1_000);
     expect(await store.takeAuthRequest('state-old')).toBeNull();
+  });
+
+  it('refuses sessions for a closed or suspended company and ignores its live rows', async () => {
+    const tenantClosed = (
+      await owner.query(`SELECT provision_tenant($1) AS id`, [`it_session_closed_${Date.now()}`])
+    ).rows[0].id as string;
+    try {
+      const user = testUserId(tenantClosed, 1);
+      const first = await store.create(
+        { tenantId: tenantClosed, userId: user, roles: ['hr.view'] },
+        'session-closed-1',
+        Date.now() + 60_000,
+      );
+      expect(first.tenantId).toBe(tenantClosed);
+      expect((await store.read('session-closed-1'))?.tenantId).toBe(tenantClosed);
+
+      // Closing the company (Delete company) invalidates existing rows at read
+      // time and rejects any fresh sign-in trying to mint a session.
+      await owner.query(`UPDATE tenants SET status = 'CLOSED' WHERE id = $1`, [tenantClosed]);
+      expect(await store.read('session-closed-1')).toBeNull();
+      await expect(
+        store.create(
+          { tenantId: tenantClosed, userId: user, roles: [] },
+          'session-closed-2',
+          Date.now() + 60_000,
+        ),
+      ).rejects.toBeInstanceOf(TenantNotActiveError);
+
+      // Suspended companies are refused the same way.
+      await owner.query(`UPDATE tenants SET status = 'SUSPENDED' WHERE id = $1`, [tenantClosed]);
+      expect(await store.read('session-closed-1')).toBeNull();
+      await expect(
+        store.create(
+          { tenantId: tenantClosed, userId: user, roles: [] },
+          'session-closed-3',
+          Date.now() + 60_000,
+        ),
+      ).rejects.toBeInstanceOf(TenantNotActiveError);
+    } finally {
+      await owner.query('SELECT purge_tenant($1)', [tenantClosed]).catch(() => undefined);
+    }
   });
 });
 

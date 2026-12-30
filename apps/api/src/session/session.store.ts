@@ -49,6 +49,21 @@ export interface SessionRow {
  */
 export type SessionIdentity = Pick<TenantContext, 'tenantId' | 'userId' | 'roles'>;
 
+/**
+ * Raised when a session is requested for a company that is not ACTIVE
+ * (CLOSED after Delete company, or SUSPENDED). Closing a company revokes its
+ * live sessions; this is the second lock: even a fresh Cognito sign-in of a
+ * former client login must never mint a session for a closed company, and an
+ * existing session row is ignored by `read` as soon as the company is closed.
+ */
+export class TenantNotActiveError extends Error {
+  readonly code = 'TENANT_NOT_ACTIVE';
+  constructor(readonly tenantStatus: string) {
+    super(`company is not active (${tenantStatus})`);
+    this.name = 'TenantNotActiveError';
+  }
+}
+
 /** Everything the session service needs from storage. */
 export interface SessionStore {
   create(ctx: SessionIdentity, id: string, expiresAt: number): Promise<SessionRow>;
@@ -111,17 +126,23 @@ export class PostgresSessionStore implements SessionStore {
     // The INSERT policy requires the tenant in context, and the RETURNING
     // clause re-checks the SELECT policy, which requires the session id:
     // the caller has to be the identity it just created.
-    const { rows } = await this.db.withTenantIdentity(
-      ctx.tenantId,
-      { sessionId: id },
-      async (client) =>
-        client.query<SessionDbRow>(
-          `INSERT INTO app_sessions (session_id, tenant_id, user_id, roles, expires_at)
-           VALUES ($1, $2, $3, $4::jsonb, to_timestamp($5::double precision / 1000))
-           RETURNING session_id, tenant_id, user_id, roles, created_at, expires_at`,
-          [id, ctx.tenantId, ctx.userId, JSON.stringify(ctx.roles ?? []), expiresAt],
-        ),
-    );
+    const { rows } = await this.db.withTenantIdentity(ctx.tenantId, { sessionId: id }, async (client) => {
+      // A closed (or suspended) company can never mint a session, whatever
+      // identity provider token or invite the browser comes back with.
+      const tenant = await client.query<{ status: string }>(
+        `SELECT status FROM tenants WHERE id = $1`,
+        [ctx.tenantId],
+      );
+      const status = tenant.rows[0]?.status;
+      if (status !== 'ACTIVE') throw new TenantNotActiveError(status ?? 'MISSING');
+
+      return client.query<SessionDbRow>(
+        `INSERT INTO app_sessions (session_id, tenant_id, user_id, roles, expires_at)
+         VALUES ($1, $2, $3, $4::jsonb, to_timestamp($5::double precision / 1000))
+         RETURNING session_id, tenant_id, user_id, roles, created_at, expires_at`,
+        [id, ctx.tenantId, ctx.userId, JSON.stringify(ctx.roles ?? []), expiresAt],
+      );
+    });
     return toSessionRow(rows[0]!);
   }
 
@@ -140,11 +161,13 @@ export class PostgresSessionStore implements SessionStore {
     // database's own answer, so it is a uuid and it is transaction-local).
     const { rows } = await this.db.withTenantIdentity(tenantId, { sessionId: id }, async (client) =>
       client.query<SessionDbRow>(
-        `SELECT session_id, tenant_id, user_id, roles, created_at, expires_at
-           FROM app_sessions
-          WHERE session_id = $1
-            AND expires_at > now()
-            AND revoked_at IS NULL`,
+        `SELECT s.session_id, s.tenant_id, s.user_id, s.roles, s.created_at, s.expires_at
+           FROM app_sessions s
+           JOIN tenants t ON t.id = s.tenant_id
+          WHERE s.session_id = $1
+            AND s.expires_at > now()
+            AND s.revoked_at IS NULL
+            AND t.status = 'ACTIVE'`,
         [id],
       ),
     );

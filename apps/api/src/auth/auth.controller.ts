@@ -27,6 +27,7 @@ import {
   parseCookie,
 } from '../session/session.service.js';
 import { contextFromClaims } from './tenant-claims.js';
+import { TenantNotActiveError } from '../session/session.store.js';
 import { cookieDomain, isSecureRequest } from './cookie-security.js';
 import { InvitesService } from '../invites/invites.service.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -310,7 +311,21 @@ export class AuthController {
       }
     }
 
-    const rec = await this.session.createSession(ctx);
+    let rec;
+    try {
+      rec = await this.session.createSession(ctx);
+    } catch (error) {
+      if (error instanceof TenantNotActiveError) {
+        // The company was closed (Delete company) or suspended: a former
+        // client login or invitee must not get a new session, even though
+        // their Cognito sign-in itself succeeded.
+        res.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/v1/auth' });
+        const appUrl = process.env.WEB_APP_URL ?? 'http://localhost:3001';
+        res.redirect(302, `${appUrl}/auth/callback?error=company_closed`);
+        return;
+      }
+      throw error;
+    }
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
     const secure = this.isSecure(req);
     // The lifetime is handed over in the unit Express expects (milliseconds) -
@@ -509,11 +524,19 @@ export class AuthController {
           });
         });
         await this.operator.setLastTenant(bootstrapOperatorId, targetId);
-        const bootRec = await this.session.createSession({
-          tenantId: targetId,
-          userId: bootUserId,
-          roles: bootRoles,
-        });
+        let bootRec;
+        try {
+          bootRec = await this.session.createSession({
+            tenantId: targetId,
+            userId: bootUserId,
+            roles: bootRoles,
+          });
+        } catch (error) {
+          if (error instanceof TenantNotActiveError) {
+            throw new ForbiddenException('this company is closed');
+          }
+          throw error;
+        }
         const bootCookie = this.session.signSessionCookie(bootRec.id, bootRec.expiresAt);
         res.cookie(
           SESSION_COOKIE_NAME,
@@ -580,7 +603,15 @@ export class AuthController {
     // The old session dies BEFORE the new one exists, so replaying the
     // previous cookie after a switch fails.
     if (identity.sessionId) await this.session.destroySession(identity.sessionId);
-    const rec = await this.session.createSession({ tenantId: target, userId, roles });
+    let rec;
+    try {
+      rec = await this.session.createSession({ tenantId: target, userId, roles });
+    } catch (error) {
+      if (error instanceof TenantNotActiveError) {
+        throw new ForbiddenException('this company is closed');
+      }
+      throw error;
+    }
     const cookieValue = this.session.signSessionCookie(rec.id, rec.expiresAt);
     res.cookie(
       SESSION_COOKIE_NAME,
