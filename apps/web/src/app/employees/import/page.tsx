@@ -1,8 +1,8 @@
 'use client';
 
 /**
- * Employee Master .xlsx import — with unmistakable upload status, explicit
- * delete/clear options, and per-field + per-row verification.
+ * Employee Master .xlsx import — with unmistakable upload status and
+ * per-field + per-row verification.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -104,12 +104,6 @@ interface ImportOutcome {
   fieldSummary?: FieldSummaryRow[];
 }
 
-interface UndoOutcome {
-  deleted?: number;
-  markedExited?: number;
-  alreadyGone?: number;
-}
-
 export default function EmployeeImportPage() {
   const toast = useToast();
 
@@ -123,9 +117,6 @@ export default function EmployeeImportPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportOutcome | null>(null);
   const [downloading, setDownloading] = useState(false);
-  const [undoing, setUndoing] = useState(false);
-  const [undoResult, setUndoResult] = useState<UndoOutcome | null>(null);
-  const [deletedBatch, setDeletedBatch] = useState(false);
 
   const requiredKeys = useMemo(
     () => COLUMNS.filter((c) => requiredMap[c.key] || c.locked).map((c) => c.key),
@@ -172,8 +163,6 @@ export default function EmployeeImportPage() {
     setSelectedAt(null);
     setResult(null);
     setUploadError(null);
-    setUndoResult(null);
-    setDeletedBatch(false);
     setDropzoneKey((k) => k + 1);
   }, []);
 
@@ -182,8 +171,6 @@ export default function EmployeeImportPage() {
     setSelectedAt(selected ? new Date().toLocaleTimeString() : null);
     setResult(null);
     setUploadError(null);
-    setUndoResult(null);
-    setDeletedBatch(false);
     if (!selected) setDropzoneKey((k) => k + 1);
   }, []);
 
@@ -213,8 +200,6 @@ export default function EmployeeImportPage() {
     setUploading(true);
     setUploadError(null);
     setResult(null);
-    setUndoResult(null);
-    setDeletedBatch(false);
     try {
       const params = new URLSearchParams();
       params.set('requiredFields', JSON.stringify(requiredKeys));
@@ -247,43 +232,11 @@ export default function EmployeeImportPage() {
     }
   }, [file, locationId, requiredKeys, toast]);
 
-  const undoBatch = useCallback(async () => {
-    if (!result?.results) return;
-    const ids = result.results
-      .filter((r) => r.outcome === 'CREATED' && r.employeeId)
-      .map((r) => r.employeeId as string);
-    if (ids.length === 0) return;
-    const confirmed = window.confirm(
-      `Delete the ${ids.length} employees created by this batch?\n\n` +
-      'Employees not linked to any payroll/attendance/other records are permanently deleted. ' +
-      'Anyone already linked to protected records is marked EXITED instead so they never enter payroll.',
-    );
-    if (!confirmed) return;
-
-    setUndoing(true);
-    try {
-      const out = await api.post<UndoOutcome>('/v1/employee-imports/master-xlsx/undo', {
-        employeeIds: ids,
-        batchImportId: result.importId ?? null,
-      });
-      setUndoResult(out);
-      setDeletedBatch(true);
-      toast.push(`Undo complete: ${Number(out.deleted ?? 0)} deleted, ${Number(out.markedExited ?? 0)} marked EXITED.`, 'success');
-    } catch (reason) {
-      setUploadError(reason instanceof Error ? reason.message : 'Batch delete failed.');
-    } finally {
-      setUndoing(false);
-    }
-  }, [result, toast]);
-
   const imported = result?.imported ?? {};
   const errors = Array.isArray(result?.errors) ? result.errors : [];
   const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
   const skippedExisting = Number(result?.skippedExisting ?? 0);
   const createdCount = Number(imported.employees ?? 0);
-  const batchEmployeeIds = (result?.results ?? [])
-    .filter((r) => r.outcome === 'CREATED' && r.employeeId)
-    .map((r) => r.employeeId as string);
   const fieldSummary = Array.isArray(result?.fieldSummary) ? result.fieldSummary : [];
   const problemFields = fieldSummary.filter((f) => (f.required && f.missing > 0) || f.invalid > 0 || !f.inFile);
 
@@ -343,9 +296,7 @@ export default function EmployeeImportPage() {
                 <p className="text-xs text-[var(--muted)]">
                   {result.importedAt ? `Completed at ${new Date(result.importedAt).toLocaleString()}. ` : ''}
                   {skippedExisting > 0 ? `${skippedExisting} already-existing code(s) skipped (no duplicates). ` : ''}
-                  {deletedBatch
-                    ? 'This batch was subsequently deleted / marked EXITED via undo (see Undo result below).'
-                    : 'These counts are from this import run — see the row-by-row table below for every row.'}
+                  These counts are from this import run — see the row-by-row table below for every row.
                 </p>
               </div>
             ) : uploadError ? (
@@ -383,7 +334,7 @@ export default function EmployeeImportPage() {
               Import file
             </Button>
             <Button variant="secondary" onClick={clearFileSelection} disabled={uploading || !file}>
-              Delete selected file
+              Remove selected file
             </Button>
             <Button variant="secondary" onClick={clearAllStatus} disabled={uploading}>
               Clear status
@@ -393,9 +344,9 @@ export default function EmployeeImportPage() {
             </Link>
           </div>
           <p className="mt-2 text-[11px] text-[var(--muted)]">
-            <strong>Delete selected file</strong> removes the file from this picker (before upload, or from the screen).{' '}
-            <strong>Clear status</strong> resets the status banner and result tables below. Neither deletes employees already saved — to remove employees this batch created, use{' '}
-            <strong>Delete uploaded batch</strong> after importing.
+            <strong>Remove selected file</strong> removes the file from this picker (before upload, or from the screen).{' '}
+            <strong>Clear status</strong> resets the status banner and result tables below. Neither deletes employees
+            already saved.
           </p>
 
           <div className="mt-2 text-xs text-[var(--muted)]">
@@ -490,33 +441,6 @@ export default function EmployeeImportPage() {
               tone={errors.length > 0 ? 'danger' : 'default'}
             />
           </div>
-
-          {/* Batch undo / delete uploaded batch */}
-          {!deletedBatch && batchEmployeeIds.length > 0 ? (
-            <Card
-              title="Delete uploaded batch (undo this import)"
-              subtitle={`Permanently deletes the ${batchEmployeeIds.length} employees created by this import run (not employees that already existed before).`}
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <Button onClick={undoBatch} loading={undoing}>
-                  Delete uploaded employees ({batchEmployeeIds.length})
-                </Button>
-                <span className="text-xs text-[var(--muted)]">
-                  Safe by database rule: anyone already linked to payroll, attendance, leave or documents is automatically marked <strong>EXITED</strong> instead of deleted.
-                </span>
-              </div>
-            </Card>
-          ) : null}
-
-          {undoResult ? (
-            <Card title="Undo result" subtitle="What happened to the employees from this batch">
-              <p className="text-sm">
-                <strong>{Number(undoResult.deleted ?? 0)} permanently deleted</strong>,{' '}
-                <strong>{Number(undoResult.markedExited ?? 0)} marked EXITED</strong> (protected by linked records),{' '}
-                {Number(undoResult.alreadyGone ?? 0)} already gone.
-              </p>
-            </Card>
-          ) : null}
 
           {warnings.length > 0 ? (
             <Card title="Notes" subtitle="Rows that imported with non-blocking notes">
