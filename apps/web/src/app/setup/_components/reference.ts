@@ -11,6 +11,7 @@ export interface LegalEntity {
   tan?: string | null;
   pfCode?: string | null;
   esiCode?: string | null;
+  addressLines?: string[];
 }
 
 export interface WorkLocation {

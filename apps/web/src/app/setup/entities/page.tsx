@@ -27,6 +27,7 @@ const PATH = '/v1/legal-entities';
 
 interface FormState {
   name: string;
+  addressText: string;
   gstin: string;
   pan: string;
   tan: string;
@@ -34,7 +35,7 @@ interface FormState {
   esiCode: string;
 }
 
-const BLANK: FormState = { name: '', gstin: '', pan: '', tan: '', pfCode: '', esiCode: '' };
+const BLANK: FormState = { name: '', addressText: '', gstin: '', pan: '', tan: '', pfCode: '', esiCode: '' };
 
 export default function LegalEntitiesPage() {
   const toast = useToast();
@@ -57,6 +58,7 @@ export default function LegalEntitiesPage() {
     setEditing(entity);
     setForm({
       name: entity.name ?? '',
+      addressText: (entity.addressLines ?? []).join('\n'),
       gstin: entity.gstin ?? '',
       pan: entity.pan ?? '',
       tan: entity.tan ?? '',
@@ -82,6 +84,7 @@ export default function LegalEntitiesPage() {
 
     const body = {
       name: form.name.trim(),
+      addressLines: form.addressText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
       gstin: cleanUpper(form.gstin) ?? null,
       pan: cleanUpper(form.pan) ?? null,
       tan: cleanUpper(form.tan) ?? null,
@@ -143,7 +146,14 @@ export default function LegalEntitiesPage() {
             <TBody>
               {items.map((entity) => (
                 <TR key={entity.id}>
-                  <TD className="font-medium">{entity.name}</TD>
+                  <TD className="font-medium">
+                    {entity.name}
+                    {entity.addressLines && entity.addressLines.length > 0 ? (
+                      <div className="mt-0.5 max-w-xs text-xs font-normal text-[var(--muted)]">
+                        {entity.addressLines.join(', ')}
+                      </div>
+                    ) : null}
+                  </TD>
                   <TD className="mono text-xs">{entity.gstin || '—'}</TD>
                   <TD className="mono text-xs">{entity.pan || '—'}</TD>
                   <TD className="mono text-xs">{entity.tan || '—'}</TD>
@@ -177,6 +187,18 @@ export default function LegalEntitiesPage() {
           onChange={(event) => setForm({ ...form, name: event.target.value })}
           placeholder="Acme Manufacturing Pvt Ltd"
         />
+        <Field
+          label="Address"
+          hint="One address line per row. Used on offer letters and payslips; leave blank to clear."
+        >
+          <textarea
+            className="input"
+            rows={3}
+            value={form.addressText}
+            onChange={(event) => setForm({ ...form, addressText: event.target.value })}
+            placeholder={'#42, 1st Main Road\nBengaluru, Karnataka 560001'}
+          />
+        </Field>
         <div className="grid-2">
           <Field
             label="GSTIN"

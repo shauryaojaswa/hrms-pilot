@@ -206,4 +206,93 @@ describe('editing a legal entity', () => {
     });
     expect(bad.status).toBe(400);
   });
+
+  it('creates an entity with addressLines stored under address.lines', async () => {
+    const created = await call('/v1/legal-entities', {
+      method: 'POST',
+      body: { name: 'Address Create Ltd', addressLines: ['#10, MG Road', 'Bengaluru 560001'] },
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.addressLines).toEqual(['#10, MG Road', 'Bengaluru 560001']);
+
+    const raw = await owner.query('SELECT address FROM legal_entities WHERE tenant_id=$1 AND id=$2', [tenantA, created.json.id]);
+    expect(raw.rows[0].address.lines).toEqual(['#10, MG Road', 'Bengaluru 560001']);
+    const list = await call('/v1/legal-entities', { roles: ['hr.view'] });
+    expect(list.json.items.find((x: any) => x.id === created.json.id).addressLines).toEqual(['#10, MG Road', 'Bengaluru 560001']);
+  });
+
+  it('patches addressLines alone, merges only lines (preserving other address keys), and [] clears lines', async () => {
+    await owner.query(`UPDATE legal_entities SET address=$3::jsonb WHERE tenant_id=$1 AND id=$2`, [
+      tenantA, entityA, JSON.stringify({ city: 'Bengaluru', pin: '560001', lines: ['old line'] }),
+    ]);
+    const beforeTan = await call('/v1/legal-entities');
+    const tanBefore = beforeTan.json.items.find((x: any) => x.id === entityA).tan;
+
+    const patched = await call(`/v1/legal-entities/${entityA}`, {
+      method: 'PATCH',
+      body: { addressLines: ['#88, Alpha Business Park', 'Bengaluru, Karnataka 560034'] },
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.json.addressLines).toEqual(['#88, Alpha Business Park', 'Bengaluru, Karnataka 560034']);
+    expect(patched.json.tan).toBe(tanBefore);
+
+    const raw = await owner.query('SELECT address FROM legal_entities WHERE tenant_id=$1 AND id=$2', [tenantA, entityA]);
+    expect(raw.rows[0].address).toEqual({
+      city: 'Bengaluru',
+      pin: '560001',
+      lines: ['#88, Alpha Business Park', 'Bengaluru, Karnataka 560034'],
+    });
+
+    const cleared = await call(`/v1/legal-entities/${entityA}`, {
+      method: 'PATCH',
+      body: { addressLines: [] },
+    });
+    expect(cleared.status).toBe(200);
+    expect(cleared.json.addressLines).toEqual([]);
+  });
+
+  it('rejects invalid addressLines without storing them and without echoing values', async () => {
+    const good = await call(`/v1/legal-entities/${entityA}`, { method: 'PATCH', body: { addressLines: ['Safe Address Line'] } });
+    expect(good.status).toBe(200);
+
+    for (const badBody of [
+      { addressLines: 'not-an-array-sentinel' },
+      { addressLines: ['ok line', 123] },
+      { addressLines: Array.from({ length: 11 }, (_, i) => `line ${i}`) },
+      { addressLines: ['x'.repeat(201)] },
+      { addressLines: ['=cmd-sentinel-formula'] },
+    ]) {
+      const r = await call(`/v1/legal-entities/${entityA}`, { method: 'PATCH', body: badBody });
+      expect(r.status).toBe(400);
+      expect(JSON.stringify(r.json)).not.toContain('sentinel');
+    }
+    const after = await call('/v1/legal-entities');
+    expect(after.json.items.find((x: any) => x.id === entityA).addressLines).toEqual(['Safe Address Line']);
+  });
+
+  it('hr.view can read addressLines via GET, but needs hr.write to PATCH and cross-tenant PATCH is 404', async () => {
+    await call(`/v1/legal-entities/${entityA}`, { method: 'PATCH', body: { addressLines: ['Tenant A Only Street'] } });
+    const viewerGet = await call('/v1/legal-entities', { roles: ['hr.view'], userId: USER_VIEWER });
+    expect(viewerGet.status).toBe(200);
+    expect(viewerGet.json.items.find((x: any) => x.id === entityA).addressLines).toEqual(['Tenant A Only Street']);
+
+    const viewerPatch = await call(`/v1/legal-entities/${entityA}`, {
+      method: 'PATCH',
+      userId: USER_VIEWER,
+      roles: ['hr.view'],
+      body: { addressLines: ['Should Not Stick'] },
+    });
+    expect(viewerPatch.status).toBe(403);
+
+    const cross = await call(`/v1/legal-entities/${entityA}`, {
+      method: 'PATCH',
+      tenantId: tenantB,
+      userId: USER_B,
+      body: { addressLines: ['Cross Tenant Should Not Stick'] },
+    });
+    expect(cross.status).toBe(404);
+
+    const after = await call('/v1/legal-entities');
+    expect(after.json.items.find((x: any) => x.id === entityA).addressLines).toEqual(['Tenant A Only Street']);
+  });
 });

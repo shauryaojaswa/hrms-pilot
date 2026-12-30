@@ -11,19 +11,21 @@ export class ReferenceService {
   // Legal entities
   async listLegalEntities(tenantId: string) {
     return this.db.withTenant(tenantId, async (c) => {
-      const r = await c.query('SELECT id, name, gstin, pan, tan, pf_code, esic_code FROM legal_entities WHERE tenant_id=$1 ORDER BY created_at', [tenantId]);
-      return r.rows.map((x: any) => ({ id: x.id, name: x.name, gstin: x.gstin ?? undefined, pan: x.pan ?? undefined, tan: x.tan ?? undefined, pfCode: x.pf_code ?? undefined, esiCode: x.esic_code ?? undefined }));
+      const r = await c.query('SELECT id, name, gstin, pan, tan, pf_code, esic_code, address FROM legal_entities WHERE tenant_id=$1 ORDER BY created_at', [tenantId]);
+      return r.rows.map(toLegalEntityDto);
     });
   }
   async createLegalEntity(tenantId: string, body: any) {
     this.validateLegalEntity(body);
+    const addressLines = readAddressLinesInput(body);
     return this.db.withTenant(tenantId, async (c) => {
       const r = await c.query(
-        `INSERT INTO legal_entities (tenant_id, name, gstin, pan, tan, pf_code, esic_code) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, name, gstin, pan, tan, pf_code, esic_code`,
-        [tenantId, body.name, body.gstin ?? null, body.pan ?? null, body.tan ? String(body.tan).trim().toUpperCase() : null, body.pfCode ?? body.pf_code ?? null, body.esiCode ?? body.esi_code ?? null],
+        `INSERT INTO legal_entities (tenant_id, name, gstin, pan, tan, pf_code, esic_code, address)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)
+         RETURNING id, name, gstin, pan, tan, pf_code, esic_code, address`,
+        [tenantId, body.name, body.gstin ?? null, body.pan ?? null, body.tan ? String(body.tan).trim().toUpperCase() : null, body.pfCode ?? body.pf_code ?? null, body.esiCode ?? body.esi_code ?? null, JSON.stringify(addressLines ? { lines: addressLines } : {})],
       );
-      const x = r.rows[0];
-      return { id: x.id, name: x.name, gstin: x.gstin ?? undefined, pan: x.pan ?? undefined, tan: x.tan ?? undefined, pfCode: x.pf_code ?? undefined, esiCode: x.esic_code ?? undefined };
+      return toLegalEntityDto(r.rows[0]);
     });
   }
 
@@ -88,6 +90,14 @@ export class ReferenceService {
       set('tan', cleaned.length > 0 ? cleaned : null);
     }
 
+    const addressLines = readAddressLinesInput(body);
+    if (addressLines !== undefined) {
+      // Merge only the `lines` key so any other keys inside legal_entities.address
+      // are preserved. Offer letters and payslips read `address.lines`.
+      values.push(JSON.stringify(addressLines));
+      sets.push(`address = COALESCE(address, '{}'::jsonb) || jsonb_build_object('lines', $${values.length}::jsonb)`);
+    }
+
     if (sets.length === 0) {
       throw new ValidationError('no editable fields supplied');
     }
@@ -97,15 +107,11 @@ export class ReferenceService {
       const r = await c.query(
         `UPDATE legal_entities SET ${sets.join(', ')}
           WHERE tenant_id = $1 AND id = $2
-          RETURNING id, name, gstin, pan, tan, pf_code, esic_code`,
+          RETURNING id, name, gstin, pan, tan, pf_code, esic_code, address`,
         values,
       );
       if (r.rows.length === 0) throw new NotFoundException('legal entity not found');
-      const x = r.rows[0];
-      return {
-        id: x.id, name: x.name, gstin: x.gstin ?? undefined, pan: x.pan ?? undefined,
-        tan: x.tan ?? undefined, pfCode: x.pf_code ?? undefined, esiCode: x.esic_code ?? undefined,
-      };
+      return toLegalEntityDto(r.rows[0]);
     });
   }
 
@@ -354,4 +360,50 @@ export class ReferenceService {
     if (typeof body.fullDayMinutes !== 'number') throw new ValidationError('fullDayMinutes is required');
     if (body.locationId !== undefined && body.locationId !== null && !isUuid(body.locationId)) throw new ValidationError('locationId must be a uuid');
   }
+}
+
+/** Read `address.lines` from the legal_entities jsonb column for API responses. */
+function extractAddressLines(address: unknown): string[] {
+  if (address && typeof address === 'object' && Array.isArray((address as { lines?: unknown }).lines)) {
+    return (address as { lines: unknown[] }).lines
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Accept `addressLines: string[]` (primary API shape) or template-style
+ * `address: { lines: string[] }`. Returns undefined when not supplied.
+ */
+function readAddressLinesInput(body: any): string[] | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const raw = body.addressLines !== undefined
+    ? body.addressLines
+    : (body.address && typeof body.address === 'object' && 'lines' in body.address ? (body.address as { lines?: unknown }).lines : undefined);
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) {
+    throw new ValidationError('addressLines must be an array of strings');
+  }
+  const lines = raw.map((s: string) => s.trim()).filter(Boolean);
+  if (lines.length > 10) throw new ValidationError('addressLines allows at most 10 lines');
+  for (const line of lines) {
+    if (line.length > 200) throw new ValidationError('each address line must be 200 characters or fewer');
+    assertSpreadsheetSafeText(line, 'addressLines');
+  }
+  return lines;
+}
+
+function toLegalEntityDto(x: any) {
+  return {
+    id: x.id,
+    name: x.name,
+    gstin: x.gstin ?? undefined,
+    pan: x.pan ?? undefined,
+    tan: x.tan ?? undefined,
+    pfCode: x.pf_code ?? undefined,
+    esiCode: x.esic_code ?? undefined,
+    addressLines: extractAddressLines(x.address),
+  };
 }
