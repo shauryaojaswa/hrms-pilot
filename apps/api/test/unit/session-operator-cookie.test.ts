@@ -40,7 +40,11 @@ describe('operator bootstrap cookie', () => {
     const value = svc.signOperatorCookie(OP_ID, 'sub-1', exp);
     const [payload, sig] = value.split('.') as [string, string];
 
-    const badSig = `${payload}.${sig.slice(0, -2)}00`;
+    // Flip the FIRST base64url character deterministically (guaranteed to differ from sig).
+    // Replacing only the last 2 chars with '00' was a ~1/4096 flake when sig already ended in '00'.
+    const flippedSig = `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+    expect(flippedSig).not.toBe(sig);
+    const badSig = `${payload}.${flippedSig}`;
     expect(svc.resolveOperatorCookie(`hrms_operator=${badSig}`)).toBeNull();
 
     // Re-encode different payload with old signature -> signature check fails.
