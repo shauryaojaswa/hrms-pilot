@@ -158,7 +158,24 @@ data "aws_iam_policy_document" "api" {
     ]
     resources = [aws_kms_key.s3.arn]
   }
+}
 
+resource "aws_iam_policy" "api" {
+  name        = "${local.name_prefix}-api-task"
+  description = "S3 access for the api container"
+  policy      = data.aws_iam_policy_document.api.json
+}
+
+resource "aws_iam_role_policy_attachment" "api" {
+  role       = aws_iam_role.ecs_task_api.name
+  policy_arn = aws_iam_policy.api.arn
+}
+
+# Company client portal login administration is scoped as an inline policy on
+# the API task role. The OIDC infra deploy role deliberately denies
+# iam:CreatePolicyVersion on managed policies (managed policy history cannot be
+# rewritten from CI), while allowing iam:PutRolePolicy on project-tagged roles.
+data "aws_iam_policy_document" "client_logins" {
   statement {
     sid    = "ManageCompanyClientLogins"
     effect = "Allow"
@@ -175,15 +192,10 @@ data "aws_iam_policy_document" "api" {
   }
 }
 
-resource "aws_iam_policy" "api" {
-  name        = "${local.name_prefix}-api-task"
-  description = "S3 access for the api container"
-  policy      = data.aws_iam_policy_document.api.json
-}
-
-resource "aws_iam_role_policy_attachment" "api" {
-  role       = aws_iam_role.ecs_task_api.name
-  policy_arn = aws_iam_policy.api.arn
+resource "aws_iam_role_policy" "client_logins" {
+  name   = "${local.name_prefix}-api-client-logins"
+  role   = aws_iam_role.ecs_task_api.name
+  policy = data.aws_iam_policy_document.client_logins.json
 }
 
 # ---------------------------------------------------------------------------
