@@ -218,15 +218,25 @@ test('operator creates, copies, resets and disables company client logins; B del
     { userId: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002', password: 'NewResetPass1!x' },
   ]);
 
-  // Disable / Enable flow.
+  // Disable / Enable flow. Wait for the async status update AND list reload to
+  // settle (buttons re-enabled, no loading opacity) before running axe, so a
+  // mid-refresh disabled-opacity button is never audited as a contrast bug.
   await page.getByRole('button', { name: 'Disable login client.hr@sharma.example.com' }).click();
   await expect.poll(() => state.statusBodies.length).toBe(1);
   expect(state.statusBodies[0]).toEqual({ userId: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002', enabled: false });
-  await expect(page.getByRole('button', { name: 'Enable login client.hr@sharma.example.com' })).toBeVisible();
+  const enableButton = page.getByRole('button', { name: 'Enable login client.hr@sharma.example.com' });
+  await expect(enableButton).toBeVisible();
+  await expect(enableButton).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
 
-  await page.getByRole('button', { name: 'Enable login client.hr@sharma.example.com' }).click();
+  await enableButton.click();
   await expect.poll(() => state.statusBodies.length).toBe(2);
   expect(state.statusBodies[1]).toEqual({ userId: 'bbbbbbbb-bbbb-4bbb-8bbb-000000000002', enabled: true });
+  const disableButton = page.getByRole('button', { name: 'Disable login client.hr@sharma.example.com' });
+  await expect(disableButton).toBeVisible();
+  await expect(disableButton).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  await expect(page.getByText('Loading client logins…')).toHaveCount(0);
 
   // Axe-clean with panel, tables and status badges rendered.
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
