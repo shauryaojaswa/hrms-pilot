@@ -47,13 +47,14 @@ const COLUMNS: ColumnSpec[] = [
   { key: 'permanentCity', header: 'City ', colLetter: 'M', label: 'City (permanent)', defaultRequired: false, format: 'Text', example: 'Bengaluru', note: 'Second City column (M) — permanent city. Blank = same as present.' },
   { key: 'permanentState', header: 'State', colLetter: 'N', label: 'State (permanent)', defaultRequired: false, format: 'Text', example: 'Karnataka', note: 'Second State column (N) — permanent state. Blank = same as present.' },
   { key: 'mobile', header: 'Mobile No', colLetter: 'O', label: 'Mobile No', defaultRequired: false, format: 'Digits', example: '9822000001', note: 'Contact phone number.' },
-  { key: 'aadhaar', header: 'Aadhar Card No', colLetter: 'P', label: 'Aadhar Card No', defaultRequired: false, format: '12 digits (optional)', example: '(blank)', note: 'Optional. Validated and encrypted at rest; blank allowed.' },
-  { key: 'pan', header: 'Pan No', colLetter: 'Q', label: 'Pan No', defaultRequired: false, format: 'ABCDE1234F', example: 'QZKAA3101R', note: 'PAN for tax. Encrypted at rest.' },
-  { key: 'bankAccountNumber', header: 'Bank No', colLetter: 'R', label: 'Bank No', defaultRequired: false, format: '6-25 digits', example: '660100000001', note: 'Bank account number. Shown masked afterwards; needs IFSC.' },
-  { key: 'ifsc', header: 'IFSC Code', colLetter: 'S', label: 'IFSC Code', defaultRequired: false, format: '11 characters', example: 'HDFC0001234', note: 'Bank branch IFSC. Validated on import.' },
-  { key: 'uan', header: 'UAN No', colLetter: 'T', label: 'UAN No', defaultRequired: false, format: '12 digits', example: '992000000001', note: 'Universal Account Number for PF. Encrypted at rest.' },
-  { key: 'pfAccountNumber', header: 'PF Account No', colLetter: 'U', label: 'PF Account No', defaultRequired: false, format: '4-32 letters/digits', example: 'PF841001', note: 'PF member account number. Encrypted at rest.' },
-  { key: 'esicNumber', header: 'ESIC N0', colLetter: 'V', label: 'ESIC N0', defaultRequired: false, format: '10 digits', example: '5400100001', note: 'ESIC IP number (10 digits; "No ESIC" treated as blank). Encrypted.' },
+  { key: 'email', header: 'Email', colLetter: 'P', label: 'Email', defaultRequired: true, format: 'name@company.com', example: 'ananya.rao@example.com', note: 'Employee email — saved onto the employee record. Required by default; switch to optional if rows have no email.' },
+  { key: 'aadhaar', header: 'Aadhar Card No', colLetter: 'Q', label: 'Aadhar Card No', defaultRequired: false, format: '12 digits (optional)', example: '(blank)', note: 'Optional. Validated and encrypted at rest; blank allowed.' },
+  { key: 'pan', header: 'Pan No', colLetter: 'R', label: 'Pan No', defaultRequired: false, format: 'ABCDE1234F', example: 'QZKAA3101R', note: 'PAN for tax. Encrypted at rest.' },
+  { key: 'bankAccountNumber', header: 'Bank No', colLetter: 'S', label: 'Bank No', defaultRequired: false, format: '6-25 digits', example: '660100000001', note: 'Bank account number. Shown masked afterwards; needs IFSC.' },
+  { key: 'ifsc', header: 'IFSC Code', colLetter: 'T', label: 'IFSC Code', defaultRequired: false, format: '11 characters', example: 'HDFC0001234', note: 'Bank branch IFSC. Validated on import.' },
+  { key: 'uan', header: 'UAN No', colLetter: 'U', label: 'UAN No', defaultRequired: false, format: '12 digits', example: '992000000001', note: 'Universal Account Number for PF. Encrypted at rest.' },
+  { key: 'pfAccountNumber', header: 'PF Account No', colLetter: 'V', label: 'PF Account No', defaultRequired: false, format: '4-32 letters/digits', example: 'PF841001', note: 'PF member account number. Encrypted at rest.' },
+  { key: 'esicNumber', header: 'ESIC N0', colLetter: 'W', label: 'ESIC N0', defaultRequired: false, format: '10 digits', example: '5400100001', note: 'ESIC IP number (10 digits; "No ESIC" treated as blank). Encrypted.' },
 ];
 
 const DEFAULT_REQUIRED_MAP: Record<string, boolean> = Object.fromEntries(
@@ -250,8 +251,9 @@ export default function EmployeeImportPage() {
         </p>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         <Card
+          className="min-w-0 max-w-full"
           title="1 · File"
           subtitle="Employee Master format (.xlsx) — Emp Code, Emp Name, DOB, DOJ, Project…"
         >
@@ -317,7 +319,7 @@ export default function EmployeeImportPage() {
             accept={`.xlsx,${XLSX_CT}`}
             disabled={uploading}
             prompt="Drop your Employee Master .xlsx here, or click to choose"
-            hint="Exact 22-column Employee Master format. Required choices below are enforced on upload."
+            hint="Employee Master format: 23 columns including Email (original 22-column workbooks still accepted). Required choices below are enforced on upload."
           />
 
           <div className="mt-4">
@@ -359,6 +361,7 @@ export default function EmployeeImportPage() {
         </Card>
 
         <Card
+          className="min-w-0 max-w-full"
           title="2 · Expected columns"
           subtitle={`Select required (compulsory) or optional per column. Now required: ${requiredLabels.join(', ')}.`}
           actions={
@@ -367,6 +370,7 @@ export default function EmployeeImportPage() {
             </Button>
           }
         >
+          <div className="min-w-0 max-w-full overflow-x-auto">
           <Table>
             <THead>
               <TR>
@@ -396,7 +400,7 @@ export default function EmployeeImportPage() {
                         aria-label={`Required setting for ${column.label}`}
                         value={requiredMap[column.key] ? 'required' : 'optional'}
                         options={REQUIRED_OPTIONS}
-                        className="w-28 text-xs"
+                        className="w-32 min-w-[124px] text-xs"
                         onChange={(e) => setColumnRequired(column.key, e.target.value === 'required')}
                       />
                     )}
@@ -407,10 +411,11 @@ export default function EmployeeImportPage() {
               ))}
             </TBody>
           </Table>
+          </div>
           <p className="mt-3 text-xs text-[var(--muted)]">
-            Template downloads as <strong>employee-master-template.xlsx</strong> with the exact 22 headers as a blank template{' '}
+            Template downloads as <strong>employee-master-template.xlsx</strong> with the exact 23 headers (including Email) as a blank template{' '}
             (header row only, no pre-filled employee rows), plus a <strong>Column Guide</strong> sheet showing your current required/optional choices.{' '}
-            Emp Code and Emp Name are fixed required by the database.
+            Original 22-column workbooks without an Email column are still readable. Emp Code and Emp Name are fixed required by the database.
           </p>
         </Card>
       </div>
@@ -443,7 +448,7 @@ export default function EmployeeImportPage() {
           </div>
 
           {warnings.length > 0 ? (
-            <Card title="Notes" subtitle="Rows that imported with non-blocking notes">
+            <Card className="min-w-0 max-w-full" title="Notes" subtitle="Rows that imported with non-blocking notes">
               <ul className="list-disc pl-5 text-xs text-[var(--muted)] space-y-1">
                 {warnings.map((w, i) => <li key={i}>{w}</li>)}
               </ul>
@@ -452,6 +457,7 @@ export default function EmployeeImportPage() {
 
           {fieldSummary.length > 0 ? (
             <Card
+              className="min-w-0 max-w-full"
               title="Field check — why fields passed or were rejected"
               subtitle={
                 problemFields.length > 0
@@ -507,7 +513,7 @@ export default function EmployeeImportPage() {
           ) : null}
 
           {(result.results ?? []).length > 0 ? (
-            <Card title="Row-by-row verification" subtitle="Every row in your file and what the server did with it — cross-check with the Employees page">
+            <Card className="min-w-0 max-w-full" title="Row-by-row verification" subtitle="Every row in your file and what the server did with it — cross-check with the Employees page">
               <Table>
                 <THead>
                   <TR>
@@ -538,7 +544,7 @@ export default function EmployeeImportPage() {
           ) : null}
 
           {errors.length > 0 ? (
-            <Card title="Rejected rows" subtitle="Exact reason per rejected row — fix these cells in Excel and import again (already-imported codes are skipped safely)">
+            <Card className="min-w-0 max-w-full" title="Rejected rows" subtitle="Exact reason per rejected row — fix these cells in Excel and import again (already-imported codes are skipped safely)">
               <Table>
                 <THead>
                   <TR>

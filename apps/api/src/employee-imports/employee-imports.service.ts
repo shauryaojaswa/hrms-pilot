@@ -1505,9 +1505,10 @@ export class EmployeeImportsService {
   }
 
   /**
-   * The Employee Master 22-column template as a real .xlsx workbook:
-   * sheet 1 is a clean blank template with ONLY the exact 22 headers (no sample rows);
-   * sheet 2 documents each column's chosen required/optional state.
+   * The Employee Master 23-column template (original 22 columns plus Email) as
+   * a real .xlsx workbook: sheet 1 is a clean blank template with ONLY the
+   * exact 23 headers (no sample rows); sheet 2 documents each column's chosen
+   * required/optional state. Legacy 22-header workbooks remain readable.
    */
   async masterTemplateWorkbook(requiredFieldsInput?: unknown): Promise<{ filename: string; content: Buffer }> {
     const requiredKeys = new Set(parseRequiredMasterKeys(requiredFieldsInput));

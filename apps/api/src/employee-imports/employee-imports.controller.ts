@@ -100,7 +100,7 @@ export class EmployeeImportsController {
   }
 
   /**
-   * The Employee Master 22-column template (.xlsx) and direct .xlsx import
+   * The Employee Master 23-column template (.xlsx, original 22 columns plus Email) and direct .xlsx import
    * for `/employees/import`. Declared BEFORE `@Get(':id')` so `master-template`
    * is never treated as an import id.
    */
