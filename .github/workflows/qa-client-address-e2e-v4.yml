@@ -1,0 +1,110 @@
+name: temporary live verify client company login and address v4
+
+# TEMPORARY operator E2E workflow. Verifies live on https://hrlance.in:
+#  - master sets company address (UI + API) and assigns client Login ID (email) + password for ONE company;
+#  - client logs in through real Cognito, sees ONLY that company and its address, issues an offer letter
+#    carrying that address, and cannot switch/read/edit the other company or reach master endpoints;
+#  - master reassigns a new password (old session & old password rejected, new works);
+#  - scoped cleanup in an always step closes ONLY temp companies A/B (with foreign-tenant safety abort)
+#    and deletes ONLY the temp client Cognito user, proving pool has only amit@hrlance.in.
+# Always exits 0; verdict in client-address-e2e-artifact-v1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type VERIFY-CLIENT-ADDRESS to run the live E2E and cleanup'
+        type: string
+        required: true
+        default: ''
+      nonce:
+        type: string
+        required: false
+        default: '1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-client-address-e2e-v4
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Live client company login + address E2E and cleanup
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm == 'VERIFY-CLIENT-ADDRESS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: production
+    env:
+      QA_WORKDIR: ${{ github.workspace }}/.qa-cae2e/work
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-cae2e/out
+    steps:
+      - name: Checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright and Chromium
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/qa-deps && cd /tmp/qa-deps
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright || true
+          export NODE_PATH=/tmp/qa-deps/node_modules
+          /tmp/qa-deps/node_modules/.bin/playwright install chromium || /tmp/qa-deps/node_modules/.bin/playwright install --with-deps chromium || true
+          exit 0
+
+      - name: Run live E2E verification (always exits 0)
+        continue-on-error: true
+        env:
+          QA_LOGIN_PASS: ${{ secrets.TEMP_UI_E2E_PASS }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$QA_WORKDIR" "$QA_OUT_DIR"
+          node .qa-cae2e/verify.cjs || true
+          exit 0
+
+      - name: Configure AWS credentials for scoped cleanup
+        if: always()
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Clean up ONLY temp companies A/B and temp client Cognito user (always runs)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          node .qa-cae2e/cleanup.cjs || true
+          exit 0
+
+      - name: Upload E2E evidence and screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-address-e2e-artifact-v4
+          path: |
+            .qa-cae2e/out/report.json
+            .qa-cae2e/out/cleanup.json
+            .qa-cae2e/out/shots/
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Always exit 0
+        if: always()
+        run: exit 0
