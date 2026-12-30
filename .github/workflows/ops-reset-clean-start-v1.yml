@@ -1,0 +1,82 @@
+name: temporary master clean start close and detach all v1
+
+# TEMPORARY one-time master maintenance workflow. Close & detach ALL companies
+# (every tenant CLOSED, all operator access removed, all sessions revoked, last
+# tenant pointers and pending OAuth states cleared) and keep ONLY amit@hrlance.in
+# in the Cognito user pool. Never purges tenant rows. Always exits 0; verdict is
+# in reset-clean-start-artifact-v1/reset-result.json.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type RESET-ALL-COMPANIES to run the clean start close & detach'
+        type: string
+        required: true
+        default: ''
+      nonce:
+        type: string
+        required: false
+        default: '1'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: temp-reset-clean-start-v1
+  cancel-in-progress: false
+
+jobs:
+  reset:
+    name: Close & detach all companies and clean Cognito users (keep amit only)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.confirm == 'RESET-ALL-COMPANIES'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: production
+    env:
+      QA_OUT_DIR: ${{ github.workspace }}/.qa-reset/out
+    steps:
+      - name: Checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure AWS credentials (OIDC, prod infra role)
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Run clean start close & detach (guarded, exits 0; verdict in JSON)
+        if: always()
+        continue-on-error: true
+        env:
+          CONFIRM_RESET: ${{ inputs.confirm }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p "$QA_OUT_DIR"
+          node .qa-reset/reset.cjs || true
+          exit 0
+
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: reset-clean-start-artifact-v1
+          path: .qa-reset/out/reset-result.json
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: Always exit 0
+        if: always()
+        run: exit 0
