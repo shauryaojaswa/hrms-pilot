@@ -126,6 +126,13 @@ export function validateEmployeeForm(
 
   if (!values.fullName.trim()) errors.fullName = 'Full name is required.';
 
+  // Personal contact fields are optional, but a value that is given must be
+  // the right shape. The messages never repeat the value back into the UI.
+  const email = (values.email ?? '').trim();
+  if (email && !EMAIL_RE.test(email)) errors.email = 'Enter a valid email address.';
+  const mobile = (values.mobile ?? '').trim();
+  if (mobile && !PHONE_RE.test(mobile)) errors.mobile = 'Enter a phone number, e.g. +91 98765 43210.';
+
   if (values.dateOfBirth) {
     if (!isDateString(values.dateOfBirth)) errors.dateOfBirth = 'Use a real date in YYYY-MM-DD format.';
     else if (values.dateOfBirth > todayIso()) errors.dateOfBirth = 'Date of birth cannot be in the future.';

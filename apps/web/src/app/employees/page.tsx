@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
@@ -13,13 +13,12 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { Table, TBody, THead } from '@/components/ui/Table';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { api } from '@/lib/api';
-import { formatDate, rupeesWhole } from '@/lib/format';
+import { formatDate } from '@/lib/format';
 import { errorMessage } from './_components/errors';
 import { STATUS_OPTIONS } from './_components/options';
 import type {
   Employee,
   ListResponse,
-  SalaryVersion,
   WorkLocation,
 } from './_components/types';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -88,12 +87,6 @@ export default function EmployeesPage() {
 
   const [locations, setLocations] = useState<WorkLocation[]>([]);
 
-  // CTC is not on the Employee shape, so it comes from each row's latest
-  // salary version. Cached per employee id to avoid refetching on re-render.
-  const [ctcById, setCtcById] = useState<Record<string, string | null>>({});
-  const requestedCtc = useRef<Set<string>>(new Set());
-  const inflightCtc = useRef<Set<string>>(new Set());
-
   useEffect(() => {
     setDensity(readDensity());
   }, []);
@@ -133,15 +126,6 @@ export default function EmployeesPage() {
       .then((res) => {
         if (cancelled) return;
         setData(res);
-        // The list response carries the current CTC, so a page of employees is
-        // one request — not one request per row.
-        const seeded: Record<string, string | null> = {};
-        for (const employee of res.items ?? []) {
-          if (employee.ctcPaise !== undefined) seeded[employee.id] = employee.ctcPaise;
-        }
-        if (Object.keys(seeded).length > 0) {
-          setCtcById((prev) => ({ ...seeded, ...prev }));
-        }
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(errorMessage(err, 'Could not load employees.'));
@@ -154,38 +138,6 @@ export default function EmployeesPage() {
       cancelled = true;
     };
   }, [debouncedSearch, status, locationId, page, reloadTick]);
-
-  useEffect(() => {
-    if (!data) return;
-    // Only rows whose CTC the API did not supply need a lookup of their own.
-    const ids = data.items
-      .filter((employee) => employee.ctcPaise === undefined)
-      .map((employee) => employee.id)
-      .filter((id) => !requestedCtc.current.has(id) && !inflightCtc.current.has(id));
-    if (ids.length === 0) return;
-    for (const id of ids) inflightCtc.current.add(id);
-
-    const queue = [...ids];
-    const worker = async () => {
-      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-        try {
-          const res = await api.get<{ items: SalaryVersion[] }>(
-            `/v1/employees/${id}/salary-versions`,
-          );
-          const latest = res.items?.[0];
-          requestedCtc.current.add(id);
-          setCtcById((prev) => ({ ...prev, [id]: latest?.ctcPaise ?? null }));
-        } catch {
-          requestedCtc.current.add(id);
-          setCtcById((prev) => ({ ...prev, [id]: null }));
-        } finally {
-          inflightCtc.current.delete(id);
-        }
-      }
-    };
-    // Keep the extra lookups light: at most 4 in flight.
-    void Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
-  }, [data]);
 
   const locationName = (id: string | null | undefined) => locations.find((l) => l.id === id)?.name;
   const hasFilters = Boolean(search.trim() || status || locationId);
@@ -336,6 +288,7 @@ export default function EmployeesPage() {
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Button
               variant="secondary"
+              className="min-h-[44px]"
               onClick={() => void activateAllDrafts()}
               loading={bulkBusy}
               disabled={draftCount === null || draftCount === 0}
@@ -344,16 +297,23 @@ export default function EmployeesPage() {
             </Button>
             <Button
               variant="secondary"
+              className="min-h-[44px]"
               onClick={toggleDensity}
               aria-pressed={density === 'compact'}
               title={density === 'compact' ? 'Switch to comfortable density' : 'Switch to compact density'}
             >
               {density === 'compact' ? 'Comfortable view' : 'Compact view'}
             </Button>
-            <Button variant="secondary" onClick={() => router.push('/employees/import')}>
+            <Button
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => router.push('/employees/import')}
+            >
               Import
             </Button>
-            <Button onClick={() => router.push('/employees/new')}>Add employee</Button>
+            <Button className="min-h-[44px]" onClick={() => router.push('/employees/new')}>
+              Add employee
+            </Button>
           </div>
         }
       />
@@ -403,11 +363,14 @@ export default function EmployeesPage() {
         <ErrorBanner message={error} onRetry={() => setReloadTick((tick) => tick + 1)} />
       )}
 
-      <Card className="md:hidden">
+      <Card className="md:hidden" density={density === 'compact' ? 'compact' : 'default'} data-density={density}>
         {loading ? (
-          <div className="space-y-3">
+          <div className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={`mobile-skeleton-${index}`} className="rounded-lg border border-[var(--border)] p-3">
+              <div
+                key={`mobile-skeleton-${index}`}
+                className={`rounded-lg border border-[var(--border)] ${density === 'compact' ? 'p-1.5' : 'p-3'}`}
+              >
                 <Skeleton className="h-4 w-40" />
                 <Skeleton className="mt-2 h-3 w-24" />
               </div>
@@ -434,51 +397,45 @@ export default function EmployeesPage() {
             }
           />
         ) : (
-          <ul className="space-y-3">
-            {items.map((employee) => {
-              const ctc = ctcById[employee.id];
-              return (
-                <li key={employee.id}>
-                  <button
-                    type="button"
-                    className="w-full rounded-lg border border-[var(--border)] p-3 text-left hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                    onClick={() => router.push(`/employees/${employee.id}`)}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <Avatar name={employee.fullName} />
-                        <div className="min-w-0">
-                          <div className="truncate font-medium">{employee.fullName}</div>
-                          <div className="mono text-xs text-[var(--muted)]">{employee.employeeCode}</div>
-                        </div>
+          <ul className={density === 'compact' ? 'space-y-1.5' : 'space-y-3'}>
+            {items.map((employee) => (
+              <li key={employee.id}>
+                <button
+                  type="button"
+                  data-density={density}
+                  className={`mobile-employee-card w-full rounded-lg border border-[var(--border)] text-left hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+                    density === 'compact' ? 'p-1.5' : 'p-3'
+                  }`}
+                  onClick={() => router.push(`/employees/${employee.id}`)}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Avatar name={employee.fullName} />
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{employee.fullName}</div>
+                        <div className="mono text-xs text-[var(--muted)]">{employee.employeeCode}</div>
                       </div>
-                      <StatusBadge status={employee.status} />
                     </div>
-                    <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <dt className="text-[var(--muted)]">Joined</dt>
-                        <dd>{formatDate(employee.dateOfJoining)}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[var(--muted)]">Annual CTC</dt>
-                        <dd className="mono">
-                          {ctc === undefined ? 'Loading…' : ctc === null ? '—' : rupeesWhole(ctc)}
-                        </dd>
-                      </div>
-                      <div className="col-span-2">
-                        <dt className="text-[var(--muted)]">Location</dt>
-                        <dd>{locationName(employee.locationId) ?? '—'}</dd>
-                      </div>
-                    </dl>
-                  </button>
-                </li>
-              );
-            })}
+                    <StatusBadge status={employee.status} />
+                  </div>
+                  <dl className={`grid grid-cols-2 text-xs ${density === 'compact' ? 'mt-1.5 gap-1' : 'mt-3 gap-2'}`}>
+                    <div>
+                      <dt className="text-[var(--muted)]">Joined</dt>
+                      <dd>{formatDate(employee.dateOfJoining)}</dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[var(--muted)]">Location</dt>
+                      <dd className="truncate">{locationName(employee.locationId) ?? '—'}</dd>
+                    </div>
+                  </dl>
+                </button>
+              </li>
+            ))}
           </ul>
         )}
       </Card>
 
-      <Card className="hidden md:block">
+      <Card className="hidden md:block" density={density === 'compact' ? 'compact' : 'default'} data-density={density}>
         <Table density={density}>
           <THead>
             <tr>
@@ -487,7 +444,6 @@ export default function EmployeesPage() {
               <th className="hidden lg:table-cell">Joining</th>
               <th className="hidden lg:table-cell">Location</th>
               <th>Status</th>
-              <th className="text-right">Annual CTC</th>
             </tr>
           </THead>
           <TBody>
@@ -499,13 +455,12 @@ export default function EmployeesPage() {
                   <td className="hidden lg:table-cell"><Skeleton className="h-3 w-20" /></td>
                   <td className="hidden lg:table-cell"><Skeleton className="h-3 w-24" /></td>
                   <td><Skeleton className="h-5 w-16" /></td>
-                  <td><Skeleton className="ml-auto h-3 w-20" /></td>
                 </tr>
               ))}
 
             {!loading && items.length === 0 && (
               <tr>
-                <td colSpan={6}>
+                <td colSpan={5}>
                   <EmptyState
                     title={hasFilters ? 'No employees match' : 'No employees yet'}
                     description={
@@ -530,42 +485,30 @@ export default function EmployeesPage() {
             )}
 
             {!loading &&
-              items.map((employee) => {
-                const ctc = ctcById[employee.id];
-                return (
-                  <tr
-                    key={employee.id}
-                    className="cursor-pointer hover:bg-[var(--background)]"
-                    onClick={() => router.push(`/employees/${employee.id}`)}
-                  >
-                    <td>
-                      <div className="flex items-center gap-3">
-                        <Avatar name={employee.fullName} />
-                        <Link
-                          href={`/employees/${employee.id}`}
-                          onClick={(event) => event.stopPropagation()}
-                          className="font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-                        >
-                          {employee.fullName}
-                        </Link>
-                      </div>
-                    </td>
-                    <td className="mono text-xs">{employee.employeeCode}</td>
-                    <td className="hidden lg:table-cell">{formatDate(employee.dateOfJoining)}</td>
-                    <td className="hidden lg:table-cell">{locationName(employee.locationId) ?? '—'}</td>
-                    <td><StatusBadge status={employee.status} /></td>
-                    <td className="text-right mono">
-                      {ctc === undefined ? (
-                        <Skeleton className="ml-auto h-3 w-20" />
-                      ) : ctc === null ? (
-                        <span className="text-[var(--muted)]">—</span>
-                      ) : (
-                        rupeesWhole(ctc)
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              items.map((employee) => (
+                <tr
+                  key={employee.id}
+                  className="cursor-pointer hover:bg-[var(--background)]"
+                  onClick={() => router.push(`/employees/${employee.id}`)}
+                >
+                  <td>
+                    <div className="flex items-center gap-3">
+                      <Avatar name={employee.fullName} />
+                      <Link
+                        href={`/employees/${employee.id}`}
+                        onClick={(event) => event.stopPropagation()}
+                        className="font-medium text-[var(--accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                      >
+                        {employee.fullName}
+                      </Link>
+                    </div>
+                  </td>
+                  <td className="mono text-xs">{employee.employeeCode}</td>
+                  <td className="hidden lg:table-cell">{formatDate(employee.dateOfJoining)}</td>
+                  <td className="hidden lg:table-cell">{locationName(employee.locationId) ?? '—'}</td>
+                  <td><StatusBadge status={employee.status} /></td>
+                </tr>
+              ))}
           </TBody>
         </Table>
       </Card>

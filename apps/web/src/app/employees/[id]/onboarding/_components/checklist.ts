@@ -310,12 +310,17 @@ export interface ChecklistLetter {
  * row says which of the two it is. An acceptance is not a digital signature,
  * and the row says that too.
  */
-export function letterRow(letters: ChecklistLetter[]): ChecklistRow {
+export function letterRow(
+  letters: ChecklistLetter[],
+  resolveHref?: string,
+  action = 'Open Offer Letter tab',
+): ChecklistRow {
   const base = {
     key: 'offer-letter',
     section: 'Offer letter',
     item: 'Offer letter',
     owner: 'HR',
+    ...(resolveHref ? { href: resolveHref, action } : {}),
   };
   const letter = letters[0] ?? null;
   if (!letter) {

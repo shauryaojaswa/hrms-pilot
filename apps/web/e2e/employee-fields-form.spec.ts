@@ -282,7 +282,7 @@ test('a retired field is hidden, can be shown, and its value can be cleared', as
   expect(patch.ok(), await patch.text()).toBeTruthy();
 
   await page.goto(`/employees/${created.id}`);
-  await expect(page.getByRole('heading', { name: 'Employee fields' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Additional company fields' })).toBeVisible();
   await expect(page.getByText('Outlet name')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Show retired fields' }).click();

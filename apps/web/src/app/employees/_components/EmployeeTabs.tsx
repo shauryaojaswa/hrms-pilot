@@ -3,13 +3,11 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-const TABS = [
+export const EMPLOYEE_TABS = [
   { label: 'Overview', suffix: '' },
   { label: 'Salary', suffix: '/salary' },
-  { label: 'TDS', suffix: '/tds' },
+  { label: 'Offer Letter', suffix: '/offer-letter' },
   { label: 'Documents', suffix: '/documents' },
-  { label: 'Onboarding', suffix: '/onboarding' },
-  { label: 'Loans', suffix: '/loans' },
 ] as const;
 
 export function EmployeeTabs({ employeeId }: { employeeId: string }) {
@@ -17,7 +15,7 @@ export function EmployeeTabs({ employeeId }: { employeeId: string }) {
   return (
     <nav aria-label="Employee sections" className="border-b border-[var(--border)]">
       <ul className="flex flex-wrap gap-1">
-        {TABS.map((tab) => {
+        {EMPLOYEE_TABS.map((tab) => {
           const href = `/employees/${employeeId}${tab.suffix}`;
           const active = pathname === href;
           return (
@@ -25,7 +23,7 @@ export function EmployeeTabs({ employeeId }: { employeeId: string }) {
               <Link
                 href={href}
                 aria-current={active ? 'page' : undefined}
-                className={`inline-flex border-b-2 px-3 py-2 text-sm font-medium transition ${
+                className={`inline-flex min-h-[44px] items-center border-b-2 px-3 py-2 text-sm font-medium transition ${
                   active
                     ? 'border-[var(--accent)] text-[var(--accent)]'
                     : 'border-transparent text-[var(--muted)] hover:text-[var(--text)]'
@@ -38,7 +36,7 @@ export function EmployeeTabs({ employeeId }: { employeeId: string }) {
         })}
       </ul>
       <p className="sr-only">
-        Tabs shown only for sections that exist in this product (Overview, Salary, TDS, Documents, Loans).
+        Tabs shown only for sections that exist in this product (Overview, Salary, Offer Letter, Documents).
       </p>
     </nav>
   );

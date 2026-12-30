@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -11,23 +11,20 @@ import { useApi } from '@/hooks/useApi';
 import { useToast } from '@/hooks/useToast';
 import { api } from '@/lib/api';
 import { formatDate } from '@/lib/format';
-import { BankAccounts } from '../_components/BankAccounts';
 import { EmployeeFieldsCard } from '../_components/EmployeeFieldsCard';
 import { EmployeeForm } from '../_components/EmployeeForm';
 import { EmployeeTabs } from '../_components/EmployeeTabs';
+import {
+  coreDetailRows,
+  extraSystemRows,
+  type DetailRow,
+} from '../_components/employee-details';
 import { useFieldDefinitions } from '../_components/fields';
 import { errorMessage } from '../_components/errors';
 import { useReferenceData } from '../_components/reference';
 import type { Employee, FieldDefinition, StatutoryFlags } from '../_components/types';
-import { KeyValue, PageHeader, StatusBadge } from '../_components/ui';
+import { PageHeader, StatusBadge } from '../_components/ui';
 import { titleCase } from '../_components/options';
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return (parts[0]![0] + parts[parts.length - 1]![0]).toUpperCase();
-}
 
 function flagRows(flags: StatutoryFlags): { label: string; value: string }[] {
   const rows: { label: string; value: string }[] = [];
@@ -53,6 +50,25 @@ function flagRows(flags: StatutoryFlags): { label: string; value: string }[] {
   return rows;
 }
 
+/** One value in a detail grid: a label once, and the value beneath it. */
+function DetailRowView({ row, children }: { row: DetailRow; children?: ReactNode }) {
+  return (
+    <div key={row.key} className="min-w-0">
+      <dt className="text-xs text-[var(--muted)]">
+        {row.label}
+        {row.retired && (
+          <span className="ml-2 rounded bg-[var(--warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning-text)]">
+            Retired
+          </span>
+        )}
+      </dt>
+      <dd className={`min-w-0 break-words text-sm ${row.mono ? 'mono' : ''}`}>
+        {children ?? row.value}
+      </dd>
+    </div>
+  );
+}
+
 export default function EmployeeDetailPage() {
   const params = useParams<{ id: string }>();
   const id = params?.id ?? '';
@@ -75,6 +91,7 @@ export default function EmployeeDetailPage() {
   useEffect(() => {
     setOverride(null);
     setEditing(false);
+    setShowRetired(false);
   }, [id]);
 
   const current = override ?? employee.data;
@@ -83,10 +100,26 @@ export default function EmployeeDetailPage() {
   const departmentName = references.departments.find((d) => d.id === current?.departmentId)?.name;
   const designationName = references.designations.find((d) => d.id === current?.designationId)?.name;
   // Manager/entity are shown only when the API provides them on the record.
-  const managerName = (current as (Employee & { managerName?: string; manager?: { fullName?: string } }) | null)?.managerName
-    ?? (current as (Employee & { manager?: { fullName?: string } }) | null)?.manager?.fullName;
-  const entityLabel = (current as (Employee & { entityName?: string; legalEntityName?: string }) | null)?.entityName
-    ?? (current as (Employee & { legalEntityName?: string }) | null)?.legalEntityName;
+  const managerName =
+    (current as (Employee & { managerName?: string; manager?: { fullName?: string } }) | null)?.managerName ??
+    (current as (Employee & { manager?: { fullName?: string } }) | null)?.manager?.fullName;
+  const entityLabel =
+    (current as (Employee & { entityName?: string; legalEntityName?: string }) | null)?.entityName ??
+    (current as (Employee & { legalEntityName?: string }) | null)?.legalEntityName;
+
+  const detailRows = current
+    ? coreDetailRows(current, {
+        locationName,
+        departmentName,
+        designationName,
+        managerName: managerName || undefined,
+        entityLabel: entityLabel || undefined,
+      })
+    : [];
+  const otherRows = current
+    ? extraSystemRows(current, fields.definitions, { showRetired, locationName })
+    : [];
+  const hasRetired = fields.definitions.some((definition) => !definition.active);
 
   const clearRetiredValue = async () => {
     if (!clearTarget || !id) return;
@@ -130,43 +163,6 @@ export default function EmployeeDetailPage() {
         }
       />
 
-      {current && (
-        <Card>
-          <div className="flex flex-wrap items-start gap-4">
-            <span
-              aria-hidden="true"
-              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--info-bg)] text-sm font-semibold text-[var(--info-text)]"
-            >
-              {initials(current.fullName)}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold">{current.fullName}</h2>
-                <StatusBadge status={current.status} />
-              </div>
-              <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <dt className="text-[var(--muted)]">Code</dt>
-                  <dd className="mono">{current.employeeCode}</dd>
-                </div>
-                <div>
-                  <dt className="text-[var(--muted)]">Manager</dt>
-                  <dd>{managerName ?? 'Not recorded'}</dd>
-                </div>
-                <div>
-                  <dt className="text-[var(--muted)]">Entity</dt>
-                  <dd>{entityLabel ?? 'Not recorded'}</dd>
-                </div>
-                <div>
-                  <dt className="text-[var(--muted)]">Location</dt>
-                  <dd>{locationName ?? current.locationId ?? '—'}</dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-        </Card>
-      )}
-
       {id ? <EmployeeTabs employeeId={id} /> : null}
 
       {employee.loading && !current && (
@@ -180,35 +176,34 @@ export default function EmployeeDetailPage() {
         </Card>
       )}
 
-      {employee.error && (
-        <ErrorBanner message={employee.error} onRetry={employee.refetch} />
-      )}
+      {employee.error && <ErrorBanner message={employee.error} onRetry={employee.refetch} />}
 
       {current && (
         <>
-          <Card title="Profile" subtitle="Employee master data">
+          <Card title="Employee details" subtitle="Master data for this employee">
             <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <KeyValue label="Employee code">
-                <span className="mono">{current.employeeCode}</span>
-              </KeyValue>
-              <KeyValue label="Status">
-                <StatusBadge status={current.status} />
-              </KeyValue>
-              <KeyValue label="Gender">{current.gender ? titleCase(current.gender) : 'Not recorded'}</KeyValue>
-              <KeyValue label="Date of birth">{formatDate(current.dateOfBirth)}</KeyValue>
-              <KeyValue label="Date of joining">{formatDate(current.dateOfJoining)}</KeyValue>
-              <KeyValue label="Date of exit">
-                {current.dateOfExit ? formatDate(current.dateOfExit) : '-'}
-              </KeyValue>
-              <KeyValue label="Notice period">
-                {current.noticePeriodDays === undefined || current.noticePeriodDays === null
-                  ? '-'
-                  : `${current.noticePeriodDays} days`}
-              </KeyValue>
-              <KeyValue label="Location">{locationName ?? current.locationId ?? 'Not recorded'}</KeyValue>
-              <KeyValue label="Department">{departmentName ?? current.departmentId ?? '—'}</KeyValue>
-              <KeyValue label="Designation">{designationName ?? current.designationId ?? '—'}</KeyValue>
+              {detailRows.map((row) => (
+                <DetailRowView key={row.key} row={row}>
+                  {row.key === 'status' ? <StatusBadge status={current.status} /> : undefined}
+                </DetailRowView>
+              ))}
             </dl>
+
+            {otherRows.length > 0 && (
+              <section aria-labelledby="other-recorded-details" className="mt-5 border-t border-[var(--border)] pt-4">
+                <h3
+                  id="other-recorded-details"
+                  className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]"
+                >
+                  Other recorded details
+                </h3>
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {otherRows.map((row) => (
+                    <DetailRowView key={row.key} row={row} />
+                  ))}
+                </dl>
+              </section>
+            )}
           </Card>
 
           <Card title="Statutory flags" subtitle="Used by PF, ESI, PT, LWF, gratuity and bonus">
@@ -217,36 +212,44 @@ export default function EmployeeDetailPage() {
             ) : (
               <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {flags.map((row) => (
-                  <KeyValue key={row.label} label={row.label}>
-                    {row.value}
-                  </KeyValue>
+                  <div key={row.label} className="min-w-0">
+                    <dt className="text-xs text-[var(--muted)]">{row.label}</dt>
+                    <dd className="truncate text-sm">{row.value}</dd>
+                  </div>
                 ))}
               </dl>
             )}
           </Card>
 
-          <Card>
-            <BankAccounts
-              employeeId={current.id}
-              accounts={current.bankAccounts ?? []}
-              onChanged={() => {
-                setOverride(null);
-                employee.refetch();
-              }}
-            />
-          </Card>
-
-          <Card>
+          <Card
+            title="Additional company fields"
+            subtitle="Fields your company defined that are not part of the standard employee details above"
+            actions={
+              hasRetired ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setOverride(null);
+                    setShowRetired((value) => !value);
+                  }}
+                  aria-pressed={showRetired}
+                >
+                  {showRetired ? 'Hide retired fields' : 'Show retired fields'}
+                </Button>
+              ) : null
+            }
+          >
+            {fields.error && (
+              <p className="text-sm text-[var(--muted)]" role="status">
+                {fields.error}
+              </p>
+            )}
             <EmployeeFieldsCard
               employee={current}
               definitions={fields.definitions}
               showRetired={showRetired}
-              onToggleRetired={() => {
-                setOverride(null);
-                setShowRetired((value) => !value);
-              }}
               onClearRetired={setClearTarget}
-              locationName={locationName}
             />
           </Card>
 
@@ -290,4 +293,3 @@ export default function EmployeeDetailPage() {
     </div>
   );
 }
-
