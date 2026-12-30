@@ -704,7 +704,7 @@ test.describe('multi-company gate', () => {
     }
     await expect(page.getByText('Current company')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Add a company' })).toBeVisible();
-    await expect(page.getByLabel('Company name')).toBeVisible();
+    await expect(page.locator('#field-company-name')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Create company' })).toBeVisible();
   });
 

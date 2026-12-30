@@ -189,7 +189,7 @@ test.describe('Redesigned /companies operator screen', () => {
     await expect(page.getByText('Select at least one state or union territory.')).toBeVisible();
     expect(state.createCalls).toHaveLength(0);
 
-    await page.getByLabel('Company name').fill('Acme Staging UI Test Pvt Ltd');
+    await page.locator('#field-company-name').fill('Acme Staging UI Test Pvt Ltd');
 
     // Pick Maharashtra by name via filter, add Karnataka, remove Maharashtra via chip
     const filterInput = page.getByLabel('Filter states by name or code');

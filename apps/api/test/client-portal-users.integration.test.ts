@@ -1,9 +1,10 @@
 /**
  * DB integration tests for company-scoped client portal logins on a real
- * Postgres 17 instance (scratch cluster on port 55452 ONLY — refuses any other
- * port so native 5432 can never be touched), real AppModule Nest DI, real
- * RLS-scoped DatabaseService.withTenant transactions and a stateful fake
- * Cognito behind the `invoke` transport seam (no AWS calls).
+ * Postgres 17 instance (DATABASE_URL / APP_DATABASE_URL, e.g. CI Postgres 17 or
+ * a local scratch cluster), real AppModule Nest DI, real RLS-scoped
+ * DatabaseService.withTenant transactions and a stateful fake Cognito behind
+ * the `invoke` transport seam (no AWS calls). Provisions only its own tenants
+ * and operators and purges every one of them in afterAll.
  *
  * Proves:
  *   - Nest DI resolves ClientPortalUsersService and PlatformService;
@@ -39,15 +40,9 @@ import { CognitoAdminError } from '../src/auth/cognito-admin-client.js';
 import { contextFromClaims } from '../src/auth/tenant-claims.js';
 
 const OWNER_URL =
-  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@127.0.0.1:55452/hrms';
+  process.env.DATABASE_URL ?? 'postgres://postgres:hrms_dev_only@localhost:55432/hrms';
 const APP_URL =
-  process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@127.0.0.1:55452/hrms';
-
-if (!OWNER_URL.includes(':55452/') || !APP_URL.includes(':55452/')) {
-  throw new Error(
-    'client-portal-users.integration.test.ts only runs against scratch Postgres on port 55452',
-  );
-}
+  process.env.APP_DATABASE_URL ?? 'postgres://hrms_app:hrms_app_dev_only@localhost:55432/hrms';
 
 process.env.DATABASE_URL = OWNER_URL;
 process.env.APP_DATABASE_URL = APP_URL;
@@ -55,7 +50,7 @@ process.env.HRMS_IDENTIFIER_ENCRYPTION_KEY = createHash('sha256')
   .update('client-portal-integration-test-identifier-key-seed')
   .digest('hex');
 process.env.COGNITO_USER_POOL_ID = 'ap-south-1_TestPool1';
-delete process.env.AUTH_MODE; // dev mode locally -> x-operator-sub exercises requireOperator
+process.env.AUTH_MODE = 'dev'; // x-operator-sub exercises requireOperator
 
 const POOL_ID = 'ap-south-1_TestPool1';
 const VALID_PASSWORD = ['Client', 'Secret', '123', '!'].join('');

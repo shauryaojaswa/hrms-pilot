@@ -149,14 +149,18 @@ async function mount(page: Page): Promise<MockPortalState> {
   return state;
 }
 
-test('operator creates, copies, resets and disables company client logins; B delete stays intact', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost:3311' });
+test('operator creates, copies, resets and disables company client logins; B delete stays intact', async ({ page, context, baseURL }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
+    origin: baseURL ?? 'http://localhost:3001',
+  });
   const state = await mount(page);
   await page.goto('/companies');
 
   await expect(page.getByRole('heading', { name: 'Companies', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Your companies' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Delete company Sharma Textiles Pvt Ltd' })).toBeVisible();
+  await expect(
+    page.locator(`button[aria-label="Delete company"][data-tenant-id="${CURRENT_ID}"]:visible`),
+  ).toBeVisible();
 
   const table = page.locator('table').first();
   await expect(table.getByRole('button', { name: 'Switch to', exact: true })).toHaveCount(1);
