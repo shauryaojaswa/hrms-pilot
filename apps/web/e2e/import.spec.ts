@@ -63,9 +63,21 @@ test('import employees from Employee Master xlsx with page required toggle', asy
   await expect(page.getByText(/missing required: Pan No/).first()).toBeVisible();
 
   // 2. Switch Pan No to optional on the SAME page and import again: the blank-PAN row now imports.
+  // Wait for the actual second import HTTP response AND rendered result before navigating to
+  // /employees. Checking only that the old error text disappeared was racy: the page clears
+  // `result` the moment the new upload starts, so navigation could cancel the in-flight import.
   await page.getByLabel('Required setting for Pan No').selectOption('optional');
+  const secondImportP = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url().includes('/v1/employee-imports/master-xlsx'),
+    { timeout: 60_000 },
+  );
   await page.getByRole('button', { name: 'Import file', exact: true }).click();
-  await expect(page.getByText(/missing required: Pan No/)).toHaveCount(0, { timeout: 30_000 });
+  const secondImport = await secondImportP;
+  expect(secondImport.status()).toBeLessThan(300);
+  const secondBody = (await secondImport.json()) as { imported?: { employees?: number } };
+  expect(Number(secondBody.imported?.employees ?? 0)).toBe(1);
+  await expect(page.getByText(/UPLOADED & IMPORTED SUCCESSFULLY/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/missing required: Pan No/)).toHaveCount(0);
 
   await page.goto('/employees');
   await expect(page.getByText(codeA, { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 20_000 });
