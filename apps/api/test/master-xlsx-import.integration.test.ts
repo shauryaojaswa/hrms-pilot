@@ -33,7 +33,21 @@ function xlsxBody(rows: Array<Record<string, string | null>>): Promise<Buffer> {
   return writeXlsxFile([header, ...body], { sheet: 'Employee Master' }).toBuffer() as Promise<Buffer>;
 }
 
-function row(code: string, pan: string | null, uan: string | null, name: string) {
+function legacyXlsxBody(rows: Array<Record<string, string | null>>): Promise<Buffer> {
+  const columns = MASTER_TEMPLATE_COLUMNS.filter((c) => c.key !== 'email');
+  const header = columns.map((c) => c.header);
+  const body = rows.map((r) => columns.map((c) => r[c.key] ?? null));
+  return writeXlsxFile([header, ...body], { sheet: 'Employee Master' }).toBuffer() as Promise<Buffer>;
+}
+
+async function getEmployee(id: string): Promise<{ status: number; json: any }> {
+  const res = await fetch(`${baseUrl}/v1/employees/${id}`, {
+    headers: { 'x-tenant-id': tenantA, 'x-user-id': userA, 'x-roles': 'hr.view' },
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+
+function row(code: string, pan: string | null, uan: string | null, name: string, email: string | null = `${code.toLowerCase()}@example.com`) {
   return {
     employeeCode: code,
     fullName: name,
@@ -45,6 +59,7 @@ function row(code: string, pan: string | null, uan: string | null, name: string)
     city: 'Bengaluru',
     state: 'KA',
     mobile: '9822000011',
+    email,
     pan,
     bankAccountNumber: '66010000077',
     ifsc: 'HDFC0001234',
@@ -149,6 +164,91 @@ describe('Employee Master .xlsx import and field summary', () => {
     const r3 = await postXlsx(`/v1/employee-imports/master-xlsx?requiredFields=${encodeURIComponent(JSON.stringify(['employeeCode', 'fullName']))}`, buf);
     expect(r3.json.imported.employees).toBe(1);
     expect(r3.json.errors).toHaveLength(0);
+  }, 120_000);
+
+  it('requires Email by default on the full template (including legacy rows missing Email), rejects invalid formats PII-safely, and persists normalized email', async () => {
+    // No requiredFields parameter -> defaults include Email.
+    const buf = await xlsxBody([
+      row('EML001', PAN_A, UAN_A, 'Missing Email Person', null),
+      row('EML002', PAN_B, UAN_B, 'Valid Email Person', '  Riya.Sharma@Example.COM  '),
+      row('EML003', null, null, 'Invalid Email Person', 'private.leak@invalid'),
+      row('EML004', null, null, 'Secret Invalid Person', 'LEAKME-not-an-email'),
+    ]);
+    const r = await postXlsx('/v1/employee-imports/master-xlsx', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(1);
+    expect(r.json.errors).toHaveLength(3);
+
+    const missingErr = r.json.errors.find((e: { row: number }) => e.row === 2);
+    expect(missingErr.message).toMatch(/missing required:.*Email/);
+    const invalidErr1 = r.json.errors.find((e: { row: number }) => e.row === 4);
+    const invalidErr2 = r.json.errors.find((e: { row: number }) => e.row === 5);
+    expect(invalidErr1.message).toMatch(/Email/);
+    expect(invalidErr2.message).toMatch(/Email/);
+
+    // PII rule: error messages name the field label, never the cell value.
+    const allErrorText = r.json.errors.map((e: { message: string }) => e.message).join('\n');
+    for (const leaked of ['private.leak@invalid', 'leak@invalid', 'LEAKME-not-an-email', 'Riya.Sharma@Example.COM']) {
+      expect(allErrorText).not.toContain(leaked);
+    }
+
+    const emailField = r.json.fieldSummary.find((f: { key: string }) => f.key === 'email');
+    expect(emailField).toMatchObject({ key: 'email', header: 'Email', colLetter: 'P', required: true, inFile: true, invalid: 2 });
+    expect(r.json.results.filter((x: { outcome: string }) => x.outcome === 'CREATED')).toHaveLength(1);
+
+    // Persisted normalized email in DB and returned on employee readback.
+    const dbEmp = await owner.query(`SELECT id, email FROM employees WHERE tenant_id = $1 AND employee_code = 'EML002'`, [tenantA]);
+    expect(dbEmp.rows).toHaveLength(1);
+    expect(dbEmp.rows[0].email).toBe('riya.sharma@example.com');
+    const read = await getEmployee(dbEmp.rows[0].id);
+    expect(read.status).toBe(200);
+    expect(read.json.email).toBe('riya.sharma@example.com');
+
+    // Blank email rows were never created.
+    const blocked = await owner.query(`SELECT employee_code FROM employees WHERE tenant_id = $1 AND employee_code IN ('EML001','EML003','EML004')`, [tenantA]);
+    expect(blocked.rows).toHaveLength(0);
+  }, 120_000);
+
+  it('accepts blank Email when optional, and parses legacy 22-header workbooks only when Email is optional', async () => {
+    // 23-column workbook, Email marked optional -> blank email allowed and saved as null.
+    const blankEmailBuf = await xlsxBody([row('OPT001', null, null, 'Optional Blank Email', null)]);
+    const optional = await postXlsx(
+      `/v1/employee-imports/master-xlsx?requiredFields=${encodeURIComponent(JSON.stringify(['employeeCode', 'fullName', 'dateOfJoining']))}`,
+      blankEmailBuf,
+    );
+    expect(optional.status).toBe(201);
+    expect(optional.json.imported.employees).toBe(1);
+    expect(optional.json.errors).toHaveLength(0);
+    const optionalEmp = await owner.query(`SELECT id, email FROM employees WHERE tenant_id = $1 AND employee_code = 'OPT001'`, [tenantA]);
+    expect(optionalEmp.rows[0].email).toBeNull();
+
+    // Legacy 22-column workbook without an Email column: rejected when Email required...
+    const legacyBuf = await legacyXlsxBody([
+      row('LEG001', null, null, 'Legacy Required Person'),
+      row('LEG002', null, null, 'Legacy Optional Person'),
+    ]);
+    const legacyRequired = await postXlsx('/v1/employee-imports/master-xlsx', legacyBuf);
+    expect(legacyRequired.status).toBe(201);
+    expect(legacyRequired.json.imported.employees).toBe(0);
+    expect(legacyRequired.json.errors).toHaveLength(2);
+    expect(legacyRequired.json.errors[0].message).toMatch(/missing required:.*Email/);
+    const legEmailField = legacyRequired.json.fieldSummary.find((f: { key: string }) => f.key === 'email');
+    expect(legEmailField).toMatchObject({ key: 'email', required: true, inFile: false });
+
+    // ...and parses every other column when Email is optional.
+    const legacyOptional = await postXlsx(
+      `/v1/employee-imports/master-xlsx?requiredFields=${encodeURIComponent(JSON.stringify(['employeeCode', 'fullName', 'dateOfJoining']))}`,
+      legacyBuf,
+    );
+    expect(legacyOptional.status).toBe(201);
+    expect(legacyOptional.json.imported.employees).toBe(2);
+    expect(legacyOptional.json.errors).toHaveLength(0);
+    const legDb = await owner.query(`SELECT employee_code, full_name, email, address FROM employees WHERE tenant_id = $1 AND employee_code IN ('LEG001','LEG002') ORDER BY employee_code`, [tenantA]);
+    expect(legDb.rows).toHaveLength(2);
+    for (const r of legDb.rows) expect(r.email).toBeNull();
+    expect(legDb.rows[0].full_name).toBe('Legacy Required Person');
+    expect(legDb.rows[0].address?.present?.city).toBe('Bengaluru');
+    expect(legDb.rows[1].address?.present?.state).toBe('KA');
   }, 120_000);
 });
 

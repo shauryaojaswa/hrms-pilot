@@ -1,8 +1,10 @@
 /**
- * The `Employee Master.xlsx` 22-column template and its pure row parser.
+ * The `Employee Master.xlsx` 23-column template (original 22 columns plus
+ * `Email` in column P) and its pure row parser.
  *
  * Headers are verbatim from the owner's `Employee Master.xlsx` (including
- * `City ` with its trailing space in column M and `ESIC N0` with a zero in V).
+ * `City ` with its trailing space in column M and `ESIC N0` with a zero in W),
+ * with `Email` added right after `Mobile No` to keep contact fields together.
  * The file has two `City` and two `State` columns: the first pair belongs to
  * Present Address, the second pair to Permanent Address. Mapping by position
  * in the header (with explicit first/second tracking) keeps them separate
@@ -20,6 +22,7 @@ import {
   type IdentifierKind,
   type WorkbookCell,
 } from '@hrms/importers';
+import { isValidEmail } from '../employees/employees.validation.js';
 
 export interface MasterColumnSpec {
   key: string;
@@ -60,16 +63,17 @@ export const MASTER_TEMPLATE_COLUMNS: readonly MasterColumnSpec[] = [
   { key: 'permanentCity', header: 'City ', colLetter: 'M', label: 'City (permanent, col M)', defaultRequired: false, format: 'Text', example: 'Bengaluru', note: 'Permanent city — second City column M (header has trailing space).', sample1: null, sample2: null },
   { key: 'permanentState', header: 'State', colLetter: 'N', label: 'State (permanent, col N)', defaultRequired: false, format: 'Text', example: 'Karnataka', note: 'Permanent state — second State column N.', sample1: null, sample2: null },
   { key: 'mobile', header: 'Mobile No', colLetter: 'O', label: 'Mobile No', defaultRequired: false, format: 'Digits', example: '9822000001', note: 'Contact phone number.', sample1: '9822000001', sample2: '9822000002' },
-  { key: 'aadhaar', header: 'Aadhar Card No', colLetter: 'P', label: 'Aadhar Card No', defaultRequired: false, format: '12 digits (optional)', example: '', note: 'Optional. Validated and encrypted at rest; blank allowed.', sample1: null, sample2: null },
-  { key: 'pan', header: 'Pan No', colLetter: 'Q', label: 'Pan No', defaultRequired: false, format: 'ABCDE1234F', example: PAN1, note: 'PAN for tax. Encrypted at rest.', sample1: PAN1, sample2: PAN2 },
-  { key: 'bankAccountNumber', header: 'Bank No', colLetter: 'R', label: 'Bank No', defaultRequired: false, format: '6-25 digits', example: BANK1, note: 'Bank account number. Needs IFSC Code to create bank account.', sample1: BANK1, sample2: BANK2 },
-  { key: 'ifsc', header: 'IFSC Code', colLetter: 'S', label: 'IFSC Code', defaultRequired: false, format: '11 characters', example: 'HDFC0001234', note: 'Bank branch IFSC. Validated on import.', sample1: 'HDFC0001234', sample2: 'HDFC0001234' },
-  { key: 'uan', header: 'UAN No', colLetter: 'T', label: 'UAN No', defaultRequired: false, format: '12 digits', example: UAN1, note: 'Universal Account Number for PF. Encrypted at rest.', sample1: UAN1, sample2: UAN2 },
-  { key: 'pfAccountNumber', header: 'PF Account No', colLetter: 'U', label: 'PF Account No', defaultRequired: false, format: '4-32 letters/digits', example: 'PF841001', note: 'PF member account number. Encrypted at rest.', sample1: 'PF841001', sample2: 'PF841002' },
-  { key: 'esicNumber', header: 'ESIC N0', colLetter: 'V', label: 'ESIC N0', defaultRequired: false, format: '10 digits', example: '5400100001', note: 'ESIC IP number (10 digits; "No ESIC" treated as blank). Encrypted.', sample1: '5400100001', sample2: '5400100002' },
+  { key: 'email', header: 'Email', colLetter: 'P', label: 'Email', defaultRequired: true, format: 'name@company.com', example: 'ananya.rao@example.com', note: 'Employee email — saved onto the employee record. Required by default; can be marked optional on the page.', sample1: 'ananya.rao@example.com', sample2: 'rohan.verma@example.com' },
+  { key: 'aadhaar', header: 'Aadhar Card No', colLetter: 'Q', label: 'Aadhar Card No', defaultRequired: false, format: '12 digits (optional)', example: '', note: 'Optional. Validated and encrypted at rest; blank allowed.', sample1: null, sample2: null },
+  { key: 'pan', header: 'Pan No', colLetter: 'R', label: 'Pan No', defaultRequired: false, format: 'ABCDE1234F', example: PAN1, note: 'PAN for tax. Encrypted at rest.', sample1: PAN1, sample2: PAN2 },
+  { key: 'bankAccountNumber', header: 'Bank No', colLetter: 'S', label: 'Bank No', defaultRequired: false, format: '6-25 digits', example: BANK1, note: 'Bank account number. Needs IFSC Code to create bank account.', sample1: BANK1, sample2: BANK2 },
+  { key: 'ifsc', header: 'IFSC Code', colLetter: 'T', label: 'IFSC Code', defaultRequired: false, format: '11 characters', example: 'HDFC0001234', note: 'Bank branch IFSC. Validated on import.', sample1: 'HDFC0001234', sample2: 'HDFC0001234' },
+  { key: 'uan', header: 'UAN No', colLetter: 'U', label: 'UAN No', defaultRequired: false, format: '12 digits', example: UAN1, note: 'Universal Account Number for PF. Encrypted at rest.', sample1: UAN1, sample2: UAN2 },
+  { key: 'pfAccountNumber', header: 'PF Account No', colLetter: 'V', label: 'PF Account No', defaultRequired: false, format: '4-32 letters/digits', example: 'PF841001', note: 'PF member account number. Encrypted at rest.', sample1: 'PF841001', sample2: 'PF841002' },
+  { key: 'esicNumber', header: 'ESIC N0', colLetter: 'W', label: 'ESIC N0', defaultRequired: false, format: '10 digits', example: '5400100001', note: 'ESIC IP number (10 digits; "No ESIC" treated as blank). Encrypted.', sample1: '5400100001', sample2: '5400100002' },
 ];
 
-export const DEFAULT_REQUIRED_MASTER_KEYS: readonly string[] = ['employeeCode', 'fullName', 'dateOfJoining'];
+export const DEFAULT_REQUIRED_MASTER_KEYS: readonly string[] = ['employeeCode', 'fullName', 'dateOfJoining', 'email'];
 
 const VALID_KEYS = new Set(MASTER_TEMPLATE_COLUMNS.map((c) => c.key));
 const SPEC_BY_KEY = new Map(MASTER_TEMPLATE_COLUMNS.map((c) => [c.key, c]));
@@ -105,6 +109,13 @@ const NORMALIZED_TO_KEY: Readonly<Record<string, string>> = {
   mobile: 'mobile',
   'mobile no': 'mobile',
   phone: 'mobile',
+  email: 'email',
+  'e mail': 'email',
+  'e mail id': 'email',
+  'email id': 'email',
+  'email address': 'email',
+  'work email': 'email',
+  'official email': 'email',
   aadhaar: 'aadhaar',
   'aadhaar card no': 'aadhaar',
   'aadhar card no': 'aadhaar',
@@ -266,6 +277,20 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
       continue;
     }
 
+    if (key === 'email') {
+      if (!text) {
+        values.email = null;
+        continue;
+      }
+      const normalized = text.toLowerCase();
+      if (isValidEmail(normalized)) values.email = normalized;
+      else {
+        formatErrors.push('Email is not a valid email address');
+        invalidKeys.push(key);
+      }
+      continue;
+    }
+
     const idKind = IDENTIFIER_FOR_KEY[key];
     if (idKind) {
       const input = key === 'ifsc' || key === 'pan' ? (typeof raw === 'string' ? raw.toUpperCase() : raw) : raw;
@@ -328,6 +353,7 @@ export function buildMasterEmployeeBody(
     dateOfExit: values.dateOfExit,
     fatherName: values.fatherName,
     mobile: values.mobile,
+    email: values.email ? values.email.trim().toLowerCase() : null,
     pan: values.pan,
     uan: values.uan,
     esicIpNumber: values.esicNumber,
