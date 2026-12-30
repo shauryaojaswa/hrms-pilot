@@ -50,8 +50,9 @@ export interface EmployeeFormProps {
 function emptyValues(): EmployeeFormValues {
   return {
     employeeCode: '',
-    email: '',
     fullName: '',
+    email: '',
+    mobile: '',
     dateOfBirth: '',
     // Not specified: a draft must not invent a gender, and a full save may
     // leave it out - the API accepts null and payroll does not require it.
@@ -84,6 +85,8 @@ function fromEmployee(employee: Employee): EmployeeFormValues {
   return {
     employeeCode: employee.employeeCode,
     fullName: employee.fullName,
+    email: employee.email ?? '',
+    mobile: employee.mobile ?? '',
     dateOfBirth: employee.dateOfBirth?.slice(0, 10) ?? '',
     gender: employee.gender ?? '',
     dateOfJoining: employee.dateOfJoining?.slice(0, 10) ?? '',
@@ -229,6 +232,14 @@ function toPayload(
     payload.designationId = values.designationId || null;
     payload.statutoryFlags = statutoryFlags(values);
   }
+
+  // Contact details are typed columns on the employee (not custom fields).
+  // An empty value clears it: null is how the API stores "not recorded"
+  // (emailColumn() trims and maps empty/null to NULL; mobile accepts null).
+  const email = (values.email ?? '').trim();
+  payload.email = email.length > 0 ? email : null;
+  const mobile = (values.mobile ?? '').trim();
+  payload.mobile = mobile.length > 0 ? mobile : null;
 
   if (Object.keys(customFields).length > 0) payload.customFields = customFields;
   return payload;
@@ -444,6 +455,28 @@ export function EmployeeForm({
             onChange={(e) => update('fullName', e.target.value)}
             error={errors.fullName}
             placeholder="Asha Sharma"
+          />
+          <Field
+            id="email"
+            label="Email"
+            type="email"
+            value={values.email}
+            onChange={(e) => update('email', e.target.value)}
+            error={errors.email}
+            placeholder="asha@example.com"
+            hint="Where payslips and letters are sent."
+            autoComplete="email"
+          />
+          <Field
+            id="mobile"
+            label="Phone number"
+            type="tel"
+            value={values.mobile}
+            onChange={(e) => update('mobile', e.target.value)}
+            error={errors.mobile}
+            placeholder="+91 98765 43210"
+            autoComplete="tel"
+            inputMode="tel"
           />
           <Field
             id="dateOfBirth"

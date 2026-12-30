@@ -2,7 +2,6 @@
 
 import { useParams } from 'next/navigation';
 import { useState } from 'react';
-import Link from 'next/link';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -13,8 +12,11 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useApi } from '@/hooks/useApi';
 import { api } from '@/lib/api';
 import { formatDate } from '@/lib/format';
+import { BankAccounts } from '../../_components/BankAccounts';
 import { EmployeeTabs } from '../../_components/EmployeeTabs';
+import { OnboardingPanel } from '../../_components/OnboardingPanel';
 import { PageHeader, TextArea } from '../../_components/ui';
+import type { Employee } from '../../_components/types';
 import { VerificationBadge } from '../../../documents/_components/VerificationBadge';
 import {
   checklistHeadline,
@@ -114,6 +116,9 @@ export default function EmployeeDocumentsPage() {
   const checklist = useApi<Checklist>(id ? `/v1/employees/${id}/onboarding` : null);
   const documents = useApi<{ items: DocumentRow[] }>(id ? `/v1/employees/${id}/documents` : null);
   const account = useApi<EmployeeAccountView>(id ? `/v1/employees/${id}/account` : null);
+  const employee = useApi<Employee>(id ? `/v1/employees/${id}` : null);
+  // Bumped after an override action so the OnboardingPanel history reloads.
+  const [refreshSignal, setRefreshSignal] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -183,6 +188,7 @@ export default function EmployeeDocumentsPage() {
         'The request is recorded and audited. A second person has to approve it before payroll may proceed.',
       );
       checklist.refetch();
+      setRefreshSignal((value) => value + 1);
     } catch (e: any) {
       setActionError(e?.message ?? 'The request could not be recorded');
     } finally {
@@ -199,8 +205,28 @@ export default function EmployeeDocumentsPage() {
       await api.post(`/v1/employees/${id}/onboarding/overrides/${requestId}/approve`, {});
       setMessage('The override is recorded and audited, with both names and the reason.');
       checklist.refetch();
+      setRefreshSignal((value) => value + 1);
     } catch (e: any) {
       setActionError(e?.message ?? 'The request could not be approved');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** REFUSE a request - a refusal is audited too. */
+  async function rejectOverride(requestId: string) {
+    setBusy(true);
+    setActionError(null);
+    setMessage(null);
+    try {
+      await api.post(`/v1/employees/${id}/onboarding/overrides/${requestId}/reject`, {
+        reason: 'The document has been asked for again; the override is not needed.',
+      });
+      setMessage('The request was refused, and the refusal is in the audit trail.');
+      checklist.refetch();
+      setRefreshSignal((value) => value + 1);
+    } catch (e: any) {
+      setActionError(e?.message ?? 'The request could not be refused');
     } finally {
       setBusy(false);
     }
@@ -217,6 +243,7 @@ export default function EmployeeDocumentsPage() {
       });
       setMessage('The override was revoked, and the revocation is in the audit trail.');
       checklist.refetch();
+      setRefreshSignal((value) => value + 1);
     } catch (e: any) {
       setActionError(e?.message ?? 'The override could not be revoked');
     } finally {
@@ -228,20 +255,16 @@ export default function EmployeeDocumentsPage() {
     <div className="space-y-4">
       <PageHeader
         title="Documents"
-        subtitle={checklistHeadline(gates)}
+        subtitle={
+          gates
+            ? checklistHeadline(gates)
+            : 'Documents, onboarding checklist and bank accounts for this employee'
+        }
         breadcrumbs={[
           { label: 'Employees', href: '/employees' },
-          { label: 'Employee', href: `/employees/${id}` },
+          { label: employee.data?.fullName ?? 'Employee', href: `/employees/${id}` },
           { label: 'Documents' },
         ]}
-        actions={
-          <Link
-            href={`/employees/${id}/onboarding`}
-            className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-          >
-            Open the onboarding checklist
-          </Link>
-        }
       />
       {id ? <EmployeeTabs employeeId={id} /> : null}
 
@@ -308,15 +331,29 @@ export default function EmployeeDocumentsPage() {
                   </p>
                   <p className="mt-1 text-xs text-[var(--muted)]">{request.reason}</p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" loading={busy} onClick={() => void approveOverride(request.id)}>
+                    <Button
+                      size="sm"
+                      className="min-h-[44px]"
+                      loading={busy}
+                      onClick={() => void approveOverride(request.id)}
+                    >
                       Approve
                     </Button>
-                    <Link
-                      href={`/employees/${id}/onboarding`}
-                      className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="min-h-[44px]"
+                      loading={busy}
+                      onClick={() => void rejectOverride(request.id)}
                     >
-                      See the full checklist
-                    </Link>
+                      Refuse
+                    </Button>
+                    <a
+                      href="#onboarding-checklist"
+                      className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    >
+                      See the checklist below
+                    </a>
                   </div>
                 </div>
               ))}
@@ -324,6 +361,7 @@ export default function EmployeeDocumentsPage() {
                 <Button
                   variant="secondary"
                   size="sm"
+                  className="min-h-[44px]"
                   loading={busy}
                   onClick={() => void revokeOverride(checklist.data!.override!.id)}
                 >
@@ -332,6 +370,7 @@ export default function EmployeeDocumentsPage() {
               ) : (
                 <Button
                   variant="secondary"
+                  className="min-h-[44px]"
                   onClick={() => setOverrideOpen(true)}
                   disabled={missing.length === 0}
                   disabledReason={
@@ -411,7 +450,12 @@ export default function EmployeeDocumentsPage() {
             )}
 
             <div className="mt-3">
-              <Button variant="secondary" onClick={issueInvite} loading={issuing}>
+              <Button
+                variant="secondary"
+                className="min-h-[44px]"
+                onClick={issueInvite}
+                loading={issuing}
+              >
                 {issuing ? 'Issuing…' : 'Issue an invite code'}
               </Button>
             </div>
@@ -484,6 +528,34 @@ export default function EmployeeDocumentsPage() {
         </p>
       </Card>
 
+      {/* ── ONBOARDING CHECKLIST SECTION (merged from the old Onboarding tab) ── */}
+      {id ? (
+        <OnboardingPanel
+          employeeId={id}
+          checklist={checklist}
+          employee={employee.data}
+          refreshSignal={refreshSignal}
+        />
+      ) : null}
+
+      {/* ── BANK ACCOUNTS (moved off the Overview page) ── */}
+      <Card
+        title="Bank accounts"
+        subtitle="Salary payment accounts live here. Account numbers are always shown masked."
+      >
+        {employee.error && <ErrorBanner message={employee.error} onRetry={employee.refetch} />}
+        {employee.loading && !employee.data ? (
+          <Skeleton className="h-16 w-full" />
+        ) : (
+          <BankAccounts
+            employeeId={id}
+            accounts={employee.data?.bankAccounts ?? []}
+            onChanged={() => employee.refetch()}
+            showHeading={false}
+          />
+        )}
+      </Card>
+
       {/* THE OVERRIDE DIALOG */}
       <Modal
         open={overrideOpen}
@@ -491,10 +563,16 @@ export default function EmployeeDocumentsPage() {
         title="Record an audited override"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setOverrideOpen(false)} disabled={busy}>
+            <Button
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => setOverrideOpen(false)}
+              disabled={busy}
+            >
               Cancel
             </Button>
             <Button
+              className="min-h-[44px]"
               onClick={() => void requestOverride()}
               loading={busy}
               disabled={reason.trim().length < 10}

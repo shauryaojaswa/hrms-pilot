@@ -35,9 +35,15 @@ export interface BankAccountsProps {
   employeeId: string;
   accounts: BankAccount[];
   onChanged: () => void;
+  /**
+   * Whether the component draws its own "Bank accounts" heading. A caller
+   * that already wraps it in a Card titled "Bank accounts" passes false so
+   * the heading is not repeated.
+   */
+  showHeading?: boolean;
 }
 
-export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsProps) {
+export function BankAccounts({ employeeId, accounts, onChanged, showHeading = true }: BankAccountsProps) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Values>(EMPTY);
@@ -100,13 +106,15 @@ export function BankAccounts({ employeeId, accounts, onChanged }: BankAccountsPr
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold">Bank accounts</h3>
-          <p className="text-xs text-[var(--muted)]">
-            Account numbers are always shown masked.
-          </p>
-        </div>
-        <Button size="sm" variant="secondary" onClick={openForm}>
+        {showHeading ? (
+          <div>
+            <h3 className="text-sm font-semibold">Bank accounts</h3>
+            <p className="text-xs text-[var(--muted)]">
+              Account numbers are always shown masked.
+            </p>
+          </div>
+        ) : null}
+        <Button size="sm" variant="secondary" className="min-h-[44px]" onClick={openForm}>
           Add account
         </Button>
       </div>

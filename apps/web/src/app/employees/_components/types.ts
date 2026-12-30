@@ -245,8 +245,10 @@ export interface TdsDeclaration {
 export interface EmployeeFormValues {
   employeeCode: string;
   fullName: string;
-  /** Where the payslip is sent. Personal data. */
-  email?: string;
+  /** Where the payslip and letters are sent. Personal data. */
+  email: string;
+  /** The employee's phone number. Personal data. */
+  mobile: string;
   dateOfBirth: string;
   /** Empty means "not specified" - a draft must not invent a gender. */
   gender: Gender | '';
