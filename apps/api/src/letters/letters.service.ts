@@ -120,20 +120,47 @@ export class LettersService {
         `SELECT name FROM salary_structures WHERE tenant_id = $1 AND id = $2`,
         [context.tenantId, salary.structure_id],
       );
-      const location = await client.query(
-        `SELECT l.name AS location, l.entity_id FROM work_locations l WHERE l.tenant_id = $1 AND l.id = $2`,
-        [context.tenantId, employee.location_id],
-      );
-      const entity = await client.query(
-        `SELECT name, address, gstin, pan FROM legal_entities WHERE tenant_id = $1 AND id = $2`,
-        [context.tenantId, location.rows[0]?.entity_id ?? ''],
-      );
+      // An employee may not have a work location yet (location_id NULL). Never
+      // pass '' into a uuid comparison (that threw 22P02 / DB_22P02 400). Fall
+      // back to the tenant's first legal entity so the company header still
+      // carries the real legal entity name and address.
+      let locationName = '';
+      let companyRow:
+        | {
+            name?: string;
+            address?: { lines?: unknown[] } | null;
+            gstin?: string | null;
+            pan?: string | null;
+          }
+        | undefined;
+      if (employee.location_id) {
+        const location = await client.query<{ location: string; entity_id: string | null }>(
+          `SELECT l.name AS location, l.entity_id FROM work_locations l WHERE l.tenant_id = $1 AND l.id = $2`,
+          [context.tenantId, employee.location_id],
+        );
+        locationName = location.rows[0]?.location ?? '';
+        const entityId = location.rows[0]?.entity_id ?? null;
+        if (entityId) {
+          const entity = await client.query(
+            `SELECT name, address, gstin, pan FROM legal_entities WHERE tenant_id = $1 AND id = $2`,
+            [context.tenantId, entityId],
+          );
+          companyRow = entity.rows[0];
+        }
+      }
+      if (!companyRow) {
+        const fallback = await client.query(
+          `SELECT name, address, gstin, pan FROM legal_entities WHERE tenant_id = $1 ORDER BY created_at LIMIT 1`,
+          [context.tenantId],
+        );
+        companyRow = fallback.rows[0];
+      }
       return {
         employee,
         salary,
         structureName: structure.rows[0]?.name ?? 'Salary structure',
-        locationName: location.rows[0]?.location ?? '',
-        company: entity.rows[0],
+        locationName,
+        company: companyRow,
       };
     });
 

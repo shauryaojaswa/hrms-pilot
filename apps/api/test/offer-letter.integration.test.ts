@@ -579,3 +579,53 @@ describe('the letter and the tenant boundary', () => {
     expect(list.json.items.some((item: any) => item.id === letterB.id)).toBe(false);
   });
 });
+
+describe('offer letter when the employee has NO work location', () => {
+  it('generates without 22P02 and uses the tenant legal entity fallback for company name/address', async () => {
+    const firstEntity = (
+      await rows(`SELECT id, name FROM legal_entities WHERE tenant_id = $1 ORDER BY created_at LIMIT 1`, [tenantA])
+    )[0];
+    const lines = ['No 1 Fallback Avenue', 'Bengaluru 560001'];
+    await owner.query('UPDATE legal_entities SET address=$3::jsonb WHERE tenant_id=$1 AND id=$2', [
+      tenantA,
+      firstEntity.id,
+      JSON.stringify({ lines }),
+    ]);
+    const structureId = (
+      await rows(`SELECT id FROM salary_structures WHERE tenant_id = $1 ORDER BY created_at LIMIT 1`, [tenantA])
+    )[0].id;
+    const noLocEmp = (
+      await owner.query(
+        `INSERT INTO employees (tenant_id, employee_code, full_name, date_of_birth, gender, date_of_joining, location_id)
+         VALUES ($1,$2,'No Location Employee','1990-01-01','MALE','2024-01-01',NULL) RETURNING id`,
+        [tenantA, 'OF-NOLOC-' + Date.now()],
+      )
+    ).rows[0].id;
+    await owner.query(
+      `INSERT INTO employee_salary_versions (tenant_id, employee_id, structure_id, ctc_paisa, components, valid_from)
+       VALUES ($1,$2,$3,$4,$5::jsonb,'2026-01-01')`,
+      [
+        tenantA,
+        noLocEmp,
+        structureId,
+        CTC_PAISE,
+        JSON.stringify({
+          components: [{ code: 'BASIC', name: 'Basic Salary', kind: 'EARNING' }],
+          monthly: { BASIC: MONTHLY.BASIC },
+        }),
+      ],
+    );
+
+    const r = await call(`/v1/employees/${noLocEmp}/letters`, {
+      method: 'POST',
+      tenantId: tenantA,
+      userId: userAdmin,
+      roles: ADMIN_ROLES,
+    });
+    expect(r.status).toBe(201);
+    expect(r.json.status).toBe('GENERATED');
+    expect(r.json.content.company.name).toBe(firstEntity.name);
+    expect(r.json.content.company.addressLines).toEqual(lines);
+    expect(r.json.content.employee.location).toBeUndefined();
+  });
+});
