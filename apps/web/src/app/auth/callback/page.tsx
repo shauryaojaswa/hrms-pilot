@@ -44,6 +44,9 @@ const REDEMPTION_ERRORS: Record<string, string> = {
   no_employee_binding:
     'Your account is not linked to an employee record yet. Redeem the invite code your employer ' +
     'gave you, or ask your employer to create your account for you.',
+  company_closed:
+    'This company has been closed, so its portal login is no longer available. Contact your ' +
+    'platform administrator if you think this is a mistake.',
 };
 
 export default function AuthCallbackPage() {
