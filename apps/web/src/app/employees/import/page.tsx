@@ -90,6 +90,25 @@ interface FieldSummaryRow {
   provided: number;
   missing: number;
   invalid: number;
+  autoRelaxed?: boolean;
+}
+
+/**
+ * How the server matched the uploaded sheet to the 23 Employee Master fields.
+ * Optional on the response so older API builds (or mocks without it) never
+ * break the page.
+ */
+interface ImportLayout {
+  sheetsUsed?: string[];
+  skippedSheets?: string[];
+  headerRows?: Array<{ sheet: string; rowNumber: number }>;
+  matchedColumnsCount?: number;
+  unmappedColumns?: string[];
+  skippedInstructionOrBlankRows?: number;
+  skippedFooterRows?: number;
+  relaxMissingColumns?: boolean;
+  autoRelaxedColumns?: string[];
+  defaultDojApplied?: number;
 }
 
 interface ImportOutcome {
@@ -100,9 +119,11 @@ interface ImportOutcome {
   skippedExisting?: number;
   errors?: Array<{ row?: number; message?: string }>;
   warnings?: string[];
+  skippedSheets?: string[];
   unmappedColumns?: string[];
   results?: RowResult[];
   fieldSummary?: FieldSummaryRow[];
+  layout?: ImportLayout;
 }
 
 export default function EmployeeImportPage() {
@@ -114,6 +135,8 @@ export default function EmployeeImportPage() {
   const [requiredMap, setRequiredMap] = useState<Record<string, boolean>>({ ...DEFAULT_REQUIRED_MAP });
   const [locations, setLocations] = useState<WorkLocation[]>([]);
   const [locationId, setLocationId] = useState('');
+  const [relaxMissing, setRelaxMissing] = useState(true);
+  const [defaultDoj, setDefaultDoj] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [result, setResult] = useState<ImportOutcome | null>(null);
@@ -205,6 +228,11 @@ export default function EmployeeImportPage() {
       const params = new URLSearchParams();
       params.set('requiredFields', JSON.stringify(requiredKeys));
       if (locationId) params.set('locationId', locationId);
+      // Always explicit: 1 = columns whose header is absent from the file are
+      // auto-relaxed; 0 = strict. Columns present in the file always follow
+      // the required/optional choices either way.
+      params.set('relaxMissingColumns', relaxMissing ? '1' : '0');
+      if (defaultDoj) params.set('defaultDoj', defaultDoj);
       const headers = new Headers({ 'content-type': XLSX_CT });
       authHeaders(headers);
       const response = await fetch(`${API_BASE}/v1/employee-imports/master-xlsx?${params.toString()}`, {
@@ -231,7 +259,7 @@ export default function EmployeeImportPage() {
     } finally {
       setUploading(false);
     }
-  }, [file, locationId, requiredKeys, toast]);
+  }, [defaultDoj, file, locationId, relaxMissing, requiredKeys, toast]);
 
   const imported = result?.imported ?? {};
   const errors = Array.isArray(result?.errors) ? result.errors : [];
@@ -239,7 +267,27 @@ export default function EmployeeImportPage() {
   const skippedExisting = Number(result?.skippedExisting ?? 0);
   const createdCount = Number(imported.employees ?? 0);
   const fieldSummary = Array.isArray(result?.fieldSummary) ? result.fieldSummary : [];
-  const problemFields = fieldSummary.filter((f) => (f.required && f.missing > 0) || f.invalid > 0 || !f.inFile);
+
+  const layout = result?.layout;
+  const layoutSheets = Array.isArray(layout?.sheetsUsed) && layout.sheetsUsed.length > 0 ? layout.sheetsUsed : [];
+  const layoutHeaderRows = Array.isArray(layout?.headerRows) ? layout.headerRows : [];
+  const layoutMatched = typeof layout?.matchedColumnsCount === 'number' ? layout.matchedColumnsCount : null;
+  const autoRelaxedColumns = Array.isArray(layout?.autoRelaxedColumns) ? layout.autoRelaxedColumns : [];
+  const skippedInstructionRows = Number(layout?.skippedInstructionOrBlankRows ?? 0);
+  const skippedFooterRows = Number(layout?.skippedFooterRows ?? 0);
+  const skippedNonEmployeeRows = skippedInstructionRows + skippedFooterRows;
+  const defaultDojApplied = Number(layout?.defaultDojApplied ?? 0);
+  const layoutUnmapped = Array.isArray(layout?.unmappedColumns)
+    ? layout.unmappedColumns
+    : Array.isArray(result?.unmappedColumns)
+      ? result.unmappedColumns
+      : [];
+
+  // A column that is absent from the file but auto-relaxed is NOT a problem:
+  // it was deliberately allowed by Auto-fit.
+  const fieldIsBad = (f: FieldSummaryRow) =>
+    (f.required && f.missing > 0) || f.invalid > 0 || (!f.inFile && !f.autoRelaxed);
+  const problemFields = fieldSummary.filter(fieldIsBad);
 
   return (
     <div>
@@ -302,7 +350,7 @@ export default function EmployeeImportPage() {
                 </p>
               </div>
             ) : uploadError ? (
-              <p className="mt-1 font-semibold text-[var(--danger)]">✗ UPLOAD FAILED — {uploadError}</p>
+              <p className="mt-1 break-words font-semibold text-[var(--danger)]">✗ UPLOAD FAILED — {uploadError}</p>
             ) : file ? (
               <p className="mt-1 font-semibold">
                 ○ FILE SELECTED — NOT UPLOADED YET: <span className="mono">{file.name}</span> ({Math.ceil(file.size / 1024)} KB{selectedAt ? `, chosen ${selectedAt}` : ''}). Click Import file to upload it.
@@ -331,14 +379,51 @@ export default function EmployeeImportPage() {
             />
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button onClick={upload} loading={uploading} disabled={!file}>
+          <div className="mt-1 min-w-0 space-y-3 rounded-lg border border-[var(--border)] p-3">
+            <div className="min-w-0">
+              <label htmlFor="import-relax-missing" className="flex cursor-pointer items-start gap-2 text-sm">
+                <input
+                  id="import-relax-missing"
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                  checked={relaxMissing}
+                  onChange={(e) => setRelaxMissing(e.target.checked)}
+                  disabled={uploading}
+                />
+                <span className="min-w-0 font-medium">Auto-fit to file&apos;s columns</span>
+              </label>
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                Columns missing from your sheet (e.g. DOJ or Email) will not block rows. Columns that ARE in your file
+                still follow your required/optional choices.
+              </p>
+            </div>
+            <div className="min-w-0">
+              <label htmlFor="import-default-doj" className="label">
+                Default joining date (optional)
+              </label>
+              <input
+                id="import-default-doj"
+                type="date"
+                className="input w-full min-w-0 max-w-full sm:max-w-[220px]"
+                value={defaultDoj}
+                onChange={(e) => setDefaultDoj(e.target.value)}
+                disabled={uploading}
+              />
+              <p className="mt-1 text-xs text-[var(--muted)]">
+                Used only when a row&apos;s DOJ is blank (or your file has no DOJ column) so rows import ACTIVE. Leave
+                blank to save them as DRAFT.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button className="min-h-[44px]" style={{ backgroundColor: '#1d4ed8' }} onClick={upload} loading={uploading} disabled={!file}>
               Import file
             </Button>
-            <Button variant="secondary" onClick={clearFileSelection} disabled={uploading || !file}>
+            <Button className="min-h-[44px]" variant="secondary" onClick={clearFileSelection} disabled={uploading || !file}>
               Remove selected file
             </Button>
-            <Button variant="secondary" onClick={clearAllStatus} disabled={uploading}>
+            <Button className="min-h-[44px]" variant="secondary" onClick={clearAllStatus} disabled={uploading}>
               Clear status
             </Button>
             <Link href="/employees" className="ml-auto text-xs text-[var(--accent)] underline">
@@ -447,6 +532,45 @@ export default function EmployeeImportPage() {
             />
           </div>
 
+          <Card className="min-w-0 max-w-full" title="Layout matched from your file" density="compact">
+            <div className="min-w-0 space-y-2 text-xs">
+              <p className="break-words text-[var(--muted)]">
+                <span>Sheet: <span className="font-medium text-[var(--text)]">{layoutSheets.join(', ') || 'Employee Master'}</span></span>
+                {layoutHeaderRows.length > 0 ? (
+                  <> · Header row: <span className="font-medium text-[var(--text)]">{layoutHeaderRows.map((h) => h.rowNumber).join(', ')}</span></>
+                ) : null}
+                {' · '}Matched <span className="font-medium text-[var(--text)]">{layoutMatched ?? '—'}</span> of 23 master fields
+              </p>
+              {skippedNonEmployeeRows > 0 ? (
+                <p className="break-words text-[var(--muted)]">
+                  Skipped non-employee rows from your file (instructions, repeated headers or totals):{' '}
+                  <span className="font-medium text-[var(--text)]">{skippedNonEmployeeRows} row(s)</span> ignored so they
+                  never import.
+                </p>
+              ) : null}
+              {autoRelaxedColumns.length > 0 ? (
+                <div
+                  role="note"
+                  className="break-words rounded-lg border border-[var(--warning-border)] bg-[var(--warning-bg)] px-3 py-2 text-[var(--warning-text)]"
+                >
+                  Not in your file, so required check auto-relaxed: {autoRelaxedColumns.join(', ')}. Turn off Auto-fit
+                  above to require them strictly.
+                </div>
+              ) : null}
+              {defaultDojApplied > 0 ? (
+                <p className="break-words text-[var(--muted)]">
+                  Applied default joining date to {defaultDojApplied} row(s) with blank DOJ.
+                </p>
+              ) : null}
+              {layoutUnmapped.length > 0 ? (
+                <p className="break-words text-[var(--muted)]">
+                  Extra columns in your file ignored safely: {layoutUnmapped.slice(0, 8).join(', ')}
+                  {layoutUnmapped.length > 8 ? ` +${layoutUnmapped.length - 8} more` : ''}
+                </p>
+              ) : null}
+            </div>
+          </Card>
+
           {warnings.length > 0 ? (
             <Card className="min-w-0 max-w-full" title="Notes" subtitle="Rows that imported with non-blocking notes">
               <ul className="list-disc pl-5 text-xs text-[var(--muted)] space-y-1">
@@ -479,7 +603,7 @@ export default function EmployeeImportPage() {
                 </THead>
                 <TBody>
                   {fieldSummary.map((f) => {
-                    const bad = (f.required && f.missing > 0) || f.invalid > 0 || !f.inFile;
+                    const bad = fieldIsBad(f);
                     const detail = !f.inFile
                       ? 'Column not found in file'
                       : bad
@@ -495,14 +619,29 @@ export default function EmployeeImportPage() {
                           <div className="text-xs text-[var(--muted)]">{f.label}</div>
                         </TD>
                         <TD>
-                          {f.required ? <Badge tone="warning">required</Badge> : <Badge>optional</Badge>}
+                          {f.autoRelaxed ? (
+                            <span className="inline-flex flex-wrap items-center gap-1">
+                              <Badge tone="info">auto-relaxed</Badge>
+                              {f.required ? <Badge tone="warning">required</Badge> : null}
+                            </span>
+                          ) : f.required ? (
+                            <Badge tone="warning">required</Badge>
+                          ) : (
+                            <Badge>optional</Badge>
+                          )}
                         </TD>
                         <TD className="text-xs">{f.inFile ? 'Yes' : 'No'}</TD>
                         <TD className="mono text-xs">{f.provided}</TD>
                         <TD className={`mono text-xs ${f.required && f.missing > 0 ? 'font-semibold text-[var(--danger)]' : ''}`}>{f.missing}</TD>
                         <TD className={`mono text-xs ${f.invalid > 0 ? 'font-semibold text-[var(--danger)]' : ''}`}>{f.invalid}</TD>
                         <TD>
-                          {bad ? <Badge tone="danger">{detail}</Badge> : <Badge tone="success">{detail}</Badge>}
+                          {bad ? (
+                            <Badge tone="danger">{detail}</Badge>
+                          ) : f.autoRelaxed && !f.inFile ? (
+                            <Badge tone="info">{detail}</Badge>
+                          ) : (
+                            <Badge tone="success">{detail}</Badge>
+                          )}
                         </TD>
                       </TR>
                     );
