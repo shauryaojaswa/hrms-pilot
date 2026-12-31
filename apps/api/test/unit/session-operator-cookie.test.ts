@@ -40,10 +40,12 @@ describe('operator bootstrap cookie', () => {
     const value = svc.signOperatorCookie(OP_ID, 'sub-1', exp);
     const [payload, sig] = value.split('.') as [string, string];
 
-    // Flip the FIRST base64url character deterministically (guaranteed to differ from sig).
-    // Replacing only the last 2 chars with '00' was a ~1/4096 flake when sig already ended in '00'.
-    const flippedSig = `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+    // Signature is HEX (64 hex chars). Hex decoding is case-insensitive, so swapping
+    // 'a' -> 'A' does NOT change the decoded byte. Swap '0' <-> '1' instead: always a
+    // different valid hex digit and therefore a different decoded byte, every run.
+    const flippedSig = `${sig[0] === '0' ? '1' : '0'}${sig.slice(1)}`;
     expect(flippedSig).not.toBe(sig);
+    expect(Buffer.from(flippedSig, 'hex')).not.toEqual(Buffer.from(sig, 'hex'));
     const badSig = `${payload}.${flippedSig}`;
     expect(svc.resolveOperatorCookie(`hrms_operator=${badSig}`)).toBeNull();
 

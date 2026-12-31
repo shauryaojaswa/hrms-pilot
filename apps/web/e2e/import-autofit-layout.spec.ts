@@ -13,12 +13,17 @@ import AxeBuilder from '@axe-core/playwright';
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const FAKE_WORKBOOK = Buffer.from('mocked-xlsx-bytes-for-route-intercepted-upload');
 
-const CORS_HEADERS: Record<string, string> = {
-  'access-control-allow-origin': 'http://localhost:3330',
-  'access-control-allow-credentials': 'true',
-  'access-control-allow-methods': 'GET,POST,OPTIONS',
-  'access-control-allow-headers': 'Content-Type, Authorization, X-Tenant-Id, X-User-Id, X-Roles, X-Operator-Sub',
-};
+function corsHeadersFor(request: { headers(): Record<string, string> }): Record<string, string> {
+  const reqHeaders = request.headers();
+  return {
+    'access-control-allow-origin': reqHeaders['origin'] || 'http://localhost:3001',
+    'access-control-allow-credentials': 'true',
+    'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+    'access-control-allow-headers':
+      reqHeaders['access-control-request-headers'] ||
+      'Content-Type, Authorization, X-Tenant-Id, X-User-Id, X-Roles, X-Operator-Sub',
+  };
+}
 
 interface FieldRow {
   key: string;
@@ -128,21 +133,23 @@ async function mountImportMock(
 
   // Playwright matches routes in reverse registration order: catch-all FIRST.
   await page.route('**/v1/**', async (route) => {
+    const headers = corsHeadersFor(route.request());
     if (route.request().method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: CORS_HEADERS, body: '' });
+      await route.fulfill({ status: 204, headers, body: '' });
       return;
     }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      headers: CORS_HEADERS,
+      headers,
       body: JSON.stringify({ items: [] }),
     });
   });
 
   await page.route('**/v1/employee-imports/master-xlsx*', async (route) => {
+    const headers = corsHeadersFor(route.request());
     if (route.request().method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: CORS_HEADERS, body: '' });
+      await route.fulfill({ status: 204, headers, body: '' });
       return;
     }
     const search = new URL(route.request().url()).searchParams;
@@ -155,7 +162,7 @@ async function mountImportMock(
     await route.fulfill({
       status: reply.status,
       contentType: 'application/json',
-      headers: CORS_HEADERS,
+      headers,
       body: JSON.stringify(reply.body),
     });
   });

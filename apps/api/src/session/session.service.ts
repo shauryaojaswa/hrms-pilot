@@ -162,6 +162,7 @@ export class SessionService {
     const parts = value.split('.');
     if (parts.length !== 2) return null;
     const [payload, sig] = parts as [string, string];
+    if (!/^[0-9a-f]{64}$/i.test(sig)) return null;
     const expected = createHmac('sha256', sessionSecret()).update(`operator:${payload}`).digest('hex');
     let ok = false;
     try {
