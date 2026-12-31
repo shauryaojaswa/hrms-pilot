@@ -269,6 +269,7 @@ function raw16DataRow(
   overrides: { state?: string; city?: string; gender?: string } = {},
 ): Array<string | number | null> {
   const gender = overrides.gender ?? (n % 2 === 0 ? 'F' : 'M');
+  const mobileDigits = `97${String(cfg.mobileBase + n).padStart(8, '0')}`;
   return [
     code,
     `Synthetic Raw Person ${n}`,
@@ -285,7 +286,7 @@ function raw16DataRow(
     'HDFC Bank',
     `${cfg.uanBase}${String(n).padStart(2, '0')}`,
     n % 3 === 0 ? 'No ESIC' : String(5400000000 + cfg.aadhaarBase % 1000000 + n),
-    n % 2 === 0 ? Number(`97${cfg.mobileBase}${String(n).padStart(3, '0')}`) : `+91 97${cfg.mobileBase}${String(n).padStart(3, '0')}`,
+    n % 2 === 0 ? Number(mobileDigits) : `+91 ${mobileDigits}`,
   ];
 }
 

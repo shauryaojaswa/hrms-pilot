@@ -404,7 +404,7 @@ describe('extractMasterRow: date / identifier robustness and PII safety', () => 
   });
 
   it('parses Date objects, Excel serials and DD/MM/YYYY / DD-MMM-YYYY dates as DAY_FIRST', () => {
-    const base = ['EMP003', 'Date Person', '', '', '', '', '', '', '', '', '', '', ''];
+    const base: unknown[] = ['EMP003', 'Date Person', '', '', '', '', '', '', '', '', '', '', ''];
     const withDate = (dob: unknown, doj: unknown) => {
       const r = [...base];
       r[2] = dob;
