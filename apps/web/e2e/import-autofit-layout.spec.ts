@@ -14,9 +14,10 @@ const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 const FAKE_WORKBOOK = Buffer.from('mocked-xlsx-bytes-for-route-intercepted-upload');
 
 const CORS_HEADERS: Record<string, string> = {
-  'access-control-allow-origin': '*',
+  'access-control-allow-origin': 'http://localhost:3330',
+  'access-control-allow-credentials': 'true',
   'access-control-allow-methods': 'GET,POST,OPTIONS',
-  'access-control-allow-headers': '*',
+  'access-control-allow-headers': 'Content-Type, Authorization, X-Tenant-Id, X-User-Id, X-Roles, X-Operator-Sub',
 };
 
 interface FieldRow {
@@ -176,6 +177,7 @@ test('Auto-fit defaults ON, sends relaxMissingColumns + defaultDoj, and renders 
 
   const autoFit = page.getByLabel(/Auto-fit/);
   const defaultDoj = page.getByLabel('Default joining date (optional)');
+  expect(await page.getByLabel('Default joining date (optional)').count()).toBe(1);
   await expect(autoFit).toBeVisible();
   await expect(autoFit).toBeChecked();
   await expect(defaultDoj).toBeVisible();
@@ -200,9 +202,11 @@ test('Auto-fit defaults ON, sends relaxMissingColumns + defaultDoj, and renders 
   await expect(layoutCard).toContainText('bank Name');
   await expect(layoutCard).toContainText('2 row(s) ignored so they never import');
 
-  // Field check rows for DOJ and Email show the auto-relaxed setting badge.
+  // Field check rows for DOJ and Email show the auto-relaxed setting badge
+  // and the missing-column text (not flagged as a problem).
   const fieldCheck = page.locator('.card', { has: page.getByRole('heading', { name: /Field check/ }) });
   await expect(fieldCheck.getByText('auto-relaxed').first()).toBeVisible();
+  await expect(fieldCheck.getByText('Column not found in file').first()).toBeVisible();
 
   expect(state.queries).toHaveLength(1);
   expect(state.queries[0]!.relaxMissingColumns).toBe('1');

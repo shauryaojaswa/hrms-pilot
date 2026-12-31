@@ -417,7 +417,7 @@ export default function EmployeeImportPage() {
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button className="min-h-[44px]" onClick={upload} loading={uploading} disabled={!file}>
+            <Button className="min-h-[44px]" style={{ backgroundColor: '#1d4ed8' }} onClick={upload} loading={uploading} disabled={!file}>
               Import file
             </Button>
             <Button className="min-h-[44px]" variant="secondary" onClick={clearFileSelection} disabled={uploading || !file}>
@@ -604,17 +604,14 @@ export default function EmployeeImportPage() {
                 <TBody>
                   {fieldSummary.map((f) => {
                     const bad = fieldIsBad(f);
-                    const detail =
-                      !f.inFile && f.autoRelaxed
-                        ? 'Not in file — auto-relaxed'
-                        : !f.inFile
-                          ? 'Column not found in file'
-                          : bad
-                            ? [
-                                f.required && f.missing > 0 ? `${f.missing} missing (required)` : '',
-                                f.invalid > 0 ? `${f.invalid} invalid format` : '',
-                              ].filter(Boolean).join(', ')
-                            : 'OK';
+                    const detail = !f.inFile
+                      ? 'Column not found in file'
+                      : bad
+                        ? [
+                            f.required && f.missing > 0 ? `${f.missing} missing (required)` : '',
+                            f.invalid > 0 ? `${f.invalid} invalid format` : '',
+                          ].filter(Boolean).join(', ')
+                        : 'OK';
                     return (
                       <TR key={f.key}>
                         <TD>
