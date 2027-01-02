@@ -13,6 +13,7 @@ import {
 } from '@/lib/session.client';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
+import { signInLandingPath } from '@/lib/landing';
 
 /**
  * WHAT THE SIGN-IN CAME BACK WITH.
@@ -82,18 +83,14 @@ export default function AuthCallbackPage() {
             setCompanies(tenants.tenants);
             return;
           }
-          // A company-scoped client login (non-operator) whose permissions cover
-          // employees but not payroll (e.g. HR Editor: hr.view/hr.write only) is
-          // sent straight to /employees: the home dashboard's payroll and audit
-          // cards require `payroll.view` and would otherwise render error banners.
-          // Master operators keep their existing landing page unchanged.
-          if (
-            tenants &&
-            tenants.operator === false &&
-            me.roles.includes('hr.view') &&
-            !me.roles.includes('payroll.view')
-          ) {
-            landingPath = '/employees';
+          // Role-based landing from the single /login entry:
+          //  - platform operators keep the master dashboard (or the company
+          //    picker above when they administer several companies);
+          //  - company-scoped portal logins (non-operator) land on /client,
+          //    the "My Company" home that shows only what their roles allow
+          //    (no payroll cards for an HR Editor, no company switcher).
+          if (tenants && tenants.operator === false) {
+            landingPath = signInLandingPath({ operator: false, roles: me.roles });
           }
         } catch {
           /* the list could not be read: carry on to the home page */

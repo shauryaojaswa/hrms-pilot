@@ -443,12 +443,20 @@ export default function CompaniesPage() {
           title="Company administration is for platform operators"
           description="Your account administers one company. Creating companies, and entering a company other than your own, are powers a platform operator holds - and this account holds none of them."
           action={
-            <Link
-              href="/"
-              className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-medium hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
-            >
-              Back to the dashboard
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href="/client"
+                className="inline-flex min-h-[44px] items-center rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              >
+                Go to My Company
+              </Link>
+              <Link
+                href="/"
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-sm font-medium hover:bg-[var(--background)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+              >
+                Back to the dashboard
+              </Link>
+            </div>
           }
         />
       </div>
@@ -508,14 +516,6 @@ export default function CompaniesPage() {
 
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-12">
         <div className="min-w-0 xl:col-span-8 space-y-5">
-          {portalTenant ? (
-            <ClientPortalLoginsPanel
-              key={portalTenant.tenantId}
-              tenantId={portalTenant.tenantId}
-              name={portalTenant.name}
-              onClose={() => setPortalTenant(null)}
-            />
-          ) : null}
           {deleteTarget ? (
             <Card
               title={`Delete company "${deleteTarget.name}"?`}
@@ -1048,6 +1048,18 @@ export default function CompaniesPage() {
           </Card>
         </div>
       </div>
+
+      {/* Modal portal login manager: never an inline block pushing the
+          company list down. Unmounted on close so credentials/password state
+          leave the DOM and focus returns to the triggering button. */}
+      {portalTenant ? (
+        <ClientPortalLoginsPanel
+          key={portalTenant.tenantId}
+          tenantId={portalTenant.tenantId}
+          name={portalTenant.name}
+          onClose={() => setPortalTenant(null)}
+        />
+      ) : null}
     </div>
   );
 }

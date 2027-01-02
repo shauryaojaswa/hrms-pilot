@@ -2,11 +2,17 @@
 
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { ErrorBanner } from '@/components/ui/ErrorBanner';
+import { Modal } from '@/components/ui/Modal';
 import { Select } from '@/components/ui/Select';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/Table';
+import { roleLabel } from '@/components/layout/nav';
+import {
+  CLIENT_PRESET_DESCRIPTIONS,
+  CLIENT_PRESET_LABELS,
+  presetLabelForRoles,
+} from '@/lib/client-presets';
 import {
   createClientLogin,
   listClientLogins,
@@ -20,22 +26,19 @@ import {
 const PORTAL_URL = 'https://hrlance.in/login';
 
 const ROLE_PRESET_OPTIONS: Array<{ value: ClientRolePreset; label: string }> = [
-  {
-    value: 'HR_EDITOR',
-    label: 'HR Editor — manage employees & import lists only (no payroll)',
-  },
-  {
-    value: 'PAYROLL_PREPARER',
-    label: 'Payroll Preparer — prepare & compute payroll, cannot approve/lock',
-  },
-  {
-    value: 'COMPANY_OPERATOR',
-    label: 'Company Operator — full operations in this company (no master portal)',
-  },
+  { value: 'HR_EDITOR', label: CLIENT_PRESET_LABELS.HR_EDITOR },
+  { value: 'PAYROLL_PREPARER', label: CLIENT_PRESET_LABELS.PAYROLL_PREPARER },
+  { value: 'COMPANY_OPERATOR', label: CLIENT_PRESET_LABELS.COMPANY_OPERATOR },
 ];
 
 function presetLabel(value: string): string {
-  return ROLE_PRESET_OPTIONS.find((o) => o.value === value)?.label ?? value;
+  return CLIENT_PRESET_LABELS[value as ClientRolePreset] ?? value;
+}
+
+function permissionsSummary(roles: string[]): string {
+  const presetName = presetLabelForRoles(roles);
+  if (presetName) return presetName;
+  return roles.map(roleLabel).join(', ');
 }
 
 function randomIndex(max: number): number {
@@ -198,6 +201,15 @@ export function ClientPortalLoginsPanel({
     void loadLogins();
   }, [loadLogins]);
 
+  // Lock background scrolling while the modal is open; restore on close.
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
+
   const handleCopy = (key: string, text: string) => {
     void copyToClipboard(text).then(() => {
       setCopiedKey(key);
@@ -276,22 +288,26 @@ export function ClientPortalLoginsPanel({
     : '';
 
   return (
-    <Card
+    <Modal
+      open
+      onClose={onClose}
       title="Client Portal Logins"
-      subtitle={`${name} — logins that can ONLY open this company`}
-      actions={
+      size="xl"
+      footer={
         <Button
           type="button"
           variant="secondary"
-          size="sm"
-          aria-label={`Close client portal logins for ${name}`}
           onClick={onClose}
+          aria-label={`Close client portal logins for ${name}`}
         >
           Close
         </Button>
       }
     >
-      <div role="region" aria-label={`Client portal logins for ${name}`} className="space-y-5">
+      <div className="space-y-5">
+        <p className="text-xs font-medium text-[var(--muted)]">
+          {`${name} — logins that can only open this company`}
+        </p>
         <p className="text-sm text-[var(--text)]">
           {`Create a login ID and password for this client's own portal at ${PORTAL_URL}. They will only see ${name} — never the master company list or other companies.`}
         </p>
@@ -363,8 +379,12 @@ export function ClientPortalLoginsPanel({
             label="Permission level"
             value={rolePreset}
             options={ROLE_PRESET_OPTIONS}
+            aria-describedby="client-preset-help"
             onChange={(event) => setRolePreset(event.target.value as ClientRolePreset)}
           />
+          <p id="client-preset-help" className="-mt-2 text-xs text-[var(--muted)]">
+            {CLIENT_PRESET_DESCRIPTIONS[rolePreset]}
+          </p>
 
           <Button type="submit" loading={creating}>
             Create client login
@@ -424,7 +444,7 @@ export function ClientPortalLoginsPanel({
                     <Fragment key={item.userId}>
                       <TR>
                         <TD className="font-mono text-xs break-all">{item.email}</TD>
-                        <TD className="text-xs">{item.roles.join(', ')}</TD>
+                        <TD className="text-xs">{permissionsSummary(item.roles)}</TD>
                         <TD>
                           <StatusBadge status={item.status} />
                         </TD>
@@ -522,6 +542,6 @@ export function ClientPortalLoginsPanel({
           )}
         </div>
       </div>
-    </Card>
+    </Modal>
   );
 }

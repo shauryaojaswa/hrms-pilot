@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Receipt, ShieldCheck, UserCheck } from 'lucide-react';
 import { AUTH_MODE, setDevContext } from '@/lib/api';
 import { beginJoin, beginLogin } from '@/lib/session.client';
+import { devSignInLandingPath } from '@/lib/landing';
 import { Alert } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Field } from '@/components/ui/Field';
@@ -79,16 +80,17 @@ export default function LoginPage() {
       setError('User ID must be a UUID');
       return;
     }
+    const parsedRoles = roles.split(',').map((r) => r.trim()).filter(Boolean);
     setDevContext({
       tenantId,
       userId,
-      roles: roles.split(',').map((r) => r.trim()).filter(Boolean),
+      roles: parsedRoles,
       // A platform operator signs in with the subject it signs in WITH; an
       // ordinary tenant user has none, and the context stays a three-field
       // one exactly as it was before operators existed.
       operatorSub: operatorSub.trim() || undefined,
     });
-    router.push('/');
+    router.push(devSignInLandingPath({ roles: parsedRoles, operatorSub }));
   };
 
   const continueWork = async () => {

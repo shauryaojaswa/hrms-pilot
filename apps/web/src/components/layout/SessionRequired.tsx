@@ -19,6 +19,10 @@ const DESCRIPTIONS: Record<string, { title: string; body: string }> = {
     body:
       'A live report of which employees are missing which required documents, or hold unverified, rejected, expired or withdrawn documents. It compares the company’s document checklist against the employees and the documents on file each time it runs, with Excel, PDF and CSV downloads.',
   },
+  '/client': {
+    title: 'My Company',
+    body: 'Your company home: the company you belong to, your access level, and quick links to the employee and payroll sections your login can open.',
+  },
   '/employees': {
     title: 'Employees',
     body:
