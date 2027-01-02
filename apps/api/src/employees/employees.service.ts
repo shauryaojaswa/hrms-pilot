@@ -367,6 +367,19 @@ export class EmployeesService {
       const existing = await c.query('SELECT * FROM employees WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
       if (existing.rows.length === 0) throw new NotFoundException('employee not found');
       const old = existing.rows[0];
+      // DOL < DOJ check on the MERGED row (a PATCH may set only one of the two
+      // dates, or only flip status to EXITED). Without this the database's
+      // check constraint fails with an internal error.
+      const dayStr = (v: unknown): string | null => {
+        if (v === null || v === undefined || v === '') return null;
+        if (v instanceof Date) return v.toISOString().slice(0, 10);
+        return String(v).slice(0, 10);
+      };
+      const nextDoj = dayStr(body.dateOfJoining !== undefined ? body.dateOfJoining : old.date_of_joining);
+      const nextDol = dayStr(body.dateOfExit !== undefined ? body.dateOfExit : old.date_of_exit);
+      if (nextDoj && nextDol && nextDol < nextDoj) {
+        throw new ValidationError('dateOfExit must be on or after dateOfJoining');
+      }
       await this.assertIdentifiersUniqueOnWrite(
         c,
         tenantId,
@@ -773,6 +786,17 @@ export class EmployeesService {
       const draft = body.status === undefined || body.status === null || body.status === 'DRAFT';
       if (body.dateOfJoining !== undefined && body.dateOfJoining !== null && !isDateString(body.dateOfJoining)) {
         throw new ValidationError('dateOfJoining must be a YYYY-MM-DD date');
+      }
+      if (body.dateOfExit !== undefined && body.dateOfExit !== null && !isDateString(body.dateOfExit)) {
+        throw new ValidationError('dateOfExit must be a YYYY-MM-DD date');
+      }
+      if (
+        isDateString(body.dateOfJoining) &&
+        typeof body.dateOfExit === 'string' &&
+        isDateString(body.dateOfExit) &&
+        body.dateOfExit < body.dateOfJoining
+      ) {
+        throw new ValidationError('dateOfExit must be on or after dateOfJoining');
       }
       if (!draft && !isDateString(body.dateOfJoining)) {
         throw new ValidationError('dateOfJoining is required unless the employee is a DRAFT');

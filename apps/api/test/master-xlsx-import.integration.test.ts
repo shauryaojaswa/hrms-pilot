@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NestFactory } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
 import express from 'express';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
 import { AppModule } from '../src/app.module.js';
@@ -619,3 +620,184 @@ describe('Master .xlsx auto-layout: real 16-column onboarding format', () => {
   }, 120_000);
 });
 
+
+// ---------------------------------------------------------------------------
+// Rigorous OSS-matrix regression cases (OSS only, self-contained workbooks).
+// ---------------------------------------------------------------------------
+
+async function multiSheetXlsx(
+  sheets: Array<{ sheet: string; rows: Array<Array<unknown>> }>,
+  states: Record<string, 'hidden' | 'veryHidden'> = {},
+): Promise<Buffer> {
+  const buf = Buffer.from(
+    (await writeXlsxFile(sheets.map((s) => ({ sheet: s.sheet, data: s.rows as never }))).toBuffer()) as Buffer,
+  );
+  if (Object.keys(states).length === 0) return buf;
+  const entries = unzipSync(new Uint8Array(buf));
+  let xml = strFromU8(entries['xl/workbook.xml']!);
+  for (const [name, state] of Object.entries(states)) {
+    const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    xml = xml.replace(new RegExp(`<sheet\\b[^>]*name="${escaped}"[^>]*>`), (m) =>
+      m.endsWith('/>') ? `${m.slice(0, -2)} state="${state}"/>` : m.replace('>', ` state="${state}">`),
+    );
+  }
+  entries['xl/workbook.xml'] = strToU8(xml);
+  return Buffer.from(zipSync(entries));
+}
+
+describe('Employee Master .xlsx import: rigorous OSS-matrix regressions', () => {
+  const fullRowCells = (code: string, email: string | null, extra: Record<string, string | null> = {}) =>
+    MASTER_TEMPLATE_COLUMNS.map((c) => {
+      const base: Record<string, string | null> = {
+        employeeCode: code,
+        fullName: `Rigorous Person ${code}`,
+        dateOfBirth: '1990-05-15',
+        dateOfJoining: '2024-02-01',
+        gender: 'FEMALE',
+        mobile: '9876543210',
+        email,
+        ...extra,
+      };
+      return base[c.key] ?? null;
+    });
+
+  it('never imports hidden/veryHidden tabs or Instructions/Sample help tabs, listing them in skippedSheets', async () => {
+    const masterHeader = MASTER_TEMPLATE_COLUMNS.map((c) => c.header);
+    const buf = await multiSheetXlsx(
+      [
+        { sheet: 'Instructions', rows: [['How to use'], masterHeader, ['Fill every column', ...Array(22).fill(null)]] },
+        { sheet: 'Sample', rows: [masterHeader, fullRowCells('SAMP9001', 'samp9001@example.com')] },
+        { sheet: 'Old Staff', rows: [masterHeader, fullRowCells('OLDH001', 'oldh001@example.com')] },
+        { sheet: 'Staging', rows: [masterHeader, fullRowCells('STGV001', 'stgv001@example.com')] },
+        { sheet: 'Staff', rows: [masterHeader, fullRowCells('REALH001', 'realh001@example.com'), fullRowCells('REALH002', 'realh002@example.com')] },
+      ],
+      { 'Old Staff': 'hidden', Staging: 'veryHidden' },
+    );
+    const r = await postXlsx('/v1/employee-imports/master-xlsx', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(2);
+    expect(r.json.errors).toEqual([]);
+    expect(r.json.layout.sheetsUsed).toEqual(['Staff']);
+    expect(r.json.skippedSheets).toHaveLength(4);
+    for (const name of ['Old Staff', 'Staging', 'Instructions', 'Sample']) expect(r.json.skippedSheets).toContain(name);
+    expect(r.json.layout.skippedSheets).toEqual(r.json.skippedSheets);
+    const rows = await owner.query(
+      `SELECT employee_code FROM employees WHERE tenant_id=$1 AND employee_code IN ('SAMP9001','OLDH001','STGV001','REALH001','REALH002') ORDER BY employee_code`,
+      [tenantA],
+    );
+    expect(rows.rows.map((x: { employee_code: string }) => x.employee_code)).toEqual(['REALH001', 'REALH002']);
+  }, 120_000);
+
+  it('auto-relaxes missing columns PER SHEET: Email required on sheets that have it, relaxed on 16-col branch sheet', async () => {
+    const cfg = { aadhaarBase: 330000000000, panPrefix: 'QZKPS', bankPrefix: '6709', uanBase: 5300000000, mobileBase: 19000000 };
+    const raw16 = [RAW16_HEADERS, raw16DataRow(1, 'PSA001', cfg), raw16DataRow(2, 'PSA002', cfg)];
+    const fullHeader = MASTER_TEMPLATE_COLUMNS.map((c) => c.header);
+    const buf = await multiSheetXlsx([
+      { sheet: 'Branch 16', rows: raw16 },
+      {
+        sheet: 'Branch 23',
+        rows: [
+          fullHeader,
+          fullRowCells('PSB001', 'psb001@example.com'),
+          fullRowCells('PSB002', null),
+        ],
+      },
+    ]);
+    const r = await postXlsx('/v1/employee-imports/master-xlsx?relaxMissingColumns=1&defaultDoj=2026-04-15', buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(3);
+    expect(r.json.errors).toHaveLength(1);
+    expect(r.json.errors[0].message).toMatch(/Branch 23 row 3: missing required: Email/);
+    expect(r.json.skipped).toBe(1);
+    expect(r.json.layout.sheetsUsed).toEqual(['Branch 16', 'Branch 23']);
+    expect(r.json.layout.autoRelaxedColumns).toEqual(['DOJ', 'Email']);
+    const emailField = r.json.fieldSummary.find((f: { key: string }) => f.key === 'email');
+    expect(emailField).toMatchObject({ required: true, autoRelaxed: true, inFile: true });
+    expect(r.json.warnings.join('\n')).toContain('Branch 16');
+    expect(r.json.warnings.join('\n')).toContain('Branch 23');
+
+    const dojRows = await owner.query(
+      `SELECT employee_code, to_char(date_of_joining, 'YYYY-MM-DD') AS doj, email FROM employees
+        WHERE tenant_id=$1 AND employee_code IN ('PSA001','PSA002','PSB001') ORDER BY employee_code`,
+      [tenantA],
+    );
+    expect(dojRows.rows).toHaveLength(3);
+    for (const dr of dojRows.rows) {
+      if (dr.employee_code.startsWith('PSA')) {
+        expect(dr.doj).toBe('2026-04-15');
+        expect(dr.email).toBeNull();
+      } else {
+        expect(dr.doj).toBe('2024-02-01');
+      }
+    }
+  }, 120_000);
+
+  it('refuses malformed requiredFields and non-.xlsx bodies with 400 and friendly, single-wrapped, PII-safe messages', async () => {
+    const valid = await xlsxBody([row('BADREQ1', null, null, 'Bad Required')]);
+    const badReq = await postXlsx(`/v1/employee-imports/master-xlsx?requiredFields=${encodeURIComponent('not-json')}`, valid);
+    expect(badReq.status).toBe(400);
+    const badText = String(badReq.json.message ?? badReq.json.error ?? '');
+    expect(badText).toContain('requiredFields');
+    const zeroCreated = await owner.query(`SELECT count(*)::int AS c FROM employees WHERE tenant_id=$1 AND employee_code='BADREQ1'`, [tenantA]);
+    expect(zeroCreated.rows[0].c).toBe(0);
+
+    const odsZip = Buffer.from(zipSync({ mimetype: strToU8('application/vnd.oasis.opendocument.spreadsheet') }));
+    const notZip = Buffer.from('Emp Code,Email\nLEAKCODE1,leak@private.example', 'utf8');
+    const ole = Buffer.concat([Buffer.from('D0CF11E0A1B11AE1', 'hex'), Buffer.alloc(512)]);
+    const cases: Array<[Buffer, RegExp]> = [
+      [odsZip, /OpenDocument spreadsheet/],
+      [notZip, /not an Excel \.xlsx workbook/],
+      [ole, /legacy \.xls/],
+    ];
+    for (const [bytes, pattern] of cases) {
+      const r = await postXlsx('/v1/employee-imports/master-xlsx', bytes);
+      expect(r.status).toBe(400);
+      const msg = String(r.json.message ?? r.json.error ?? '');
+      expect(msg).toMatch(pattern);
+      expect(msg).not.toMatch(/could not be read:\s*the workbook could not be read/i);
+      expect(msg).not.toMatch(/xl\/_rels|workbook\.xml\.rels/);
+      expect(msg).not.toContain('LEAKCODE1');
+      expect(msg).not.toContain('leak@private.example');
+    }
+  }, 120_000);
+
+  it('reports DOL-before-DOJ cleanly on import and on manual employee create and PATCH', async () => {
+    const code = 'DOLBAD01';
+    const buf = await xlsxBody([
+      { ...row(code, null, null, 'Exit Before Join'), dateOfJoining: '2024-06-01', dateOfExit: '2023-01-01' },
+    ]);
+    const r = await postXlsx('/v1/employee-imports/master-xlsx?requiredFields=' + encodeURIComponent(JSON.stringify(['employeeCode', 'fullName'])), buf);
+    expect(r.status).toBe(201);
+    expect(r.json.imported.employees).toBe(0);
+    expect(r.json.errors).toHaveLength(1);
+    expect(r.json.errors[0].message).toMatch(/DOL \(date of leaving\) must be on or after DOJ/);
+    expect(r.json.errors[0].message).not.toMatch(/constraint|2023-01-01/);
+
+    const loc = (await owner.query(`SELECT id FROM work_locations WHERE tenant_id=$1 ORDER BY created_at LIMIT 1`, [tenantA])).rows[0].id;
+    const headers = { 'content-type': 'application/json', 'x-tenant-id': tenantA, 'x-user-id': userA, 'x-roles': 'hr.write' };
+    const createRes = await fetch(`${baseUrl}/v1/employees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ employeeCode: 'MANUALDOL1', fullName: 'Manual Exit Bad', status: 'ACTIVE', locationId: loc, dateOfJoining: '2024-06-01', dateOfExit: '2023-01-01' }),
+    });
+    expect(createRes.status).toBe(400);
+    expect(JSON.stringify(await createRes.json())).toContain('dateOfExit');
+
+    const goodRes = await fetch(`${baseUrl}/v1/employees`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ employeeCode: 'MANUALDOL2', fullName: 'Manual Patch Bad', status: 'ACTIVE', locationId: loc, dateOfJoining: '2024-06-01' }),
+    });
+    expect(goodRes.status).toBe(201);
+    const good = (await goodRes.json()) as { id: string };
+    const patchRes = await fetch(`${baseUrl}/v1/employees/${good.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ dateOfExit: '2023-01-01' }),
+    });
+    expect(patchRes.status).toBe(400);
+    const patchText = JSON.stringify(await patchRes.json());
+    expect(patchText).toContain('dateOfExit');
+    expect(patchText).not.toContain('constraint');
+  }, 120_000);
+});

@@ -179,6 +179,16 @@ describe('identifiers: MOBILE', () => {
     expect(parseIdentifier('MOBILE', '98765-43210').value).toBe('9876543210');
   });
 
+  it('drops a bare 91 country prefix only when ten valid mobile digits follow', () => {
+    for (const raw of ['91-9876543210', '91 98765 43210', 919876543210]) {
+      expect(parseIdentifier('MOBILE', raw).value).toBe('9876543210');
+    }
+    // A 10-digit number merely starting with 91 is not a 91-prefixed number
+    // (it is 12 digits as 91+10, so '91' cannot prefix 10 starting with 1).
+    expect(parseIdentifier('MOBILE', '91-1234567890').status).toBe('INVALID');
+    expect(parseIdentifier('MOBILE', '91987654321').status).toBe('INVALID'); // 11 digits
+  });
+
   it('reports a number that is not a mobile number', () => {
     expect(parseIdentifier('MOBILE', '1234567890').code).toBe('MOBILE_FORMAT');
     expect(parseIdentifier('MOBILE', '987654321').code).toBe('MOBILE_FORMAT');
@@ -228,6 +238,12 @@ describe('identifiers: BANK_ACCOUNT and PF_ACCOUNT', () => {
     expect(parsed.status).toBe('OK');
     expect(parsed.value).toBe('ABCDE1234F');
     expect(parseIdentifier('PF_ACCOUNT', 'PF12345').status).toBe('OK');
+  });
+
+  it('reads an EPFO slash-separated PF account number by dropping its separators', () => {
+    const parsed = parseIdentifier('PF_ACCOUNT', 'KN/BNG/12345/000/1234');
+    expect(parsed.status).toBe('OK');
+    expect(parsed.value).toBe('KNBNG123450001234');
   });
 
   it('reports a PF account of any other shape', () => {

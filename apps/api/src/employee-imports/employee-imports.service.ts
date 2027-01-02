@@ -19,7 +19,7 @@
  *     land in `employee_import_rows`, and an Aadhaar is reduced to its last
  *     four digits and a keyed HMAC the moment it is read.
  */
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import writeXlsxFile from 'write-excel-file/node';
@@ -44,6 +44,7 @@ import {
   classifyMasterRowKind,
   extractMasterRow,
   findMasterHeaderRow,
+  isHelpOrSampleSheetName,
   missingRequiredMasterLabels,
   parseRequiredMasterKeys,
   resolveStateCode,
@@ -1588,12 +1589,17 @@ export class EmployeeImportsService {
       values: Record<string, string | null>;
       formatErrors: string[];
       invalidKeys: string[];
+      /** Required keys effective for this sheet (per-sheet auto-relax applied). */
+      requiredKeys: string[];
     }> = [];
     const inFileKeys = new Set<string>();
     const skippedSheets: string[] = [];
     const unmappedSet = new Set<string>();
     const sheetsUsed: string[] = [];
     const headerRows: Array<{ sheet: string; rowNumber: number }> = [];
+    /** Per used sheet: the auto-relaxed keys and the still-required keys. */
+    const sheetRelaxed = new Map<string, Set<string>>();
+    const enforcedKeys = new Set<string>();
     let skippedInstructionOrBlankRows = 0;
     let skippedFooterRows = 0;
     let primarySheetStats: {
@@ -1603,14 +1609,49 @@ export class EmployeeImportsService {
       skippedInstruction: number;
     } | null = null;
 
+    // Hidden and veryHidden tabs hold drafts, staging or retired staff, never
+    // live onboarding rows. They are reported as skipped, never read.
+    const visibleSheets: WorkbookSheet[] = [];
     for (const sheet of workbookSheets) {
+      if (sheet.state === 'hidden' || sheet.state === 'veryHidden') {
+        skippedSheets.push(sheet.name);
+        continue;
+      }
+      visibleSheets.push(sheet);
+    }
+
+    // Help / sample tabs ("Instructions", "Sample", "Guide"...) are skipped
+    // only when at least one OTHER non-help sheet carries a Master header, so
+    // a workbook whose sole data tab happens to be named "Sample" still works.
+    const headersBySheet = new Map<WorkbookSheet, ReturnType<typeof findMasterHeaderRow>>();
+    for (const sheet of visibleSheets) {
+      headersBySheet.set(sheet, isHelpOrSampleSheetName(sheet.name) ? null : findMasterHeaderRow(sheet));
+    }
+    const hasRealDataHeader = [...headersBySheet.values()].some((found) => found !== null);
+
+    for (const sheet of visibleSheets) {
       const found = findMasterHeaderRow(sheet);
+      if (isHelpOrSampleSheetName(sheet.name) && hasRealDataHeader) {
+        skippedSheets.push(sheet.name);
+        continue;
+      }
       if (!found) {
         if (sheet.rows.some((r) => r.some((c) => c.text && c.text.trim().length > 0))) {
           skippedSheets.push(sheet.name);
         }
         continue;
       }
+      const sheetRelaxedKeys = new Set(
+        relaxMissingColumns
+          ? requiredKeys.filter(
+              (k) => k !== 'employeeCode' && k !== 'fullName' && !found.plan.keysFound.has(k),
+            )
+          : [],
+      );
+      sheetRelaxed.set(sheet.name, sheetRelaxedKeys);
+      const sheetEffectiveRequired = requiredKeys.filter((k) => !sheetRelaxedKeys.has(k));
+      for (const k of sheetEffectiveRequired) enforcedKeys.add(k);
+
       sheetsUsed.push(sheet.name);
       headerRows.push({ sheet: sheet.name, rowNumber: found.rowNumber });
       for (const h of found.plan.unmappedHeaders) {
@@ -1642,6 +1683,7 @@ export class EmployeeImportsService {
           values: extracted.values,
           formatErrors: extracted.formatErrors,
           invalidKeys: extracted.invalidKeys,
+          requiredKeys: sheetEffectiveRequired,
         });
       }
       if (!primarySheetStats) {
@@ -1656,8 +1698,12 @@ export class EmployeeImportsService {
 
     if (!primarySheetStats) {
       const sheetList = workbookSheets.length > 0 ? workbookSheets.map((s) => s.name).join(', ') : '(none)';
+      const skippedNote =
+        skippedSheets.length > 0
+          ? ` Skipped sheets: ${skippedSheets.join(', ')} (hidden, help/sample, or without matching employee headers).`
+          : '';
       throw new BadRequestException(
-        `Could not find Employee Code and Employee Name header columns in any sheet (sheets found: ${sheetList}). Supported labels include "Emp Code"/"Employee ID" and "Emp Name"/"Employee Name"/"Employee's Name".`,
+        `Could not find Employee Code and Employee Name header columns in any sheet (sheets found: ${sheetList}). Supported labels include "Emp Code"/"Employee ID" and "Emp Name"/"Employee Name"/"Employee's Name".${skippedNote}`,
       );
     }
 
@@ -1699,13 +1745,15 @@ export class EmployeeImportsService {
       if (sc && !locByState.has(sc)) locByState.set(sc, l.id);
     }
 
-    // Auto-relax: when enabled, a required column that is COMPLETELY ABSENT
-    // from the workbook headers (never employeeCode/fullName) is demoted to
-    // optional for this upload instead of rejecting every row.
-    const autoRelaxedKeys = relaxMissingColumns
-      ? requiredKeys.filter((k) => k !== 'employeeCode' && k !== 'fullName' && !inFileKeys.has(k))
-      : [];
-    const effectiveRequiredKeys = requiredKeys.filter((k) => !autoRelaxedKeys.includes(k));
+    // Auto-relax is decided PER SHEET: a required column missing from one
+    // branch's headers (e.g. Email on Branch Data) is relaxed for rows from
+    // that sheet only, while rows on a sheet that DOES carry the column keep
+    // its required check.
+    const autoRelaxedSet = new Set<string>();
+    for (const relaxed of sheetRelaxed.values()) {
+      for (const k of relaxed) autoRelaxedSet.add(k);
+    }
+    const autoRelaxedKeys = MASTER_TEMPLATE_COLUMNS.map((c) => c.key).filter((k) => autoRelaxedSet.has(k));
     const autoRelaxedColumns = MASTER_TEMPLATE_COLUMNS
       .filter((c) => autoRelaxedKeys.includes(c.key))
       .map((c) => c.label);
@@ -1715,13 +1763,28 @@ export class EmployeeImportsService {
     const warnings: string[] = [];
     for (const spec of MASTER_TEMPLATE_COLUMNS) {
       if (!autoRelaxedKeys.includes(spec.key)) continue;
-      if (spec.key === 'dateOfJoining') {
-        warnings.push(
-          `Column "${spec.label}" is not in this workbook — its required check was auto-relaxed; rows without it import normally (blank DOJ saves as DRAFT unless a default joining date is set).`,
-        );
+      const relaxedOn = sheetsUsed.filter((s) => sheetRelaxed.get(s)?.has(spec.key));
+      const enforcedOn = sheetsUsed.filter(
+        (s) => requiredKeys.includes(spec.key) && !sheetRelaxed.get(s)?.has(spec.key),
+      );
+      if (enforcedOn.length === 0) {
+        // Relaxed on every used sheet (the usual single-sheet case): keep the
+        // original concise workbook wording.
+        const tail =
+          spec.key === 'dateOfJoining'
+            ? 'rows without it import normally (blank DOJ saves as DRAFT unless a default joining date is set).'
+            : 'rows without it import normally.';
+        warnings.push(`Column "${spec.label}" is not in this workbook — its required check was auto-relaxed; ${tail}`);
       } else {
+        // Relaxed on some sheets only, because those sheets lack the column.
+        const relaxedNames = relaxedOn.map((n) => `"${n}"`).join(', ');
+        const enforcedNames = enforcedOn.map((n) => `"${n}"`).join(', ');
+        const dojTail =
+          spec.key === 'dateOfJoining'
+            ? ' Rows without it there import normally (blank DOJ saves as DRAFT unless a default joining date is set).'
+            : ' Rows without it there import normally.';
         warnings.push(
-          `Column "${spec.label}" is not in this workbook — its required check was auto-relaxed; rows without it import normally.`,
+          `Column "${spec.label}" is missing from ${relaxedNames} — its required check was auto-relaxed for rows on ${relaxedNames}.${dojTail} Sheets with this column (${enforcedNames}) still require it.`,
         );
       }
     }
@@ -1758,7 +1821,10 @@ export class EmployeeImportsService {
         ? { ...values, dateOfJoining: defaultDoj }
         : values;
 
-      const missingLabels = missingRequiredMasterLabels(effectiveValues, effectiveRequiredKeys);
+      // A cell that failed format validation is reported for its format;
+      // do not ALSO say it is "missing required" because it nulled out.
+      const requiredForMissing = item.requiredKeys.filter((k) => !item.invalidKeys.includes(k));
+      const missingLabels = missingRequiredMasterLabels(effectiveValues, requiredForMissing);
       if (missingLabels.length > 0) {
         rowErrors.push(`missing required: ${missingLabels.join(', ')}`);
       }
@@ -1776,7 +1842,6 @@ export class EmployeeImportsService {
         skipped++;
         continue;
       }
-      seenCodes.add(code);
 
       if (rowErrors.length > 0) {
         const detail = rowErrors.join('; ');
@@ -1785,6 +1850,9 @@ export class EmployeeImportsService {
         skipped++;
         continue;
       }
+      // Only a row that passed validation claims its employee code in this
+      // file: a rejected row must not block a later valid row with that code.
+      seenCodes.add(code);
 
       if (existingCodes.has(code)) {
         skippedExisting++;
@@ -1824,10 +1892,21 @@ export class EmployeeImportsService {
           outcome: 'CREATED',
           employeeId: created.id ?? null,
           employeeStatus: st,
-          reason: st === 'DRAFT' ? 'Uploaded — created as DRAFT because DOJ is blank' : 'Uploaded and saved as ACTIVE',
+          reason:
+            st === 'DRAFT'
+              ? 'Uploaded — created as DRAFT because DOJ is blank'
+              : st === 'EXITED'
+                ? 'Uploaded and saved as EXITED'
+                : 'Uploaded and saved as ACTIVE',
         });
       } catch (error) {
-        const detail = (error instanceof Error ? error.message : 'validation failed').slice(0, 200);
+        // Controlled domain errors (ValidationError, BadRequestException,
+        // ConflictException...) carry PII-free messages. A raw driver/SQL
+        // error can name constraints and columns: never surface its text.
+        const controlled = error instanceof HttpException || error instanceof ValidationError;
+        const detail = controlled
+          ? (error instanceof Error ? error.message : 'validation failed').slice(0, 200)
+          : 'could not save this employee row (the database rejected it; check dates and statutory formats)';
         errors.push({
           row: item.rowNumber,
           message: `${labelPrefix}: ${detail}`,
@@ -1849,7 +1928,7 @@ export class EmployeeImportsService {
         header: spec.header.trim(),
         colLetter: spec.colLetter,
         label: spec.label,
-        required: effectiveRequiredKeys.includes(spec.key),
+        required: enforcedKeys.has(spec.key),
         autoRelaxed: autoRelaxedKeys.includes(spec.key),
         inFile: inFileKeys.has(spec.key),
         provided,

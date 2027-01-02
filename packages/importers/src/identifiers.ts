@@ -188,13 +188,17 @@ function parseDigits(text: string, length: number, code: string): ParsedIdentifi
 /**
  * A phone number is ten digits that start with 6, 7, 8 or 9.
  *
- * The '+91' and the leading '0' an Indian number is written with are
- * dropped: what is carried into the payroll is the ten digits.
+ * The '+91', a bare '91' country prefix and the leading '0' an Indian number
+ * is written with are dropped: what is carried into the payroll is the ten
+ * digits. A bare '91' is only a prefix when ten digits that start with 6-9
+ * follow it, so a ten-digit number that merely begins with 91 is untouched.
  */
 function parseMobile(text: string): ParsedIdentifier {
   let digits = text.replace(/[\s-]/g, '');
   if (digits.startsWith('+91')) {
     digits = digits.slice(3);
+  } else if (/^91[6-9]\d{9}$/.test(digits)) {
+    digits = digits.slice(2);
   } else if (digits.startsWith('0')) {
     digits = digits.slice(1);
   }
@@ -221,9 +225,14 @@ function parseBankAccount(text: string): ParsedIdentifier {
   return { value: null, status: 'INVALID', code: BANK_ACCOUNT_FORMAT };
 }
 
-/** A PF account number is 5 to 30 letters or digits. */
+/**
+ * A PF account number is 5 to 30 letters or digits.
+ *
+ * Spaces and the '/' separators EPFO uses in its member formats
+ * (e.g. KN/BNG/12345/000/1234) are dropped before the shape check.
+ */
 function parsePfAccount(text: string): ParsedIdentifier {
-  const account = text.replace(/\s/g, '').toUpperCase();
+  const account = text.replace(/[\s/]/g, '').toUpperCase();
   if (/^[A-Z0-9]{5,30}$/.test(account)) return { value: account, status: 'OK', code: null };
   return { value: null, status: 'INVALID', code: PF_ACCOUNT_FORMAT };
 }

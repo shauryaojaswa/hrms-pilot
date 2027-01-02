@@ -240,3 +240,56 @@ describe('workbook: reading a workbook', () => {
     await expect(readWorkbook(Buffer.from('not a workbook'))).rejects.toThrow();
   });
 });
+
+describe('workbook: sheet visibility and friendly read errors', () => {
+  it('reads hidden and veryHidden sheet states from xl/workbook.xml without losing visible rows', async () => {
+    const { strFromU8, strToU8, unzipSync, zipSync } = await import('fflate');
+    const raw = await writeXlsxFile([
+      { sheet: 'New Staff', data: [['Emp Code'], ['E001']] },
+      { sheet: 'Old & Draft', data: [['Emp Code'], ['OLD1']] },
+      { sheet: 'Staging', data: [['Emp Code'], ['STG1']] },
+    ]).toBuffer();
+    const entries = unzipSync(new Uint8Array(raw));
+    let xml = strFromU8(entries['xl/workbook.xml']!);
+    const addState = (tag: string, state: string) =>
+      tag.endsWith('/>') ? `${tag.slice(0, -2)} state="${state}"/>` : tag.replace('>', ` state="${state}">`);
+    xml = xml
+      .replace(/<sheet\b[^>]*name="Old &amp; Draft"[^>]*>/, (m) => addState(m, 'hidden'))
+      .replace(/<sheet\b[^>]*name="Staging"[^>]*>/, (m) => addState(m, 'veryHidden'));
+    entries['xl/workbook.xml'] = strToU8(xml);
+    const patched = Buffer.from(zipSync(entries));
+
+    const sheets = await readWorkbook(patched);
+    expect(sheets.map((s) => [s.name, s.state])).toEqual([
+      ['New Staff', 'visible'],
+      ['Old & Draft', 'hidden'],
+      ['Staging', 'veryHidden'],
+    ]);
+    expect(sheets[1]!.rows[1]![0]!.text).toBe('OLD1');
+  });
+
+  it('gives one friendly, PII-safe reason per file kind and never quotes file bytes', async () => {
+    const { strToU8, zipSync } = await import('fflate');
+    const cases: Array<[string, Buffer, RegExp]> = [
+      ['empty', Buffer.alloc(0), /file is empty/],
+      ['ole', Buffer.concat([Buffer.from('D0CF11E0A1B11AE1', 'hex'), Buffer.alloc(512)]), /legacy \.xls/],
+      ['garbage', Buffer.from('Emp Code,Emp Name\nSECRET-PAN,123456789012', 'utf8'), /not an Excel \.xlsx workbook/],
+      ['zip-other', Buffer.from(zipSync({ 'hello.txt': strToU8('SECRETVALUE') })), /ZIP archive, not an Excel/],
+      ['ods-mime', Buffer.from(zipSync({ mimetype: strToU8('application/vnd.oasis.opendocument.spreadsheet') })), /OpenDocument spreadsheet \(\.ods\)/],
+    ];
+    for (const [, bytes, pattern] of cases) {
+      let message = '';
+      try {
+        await readWorkbook(bytes);
+      } catch (err) {
+        message = err instanceof Error ? err.message : String(err);
+      }
+      expect(message).toMatch(pattern);
+      expect(message).not.toContain('the workbook could not be read');
+      expect(message).not.toContain('SECRET');
+    }
+    // A truncated real .xlsx fails with the damaged/incomplete sentence.
+    const real = Buffer.from(await writeXlsxFile([['Emp Code', 'Emp Name'], ['E1', 'A Person']], { sheet: 'S1' }).toBuffer());
+    await expect(readWorkbook(real.subarray(0, Math.floor(real.length * 0.6)))).rejects.toThrow(/damaged or incomplete/);
+  });
+});

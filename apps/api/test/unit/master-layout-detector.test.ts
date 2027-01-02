@@ -473,3 +473,52 @@ describe('resolveStateCode: all 28 states + 8 union territories', () => {
     expect(resolveStateCode(null)).toBeNull();
   });
 });
+
+describe('rigorous-import regressions: dotted acronyms, footers/notes, placeholder & DOL dates', () => {
+  it('maps dotted acronym headers such as D.O.L. to dateOfExit', () => {
+    const plan = planMasterHeader(rowOf(['Emp Code', 'Emp Name', 'D.O.B.', 'D.O.J.', 'D.O.L.', 'P.A.N. No']));
+    expect(plan.colMap.get(2)).toBe('dateOfBirth');
+    expect(plan.colMap.get(3)).toBe('dateOfJoining');
+    expect(plan.colMap.get(4)).toBe('dateOfExit');
+    expect(plan.colMap.get(5)).toBe('pan');
+    expect(plan.unmappedHeaders).toEqual([]);
+  });
+
+  const fullPlan = () => planMasterHeader(rowOf(MASTER_TEMPLATE_COLUMNS.map((c) => c.header)));
+
+  it('skips trailing-colon footers, notes in the Emp Code cell, and format-hint rows without skipping real rows', () => {
+    const plan = fullPlan();
+    const row = (overrides: Record<number, unknown>): WorkbookCell[] => {
+      const cells = new Array<unknown>(MASTER_TEMPLATE_COLUMNS.length).fill(null);
+      for (const [k, v] of Object.entries(overrides)) cells[Number(k)] = v;
+      return rowOf(cells);
+    };
+    expect(classifyMasterRowKind(row({ 1: 'Total:' }), plan)).toBe('footer');
+    expect(classifyMasterRowKind(row({ 1: 'Grand Total :' }), plan)).toBe('footer');
+    expect(classifyMasterRowKind(row({ 1: 'TOTAL EMPLOYEES:' }), plan)).toBe('footer');
+    expect(classifyMasterRowKind(row({ 1: 'Note: Please check DOJ' }), plan)).toBe('instruction');
+    expect(classifyMasterRowKind(row({ 1: '(Text)', 2: '(Text)', 4: 'DD/MM/YYYY', 5: 'DD/MM/YYYY', 14: '10 digits' }), plan)).toBe('instruction');
+    // A real employee code and name are NEVER demoted to instruction.
+    expect(classifyMasterRowKind(row({ 1: 'EMP009', 2: 'Real Person', 14: '9876543210' }), plan)).toBe('data');
+  });
+
+  it('treats a dash/N-A date cell as empty and flags DOL before DOJ without quoting values', () => {
+    const plan = fullPlan();
+    const base = MASTER_TEMPLATE_COLUMNS.map((c) => {
+      const sample: Record<string, unknown> = { employeeCode: 'DT001', fullName: 'Date Person', dateOfBirth: '1990-05-15', dateOfJoining: '2024-06-01' };
+      return sample[c.key] ?? null;
+    });
+    const cells = [...base];
+    cells[4] = '-';
+    const r1 = extractMasterRow(rowOf(cells), plan);
+    expect(r1.values.dateOfBirth).toBeNull();
+    expect(r1.formatErrors).toEqual([]);
+
+    const badExit = [...base];
+    badExit[6] = '2023-01-01';
+    const r2 = extractMasterRow(rowOf(badExit), plan);
+    expect(r2.values.dateOfExit).toBe('2023-01-01');
+    expect(r2.invalidKeys).toContain('dateOfExit');
+    expect(r2.formatErrors.some((m) => /DOL/.test(m) && !m.includes('2023-01-01'))).toBe(true);
+  });
+});

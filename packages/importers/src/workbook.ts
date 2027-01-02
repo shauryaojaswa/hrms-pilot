@@ -19,9 +19,12 @@
  * that was exported from somewhere it should not have been.
  */
 import { createHash } from 'node:crypto';
+import { strFromU8, unzipSync } from 'fflate';
 import readXlsxFile from 'read-excel-file/node';
 
 export type CellKind = 'EMPTY' | 'TEXT' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'ERROR_TEXT';
+
+export type WorkbookSheetState = 'visible' | 'hidden' | 'veryHidden';
 
 export interface WorkbookCell {
   /** The value exactly as the file held it. */
@@ -34,6 +37,11 @@ export interface WorkbookCell {
 export interface WorkbookSheet {
   name: string;
   rows: WorkbookCell[][];
+  /**
+   * Sheet visibility from xl/workbook.xml. Absent when the metadata could
+   * not be read; callers that care about hidden sheets treat it as visible.
+   */
+  state?: WorkbookSheetState;
 }
 
 /** The error tokens a spreadsheet shows in a cell. */
@@ -85,18 +93,140 @@ const REPEATED_HEADER_RATIO = 0.6;
 export async function readWorkbook(
   data: Buffer | Uint8Array | ArrayBuffer,
 ): Promise<WorkbookSheet[]> {
+  const bytes = asBytes(data);
   let sheets: Awaited<ReturnType<typeof readXlsxFile>>;
   try {
     sheets = await readXlsxFile(data);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`the workbook could not be read: ${message}`);
+  } catch {
+    // The library's own message can name internal zip paths and is prefixed
+    // again by callers. Report one friendly, PII-safe sentence instead.
+    throw new Error(describeWorkbookReadError(bytes));
   }
 
+  const states = readWorkbookSheetStates(bytes);
   return sheets.map((sheet) => ({
     name: sheet.sheet,
+    state: states.get(sheet.sheet) ?? 'visible',
     rows: (sheet.data ?? []).map((row) => row.map((cell) => classifySafely(cell))),
   }));
+}
+
+/** A byte view over whatever buffer shape the caller handed us. */
+function asBytes(data: Buffer | Uint8Array | ArrayBuffer): Uint8Array {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
+
+const OLE_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+function hasBytes(data: Uint8Array, expected: readonly number[]): boolean {
+  if (data.length < expected.length) return false;
+  return expected.every((byte, i) => data[i] === byte);
+}
+
+function isZip(data: Uint8Array): boolean {
+  return data.length >= 2 && data[0] === 0x50 && data[1] === 0x4b;
+}
+
+/** Small metadata entries read from a zip without inflating the whole file. */
+function readZipMetadata(
+  data: Uint8Array,
+  names: readonly string[],
+): Record<string, Uint8Array> {
+  const wanted = new Set(names);
+  const maxEntryBytes = 2 * 1024 * 1024;
+  return unzipSync(data, {
+    filter: (file) => wanted.has(file.name) && file.originalSize <= maxEntryBytes,
+  });
+}
+
+/**
+ * A friendly reason why an upload is not a readable .xlsx workbook.
+ *
+ * Decided from the file's own bytes (OLE header, zip entries, ODS mimetype)
+ * rather than from library error text, which mentions internal paths and is
+ * not written for the person uploading the file. The cell values never enter
+ * the message.
+ */
+function describeWorkbookReadError(data: Uint8Array): string {
+  if (data.length === 0) return 'the file is empty; upload an .xlsx workbook';
+  if (hasBytes(data, OLE_SIGNATURE)) {
+    return 'the file is a legacy .xls workbook or a password-protected workbook; open it in Excel and save an unencrypted copy as .xlsx, then upload again';
+  }
+  if (isZip(data)) {
+    let entries: Record<string, Uint8Array>;
+    try {
+      entries = readZipMetadata(data, ['mimetype', '[Content_Types].xml', 'xl/workbook.xml']);
+    } catch {
+      return 'the .xlsx file is damaged or incomplete (it could not be unzipped); open it in Excel, save a fresh copy as .xlsx, and upload again';
+    }
+    const mime = entries.mimetype ? strFromU8(entries.mimetype).trim() : '';
+    if (mime === 'application/vnd.oasis.opendocument.spreadsheet') {
+      return 'the file is an OpenDocument spreadsheet (.ods); save it as Excel .xlsx and upload again';
+    }
+    if (mime.startsWith('application/vnd.oasis.opendocument')) {
+      return 'the file is an OpenDocument file, not an Excel .xlsx workbook; save it as Excel .xlsx and upload again';
+    }
+    if (!entries['[Content_Types].xml'] || !entries['xl/workbook.xml']) {
+      return 'the file is a ZIP archive, not an Excel .xlsx workbook; upload an .xlsx file';
+    }
+    return 'the .xlsx workbook is damaged or uses unsupported features; open it in Excel, save a fresh copy as .xlsx, and upload again';
+  }
+  return 'the file is not an Excel .xlsx workbook; open it in Excel and save it as .xlsx, then upload again';
+}
+
+/**
+ * Sheet visibility from xl/workbook.xml.
+ *
+ * read-excel-file returns the rows of hidden and veryHidden sheets the same
+ * way as visible ones, so the state is read straight from the package's
+ * metadata. Best-effort: a workbook whose metadata cannot be read keeps every
+ * sheet visible, which is the pre-existing behaviour.
+ */
+function readWorkbookSheetStates(data: Uint8Array): Map<string, WorkbookSheetState> {
+  const states = new Map<string, WorkbookSheetState>();
+  if (!isZip(data)) return states;
+  try {
+    const entries = readZipMetadata(data, ['xl/workbook.xml']);
+    const xmlBytes = entries['xl/workbook.xml'];
+    if (!xmlBytes) return states;
+    const xml = strFromU8(xmlBytes);
+    const tag = /<sheet\b([^>]*)\/?>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tag.exec(xml)) !== null) {
+      const attrs = parseXmlAttributes(match[1] ?? '');
+      const name = attrs.name;
+      if (!name) continue;
+      const raw = (attrs.state ?? 'visible').toLowerCase();
+      const state: WorkbookSheetState =
+        raw === 'hidden' ? 'hidden' : raw === 'veryhidden' ? 'veryHidden' : 'visible';
+      states.set(name, state);
+    }
+  } catch {
+    // Visibility metadata is optional: never fail a readable workbook over it.
+  }
+  return states;
+}
+
+function parseXmlAttributes(source: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const attr = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let match: RegExpExecArray | null;
+  while ((match = attr.exec(source)) !== null) {
+    out[match[1]!] = decodeXmlEntities(match[2] ?? match[3] ?? '');
+  }
+  return out;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
 }
 
 /** Classify a cell, and never throw while doing it. */

@@ -109,8 +109,8 @@ const MONTHS: Record<string, number> = {
 const ISO_DATE =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
-/** 'd/m/YYYY', 'd-m-YYYY' or 'd.m.YYYY' - one to two digits, one separator. */
-const NUMERIC_DATE = /^(\d{1,2})([.\-/])(\d{1,2})\2(\d{4})$/;
+/** 'd/m/YYYY', 'd-m-YYYY' or 'd.m.YYYY' - one to two digits, one separator, 2- or 4-digit year. */
+const NUMERIC_DATE = /^(\d{1,2})([.\-/])(\d{1,2})\2(\d{4}|\d{2})$/;
 
 /** 'Jan 5, 2020' / 'January 5 2020'. */
 const MONTH_FIRST = /^([A-Za-z]{3,9})\.?\s*[-./ ]\s*(\d{1,2})(?:st|nd|rd|th)?\s*[-./']?\s*,?\s*(\d{4}|\d{2})$/;
@@ -225,7 +225,9 @@ function parseIsoDate(match: RegExpExecArray): ParsedDate {
 function parseNumericDate(match: RegExpExecArray, order: DateOrder): ParsedDate {
   const first = Number(match[1]);
   const second = Number(match[3]);
-  const year = Number(match[4]);
+  // A two-digit year follows the same 1969-2068 window as a named date
+  // ("14/03/88" is 1988-03-14, "14/03/24" is 2024-03-14).
+  const year = expandYear(match[4] ?? '');
 
   const firstCouldBeMonth = first >= 1 && first <= 12;
   const secondCouldBeMonth = second >= 1 && second <= 12;

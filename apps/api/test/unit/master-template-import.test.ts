@@ -83,6 +83,26 @@ describe('Employee Master template parser & page required selection', () => {
     expect(parsed.sort()).toEqual(['employeeCode', 'dateOfBirth', 'fullName', 'pan'].sort());
   });
 
+  it('rejects malformed requiredFields with a 400 instead of silently dropping default requirements', async () => {
+    for (const bad of ['not-json', '{"email":true}', '"email"', '[unclosed', '[]oops']) {
+      expect(() => parseRequiredMasterKeys(bad)).toThrow(/requiredFields must be/);
+    }
+    // A valid comma-separated list still works when every token is a known key.
+    expect(parseRequiredMasterKeys('pan,dateOfBirth').sort()).toEqual(
+      ['employeeCode', 'fullName', 'pan', 'dateOfBirth'].sort(),
+    );
+  });
+
+  it('recognizes help and sample sheet names without swallowing ordinary employee tabs', async () => {
+    const { isHelpOrSampleSheetName } = await import('../../src/employee-imports/master-template-import.js');
+    for (const name of ['Instructions', 'Read me first', 'README', 'Guide', 'Notes', 'Cover Page', 'Sample', 'Example', 'Sample Data', 'Template', 'How to use']) {
+      expect(isHelpOrSampleSheetName(name), name).toBe(true);
+    }
+    for (const name of ['Sheet1', 'Staff Data', 'Branch Data', 'New Staff', 'Employees', 'Emp List']) {
+      expect(isHelpOrSampleSheetName(name), name).toBe(false);
+    }
+  });
+
   it('maps duplicate City/State columns separately (present vs permanent) with zero format errors', () => {
     const { header, row } = makeSheetRows();
     const cells: WorkbookCell[] = row.map((v) => classifyCell(v));

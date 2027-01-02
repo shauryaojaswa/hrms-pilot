@@ -222,6 +222,14 @@ describe('spreadsheet dates: the named months', () => {
     expect(parseSpreadsheetDate('5-Jan-99').value).toBe('1999-01-05');
   });
 
+  it('reads a two-digit year in numeric dates with the same 1969-2068 window', () => {
+    expect(parseSpreadsheetDate('14/03/88').value).toBe('1988-03-14');
+    expect(parseSpreadsheetDate('14/03/24').value).toBe('2024-03-14');
+    expect(parseSpreadsheetDate('14.03.69').value).toBe('1969-03-14');
+    expect(parseSpreadsheetDate('31/02/24').value).toBeNull(); // impossible day still refused
+    expect(parseSpreadsheetDate('05/04/24').value).toBe('2024-04-05'); // DAY_FIRST default
+  });
+
   it('refuses a day that does not exist', () => {
     expect(parseSpreadsheetDate('31-Feb-2024').code).toBe('DATE_IMPOSSIBLE');
   });

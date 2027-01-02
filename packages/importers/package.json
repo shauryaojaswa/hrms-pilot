@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "read-excel-file": "^9.3.30"
   }
 }

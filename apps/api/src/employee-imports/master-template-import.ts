@@ -14,6 +14,7 @@
  * required messages name the column label; invalid-format messages name the
  * field, never the value written.
  */
+import { BadRequestException } from '@nestjs/common';
 import {
   looksLikeCredentialHeader,
   normalizeHeader,
@@ -281,7 +282,36 @@ function normalizedHeaderCandidates(raw: unknown): string[] {
   }
   const full = normalizeHeader(raw);
   if (full && !out.includes(full)) out.push(full);
+  // Dotted acronyms normalise to single-letter runs ("D.O.L." -> "d o l",
+  // "Aadhaar" never dotted; "D.O.B." -> "d o b"). Offer the collapsed form as
+  // an extra candidate so every dotted spelling of DOB/DOJ/DOL/PAN/UAN/IFSC
+  // lands on the same alias as its un-dotted form.
+  for (const candidate of [...out]) {
+    const collapsed = collapseSingleLetterRuns(candidate);
+    if (collapsed && !out.includes(collapsed)) out.push(collapsed);
+  }
   return out;
+}
+
+/** "d o l" -> "dol"; "d o j date" -> "doj date". Leaves multi-letter words alone. */
+function collapseSingleLetterRuns(value: string): string {
+  const words = value.split(' ');
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length > 0) out.push(run.join(''));
+    run = [];
+  };
+  for (const w of words) {
+    if (w.length === 1 && /^[a-z0-9]$/.test(w)) {
+      run.push(w);
+    } else {
+      flush();
+      out.push(w);
+    }
+  }
+  flush();
+  return out.join(' ');
 }
 
 /** Normalized Levenshtein distance. */
@@ -401,11 +431,24 @@ export function parseRequiredMasterKeys(input: unknown): string[] {
   let list: unknown[] | null = null;
   if (Array.isArray(input)) list = input;
   else if (typeof input === 'string' && input.trim().length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(input);
-      if (Array.isArray(parsed)) list = parsed;
-    } catch {
-      list = input.split(',');
+    const text = input.trim();
+    // A JSON-ish payload must parse as an array; never fall back to a comma
+    // split that would silently drop every default (like DOJ and Email).
+    if (text.startsWith('[') || text.startsWith('{') || text.startsWith('"')) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new BadRequestException('requiredFields must be a JSON array of column keys, e.g. ["employeeCode","fullName","email"]');
+      }
+      if (!Array.isArray(parsed)) {
+        throw new BadRequestException('requiredFields must be a JSON array of column keys');
+      }
+      list = parsed;
+    } else if (text.includes(',')) {
+      list = text.split(',');
+    } else {
+      throw new BadRequestException('requiredFields must be a JSON array of column keys');
     }
   }
   const out = new Set<string>(['employeeCode', 'fullName']);
@@ -601,14 +644,48 @@ export function findMasterHeaderRow(sheet: { rows: WorkbookCell[][] }): { rowNum
 /** Alias kept for readability at the call site. */
 export const findBestMasterHeaderInSheet = findMasterHeaderRow;
 
+const HELP_SHEET_FIRST_WORDS = new Set([
+  'instructions', 'instruction', 'guide', 'guides', 'notes', 'note', 'cover',
+  'sample', 'samples', 'example', 'examples', 'template', 'templates', 'demo', 'help', 'readme',
+]);
+
+/**
+ * Sheet tab names that mark reference material (Instructions, ReadMe, Notes,
+ * Cover, Sample, Example, Template, Guide, Help...) rather than an employee
+ * list. The caller only skips them when another non-help sheet also carries
+ * employee headers, so a workbook whose sole data tab is named "Sample" still
+ * imports.
+ */
+export function isHelpOrSampleSheetName(name: string): boolean {
+  const norm = normalizeHeader(name);
+  if (!norm) return false;
+  if (norm.replace(/ /g, '') === 'readme') return true;
+  const words = norm.split(' ');
+  if (words[0] === 'read' && words[1] === 'me') return true;
+  if (words[0] === 'how' && words[1] === 'to') return true;
+  if (words[0] === 'start' && words[1] === 'here') return true;
+  return HELP_SHEET_FIRST_WORDS.has(words[0]!);
+}
+
 export type MasterRowKind = 'data' | 'empty' | 'instruction' | 'header-repeat' | 'footer';
 
 const INSTRUCTION_CODE_MARKERS = new Set(['auto/manual', 'manual', 'auto', 'automatic']);
-const FOOTER_TEXT = /^(total|grand total|sub total|subtotal|total employees|total no\.? of employees)$/i;
+const FOOTER_TEXT = /^(total|grand total|sub total|subtotal|total employees|total no\.? of employees)\s*:?$/i;
 const DATE_FORMAT_TOKEN = /^(dd|mm|yyyy|hh)([-/.](mm|dd|yyyy|hh)){1,3}$/i;
 const FORMAT_HINT_WORDS = new Set([
   '(text)', 'text', '(number)', 'number', 'date format', 'date', 'numeric', 'digits', 'alphanumeric',
+  'm/f', 'm / f', 'text or blank', 'optional', 'mandatory',
 ]);
+/** Explicit format-hint tokens a real Emp Code never holds (e.g. "(Text)", "DD/MM/YYYY", "10 digits"). */
+function looksLikeFormatHintToken(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return (
+    DATE_FORMAT_TOKEN.test(t) ||
+    FORMAT_HINT_WORDS.has(t.toLowerCase()) ||
+    /^\d+\s*(digits?|chars?|characters?)$/i.test(t)
+  );
+}
 const NOTE_PREFIX = /^(note|notes|please)\b/i;
 
 function cellText(cells: WorkbookCell[], index: number | undefined): string {
@@ -680,6 +757,16 @@ export function classifyMasterRowKind(
   const codeEmpty = codeText.length === 0;
   const nameEmpty = nameText.length === 0;
 
+  // Format-hint subheader row: "(Text)" / "DD/MM/YYYY" etc. spanning columns,
+  // with the Emp Code cell itself a format token (never a real employee code).
+  if (looksLikeFormatHintToken(codeText)) {
+    let formatHintCells = 0;
+    for (const c of cells) {
+      if (looksLikeFormatHintToken(c?.text ?? (c?.raw == null ? '' : String(c.raw)))) formatHintCells++;
+    }
+    if (formatHintCells >= 2) return 'instruction';
+  }
+
   // Both key columns empty: a format note, address fragment or blank-ish
   // subheader row. Never a candidate (no "Emp Code is empty" noise).
   if (codeEmpty && nameEmpty) return 'instruction';
@@ -689,6 +776,8 @@ export function classifyMasterRowKind(
     if (codeEmpty) return 'instruction';
     if (CODE_HEADER_ALIASES.has(codeNorm)) return 'header-repeat';
     if (INSTRUCTION_CODE_MARKERS.has(lowerCode)) return 'instruction';
+    // A note typed into the Emp Code column ("Note: Please check DOJ").
+    if (NOTE_PREFIX.test(codeText.trim())) return 'instruction';
     // Instruction phrases anywhere in the row while the name is empty.
     for (const c of cells) {
       const t = (typeof c?.text === 'string' ? c.text : '').trim().toLowerCase();
@@ -700,9 +789,7 @@ export function classifyMasterRowKind(
     // Format-hint subheader row: date format tokens / "(text)", "number" etc.
     let formatHintCells = 0;
     for (const c of cells) {
-      const t = (typeof c?.text === 'string' ? c.text : '').trim();
-      if (!t) continue;
-      if (DATE_FORMAT_TOKEN.test(t) || FORMAT_HINT_WORDS.has(t.toLowerCase())) formatHintCells++;
+      if (looksLikeFormatHintToken(c?.text ?? (c?.raw == null ? '' : String(c.raw)))) formatHintCells++;
     }
     if (formatHintCells >= 2) return 'instruction';
     // Real code but missing name: keep as data so missing "Emp Name" is reported.
@@ -728,7 +815,7 @@ export function classifyMasterRowKind(
 export interface MasterLayoutReport {
   /** Names of sheets whose employee rows were read. */
   sheetsUsed: string[];
-  /** Non-empty sheets skipped because no Master header row was found. */
+  /** Sheets skipped (hidden/veryHidden, help or sample tabs, or non-empty sheets with no Master header). */
   skippedSheets: string[];
   /** 1-based header row number per sheet used. */
   headerRows: Array<{ sheet: string; rowNumber: number }>;
@@ -771,7 +858,11 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
       if (!text) { values[key] = null; continue; }
       const parsed = parseSpreadsheetDate(raw, { order: 'DAY_FIRST' });
       if (parsed.value) values[key] = parsed.value;
-      else {
+      else if (parsed.status === 'EMPTY') {
+        // A date placeholder ('-', 'N/A', 'nil') is an empty cell, not a bad
+        // date. Required-column / default-DOJ handling happens later.
+        values[key] = null;
+      } else {
         formatErrors.push(`${spec?.label ?? key} is not a valid date (use YYYY-MM-DD)`);
         invalidKeys.push(key);
       }
@@ -834,6 +925,17 @@ export function extractMasterRow(cells: WorkbookCell[], plan: MasterHeaderPlan):
     }
 
     values[key] = text.length > 0 ? text : null;
+  }
+  // DOL before DOJ: the database refuses it via a check constraint whose raw
+  // message used to leak through. Catch it here in plain words, naming only
+  // the columns (never the dates themselves).
+  if (
+    values.dateOfJoining &&
+    values.dateOfExit &&
+    values.dateOfExit < values.dateOfJoining
+  ) {
+    formatErrors.push('DOL (date of leaving) must be on or after DOJ (date of joining)');
+    if (!invalidKeys.includes('dateOfExit')) invalidKeys.push('dateOfExit');
   }
   return { values, formatErrors, invalidKeys };
 }
